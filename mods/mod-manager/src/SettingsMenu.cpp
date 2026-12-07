@@ -7,7 +7,7 @@
 #include "ModuriNav.h"
 #include "SampUtils.h"
 #include "SeasonArt.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
