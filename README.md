@@ -10,13 +10,21 @@ Open-source C++ / DirectX 9 `.asi` plugins for **GTA: San Andreas (1.0 US)** & *
 
 | Mod | Folder | Description |
 | :--- | :--- | :--- |
+| **Borderless** | [`mods/borderless`](mods/borderless/) | Borderless Windowed / Windowed / Fullscreen switcher with instant Alt+Tab, uncapped FPS, D3D9 Reset fixes, and `/borderless` menu (powered by `sa-borderless-mode` by **sonochiwa**). |
 | **CardHUD** | [`mods/card-hud`](mods/card-hud/) | Multi-style modern HUD for SA-MP (Classic Card, Modern Glow, Minimalist, RPG Compact) with built-in FPS counter, custom weapon/fist icons, and live in-game `/hudmod` settings menu. |
+| **Checkpoints** | [`mods/checkpoints`](mods/checkpoints/) | Modern 3D holographic gradient checkpoints, animated scan rings, and shaded 3D direction arrows with configurable RGB color in `Checkpoints.ini`. |
 | **DamageInformer** | [`mods/damage-informer`](mods/damage-informer/) | Server-safe animated Damage Informer flanking your crosshair (strictly respects server nametag visibility & distance), crosshair hitmarker, hit tick audio, and `/dmginf` menu. |
 | **DefinitiveMinimap** | [`mods/definitive-minimap`](mods/definitive-minimap/) | Standalone 3D GTA 6 / Definitive Edition minimap & GPS radar with automatic Day/Night map switching, 4 radar shapes, gang zones, and `/modminimap` settings menu (based on [The-Definitive-UI](https://github.com/multimaks2/The-Definitive-UI) by **multimaks2**). |
+| **Dialogs** | [`mods/dialogs`](mods/dialogs/) | Dark OLED SA-MP dialog redesign with crisp embedded `Inter` font, live `Ctrl+F` list search, saved selections, and `/dialogs` settings menu. |
 | **EnhancedGrass** | [`mods/enhanced-grass`](mods/enhanced-grass/) | Hardware-instanced 3D procedural grass for SA-MP with 3-biome original `grass.txd` (meadow, golden farm, desert scrub), wind waves, player trample, live Fresh Green / Warm Olive color tones, and `/grass` menu. |
 | **FakeESC** | [`mods/fake-esc`](mods/fake-esc/) | Transparent live ESC menu (no black flash, free cursor, configurable dim), Anti-AFK background sync, and auto-mute for GTA & SA-MP audio streams (zero external SDK dependencies). |
+| **fast** | [`mods/fast`](mods/fast/) | Ultra-fast startup `.asi` skipping intro videos, legal screens, and SA-MP's 3-second connect delay with zero telemetry or graphics downgrades. |
+| **MapaPeM** | [`mods/mapa-pe-m`](mods/mapa-pe-m/) | Fullscreen `M`-key map with integrated GPS routing, live distance readout, 7 switchable map styles, and `/gpsmap` settings menu. |
 | **Neon** | [`mods/neon`](mods/neon/) | GTA V-style 256×256 ground-projected car underglow for SA-MP vehicle neon tubes (`18647`–`18652`) with daytime dimming, dual-color blending, pulse/rim effects, and `/modneon` menu. |
+| **PlayerShadows** | [`mods/player-shadows`](mods/player-shadows/) | Fixes the custom-skin dynamic shadow drop bug in SA-MP and renders 512/1024px real-time ped & held-weapon shadows across all Visual FX settings. |
+| **PoliceLights** | [`mods/police-lights`](mods/police-lights/) | Real-time dynamic red/blue reflections, HD lightbar texture, and customizable LED strobe coronas (`/policelights` / `/mods`). |
 | **Speedometer** | [`mods/speedometer`](mods/speedometer/) | Modern 8-style vehicle speedometer & telemetry HUD (Minimal Arc, Plain, GTA 6, Classic Analog, etc.) with auto server-HUD hiding, odometer, lock/lights/engine icons, and `/modspeedo` menu. |
+| **Vehicle2** | [`mods/vehicle2`](mods/vehicle2/) | Lightweight standalone loader redirecting GTA SA to HD generic vehicle lights/textures (`models/generic/vehicle2.txd`) without SAMP Addon. |
 
 ---
 
