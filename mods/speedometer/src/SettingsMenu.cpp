@@ -685,8 +685,8 @@ namespace
 
 void SettingsMenu::Initialize()
 {
+    SampUtils::RegisterChatCommand("modspeedo", CmdSpeedo);
     SampUtils::RegisterChatCommand("speedomod", CmdSpeedo);
-    SampUtils::RegisterChatCommand("speedo", CmdSpeedo);
     auto moduriCmd = [](const char*) {
         if (SettingsMenu::IsOpen() || ModuriNav::IsAnyMenuOpen())
         {
@@ -1420,7 +1420,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         const float footY = winY + winH - 28.0f * g_uiScale;
         RECT rcMuted = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * g_uiScale) };
         if (s_pSmallFont)
-            s_pSmallFont->DrawTextA(nullptr, "Auto-saved to .ini | /speedo  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+            s_pSmallFont->DrawTextA(nullptr, "Auto-saved to .ini | /modspeedo  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
         ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * g_uiScale, hoveredRailTipCy, g_uiScale);
     }
