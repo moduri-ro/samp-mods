@@ -31,7 +31,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // MODURI.RO Dark OLED Color Tokens
+    // MODURI.RO Snowy Compact / Dark OLED Color Tokens
     constexpr DWORD COL_WIN_BG    = D3DCOLOR_ARGB(252, 14, 15, 22);     // #0E0F16 Window Bg
     constexpr DWORD COL_BTN       = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509 (--btn)
     constexpr DWORD COL_BTN_H     = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151F (--btn-h)
@@ -348,7 +348,7 @@ void SettingsMenu::Initialize()
     s_isOpen = false;
     g_activeSlider = 0;
 
-    SampUtils::RegisterChatCommand("grass", CmdGrass);
+    SampUtils::RegisterChatCommand("modgrass", CmdGrass);
     SampUtils::RegisterChatCommand("grassmod", CmdGrass);
     SampUtils::RegisterChatCommand("iarba", CmdGrass);
 
@@ -539,8 +539,13 @@ void SettingsMenu::ReleaseFonts()
     if (s_pSmallFont) { s_pSmallFont->Release(); s_pSmallFont = nullptr; }
 }
 
+static IDirect3DStateBlock9* s_pMenuSB = nullptr;
+static IDirect3DDevice9*     s_menuSbDev = nullptr;
+
 void SettingsMenu::OnLostDevice()
 {
+    if (s_pMenuSB) { s_pMenuSB->Release(); s_pMenuSB = nullptr; }
+    s_menuSbDev = nullptr;
     if (s_pFont)      s_pFont->OnLostDevice();
     if (s_pTitleFont) s_pTitleFont->OnLostDevice();
     if (s_pSmallFont) s_pSmallFont->OnLostDevice();
@@ -640,14 +645,31 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     EnsureFonts(pDevice, g_uiScale);
 
-    IDirect3DStateBlock9* pStateBlock = nullptr;
-    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pStateBlock)) || !pStateBlock)
-        return;
-    pStateBlock->Capture();
+    if (s_pMenuSB && s_menuSbDev != pDevice)
+    {
+        s_pMenuSB->Release();
+        s_pMenuSB = nullptr;
+        s_menuSbDev = nullptr;
+    }
+    if (!s_pMenuSB)
+    {
+        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pMenuSB)) || !s_pMenuSB)
+            return;
+        s_menuSbDev = pDevice;
+    }
+    s_pMenuSB->Capture();
+
+    D3DMATRIX matWorld{}, matView{}, matProj{};
+    pDevice->GetTransform(D3DTS_WORLD, &matWorld);
+    pDevice->GetTransform(D3DTS_VIEW, &matView);
+    pDevice->GetTransform(D3DTS_PROJECTION, &matProj);
 
     auto finishAndExit = [&]() {
-        pStateBlock->Apply();
-        pStateBlock->Release();
+        s_pMenuSB->Apply();
+        pDevice->SetTransform(D3DTS_WORLD, &matWorld);
+        pDevice->SetTransform(D3DTS_VIEW, &matView);
+        pDevice->SetTransform(D3DTS_PROJECTION, &matProj);
+        pDevice->SetViewport(&vp);
         *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
         *reinterpret_cast<void**>(0x8E2444) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
         *reinterpret_cast<void**>(0x8E2448) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
@@ -721,7 +743,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     }
 
     // =========================================================================
-    // RESPONSIVE RESOLUTION-SCALED DESIGN (MODURI.RO DARK OLED)
+    // RESPONSIVE RESOLUTION-SCALED DESIGN (MODURI.RO SNOWY COMPACT / DARK OLED)
     // Single-Page 3D Grass layout with permanent Left Mods Sidebar
     // =========================================================================
     static int s_resizingEdge = 0;
@@ -943,7 +965,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float footY = winY + winH - 28.0f * g_uiScale;
     RECT rcMuted = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * g_uiScale) };
     if (s_pSmallFont)
-        s_pSmallFont->DrawTextA(nullptr, "Auto-saved to .ini | /grass  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+        s_pSmallFont->DrawTextA(nullptr, "Auto-saved to .ini | /modgrass  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
     ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * g_uiScale, hoveredRailTipCy, g_uiScale);
 

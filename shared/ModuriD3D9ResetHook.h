@@ -63,19 +63,22 @@ namespace ModuriD3D9Reset
         }
 
         template <size_t Index>
-        void __cdecl LostStub()
+        uint32_t __cdecl LostStub()
         {
             SafeInvoke(g_onLost);
             if (g_origLost[Index])
-                reinterpret_cast<void(__cdecl*)()>(g_origLost[Index])();
+                return reinterpret_cast<uint32_t(__cdecl*)()>(g_origLost[Index])();
+            return 1;
         }
 
         template <size_t Index>
-        void __cdecl ResetStub()
+        uint32_t __cdecl ResetStub()
         {
+            uint32_t ret = 1;
             if (g_origReset[Index])
-                reinterpret_cast<void(__cdecl*)()>(g_origReset[Index])();
+                ret = reinterpret_cast<uint32_t(__cdecl*)()>(g_origReset[Index])();
             SafeInvoke(g_onReset);
+            return ret;
         }
 
         inline bool PatchRel32CallLocked(uintptr_t siteAddr, void* newTarget, void** outOrig)

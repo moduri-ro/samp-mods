@@ -12,9 +12,11 @@
 #include "DrawUtils.h"
 #include "MenuIcons.h"
 #include "ModuriNav.h"
+#include "ModuriWelcome.h"
 #include "SampUtils.h"
 #include "../../../shared/EmbeddedInterFont.h"
 #include "../../../shared/ModuriD3D9ResetHook.h"
+#include "../../../shared/EmbeddedFpsFont.h"
 
 // ============================================================================
 // DamageInformer.asi by moduri.ro
@@ -25,7 +27,7 @@
 //       * CNetGame::m_pSettings->m_bNameTags != 0
 //       * CRemotePlayer::m_bShowNameTag != 0  (Hunger Games, Hitman undercover,
 //         admin invisibility, ShowPlayerNameTagForPlayer(..., 0))
-//       * 3D distance <= CNetGame::m_pSettings->m_fNameTagsDistance (e.g. 50m)
+//       * 3D distance <= CNetGame::m_pSettings->m_fNameTagsDistance (50m on Bugged)
 //     If ANY check fails, the player's name & ID are NEVER shown!
 //   - Optional subtle crosshair hitmarker & GTA frontend hit tick sound.
 //   - Toggle in-game via /dmginf (auto-saved to DamageInformer.ini).
@@ -55,6 +57,8 @@ namespace
     bool  g_bShowTake       = true;
     bool  g_bHitSound       = false;
     bool  g_bHitmarker      = true;
+    bool  g_bTotalArrows    = true;
+    int   g_nFontStyle      = 0; // 0=Inter, 1=Saira, 2=Bahnschrift, 3=Segoe UI, 4=Arial, 5=Consolas
     int   g_nDurationMs     = 3200;
     float g_fOffsetX        = 28.0f;
     float g_fOffsetY        = 40.0f;
@@ -100,6 +104,9 @@ namespace
         WritePrivateProfileStringA("Settings", "ShowTakeDamage", g_bShowTake  ? "1" : "0", g_iniPath);
         WritePrivateProfileStringA("Settings", "HitSound",       g_bHitSound  ? "1" : "0", g_iniPath);
         WritePrivateProfileStringA("Settings", "Hitmarker",      g_bHitmarker ? "1" : "0", g_iniPath);
+        WritePrivateProfileStringA("Settings", "TotalArrows",    g_bTotalArrows ? "1" : "0", g_iniPath);
+        snprintf(buf, sizeof(buf), "%d", g_nFontStyle);
+        WritePrivateProfileStringA("Settings", "FontStyle", buf, g_iniPath);
         snprintf(buf, sizeof(buf), "%d", g_nDurationMs);
         WritePrivateProfileStringA("Settings", "DurationMs", buf, g_iniPath);
         snprintf(buf, sizeof(buf), "%.0f", g_fOffsetX);
@@ -118,6 +125,8 @@ namespace
         g_bShowTake   = GetPrivateProfileIntA("Settings", "ShowTakeDamage", 1, g_iniPath) != 0;
         g_bHitSound   = GetPrivateProfileIntA("Settings", "HitSound", 0, g_iniPath) != 0;
         g_bHitmarker  = GetPrivateProfileIntA("Settings", "Hitmarker", 1, g_iniPath) != 0;
+        g_bTotalArrows = GetPrivateProfileIntA("Settings", "TotalArrows", 1, g_iniPath) != 0;
+        g_nFontStyle  = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "FontStyle", 0, g_iniPath)), 0, 5);
         g_nDurationMs = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "DurationMs", 3200, g_iniPath)), 800, 8000);
         char buf[32] = {};
         GetPrivateProfileStringA("Settings", "OffsetX", "28", buf, sizeof(buf), g_iniPath);
@@ -351,7 +360,7 @@ namespace
                 // Strict 3-part server nametag privacy check:
                 // 1) Global ShowNameTags(1)
                 // 2) Per-player ShowPlayerNameTagForPlayer == 1 (blocks Hunger Games, Hitman undercover, hidden staff!)
-                // 3) 3D distance <= server SetNameTagDrawDistance (e.g. 50.0m) measured from BOTH
+                // 3) 3D distance <= server SetNameTagDrawDistance (50.0m on Bugged) measured from BOTH
                 //    TheCamera.m_vecGameCamPos (0x00B6F930 — what SA-MP uses!) and localPed, with a -2m safety margin.
                 bool showTag = globalNameTags && (*reinterpret_cast<const int32_t*>(remData + offShowTag) != 0);
                 if (showTag && hasLocalPos)
@@ -413,6 +422,8 @@ namespace
     SideState g_giveSide = {};
     SideState g_takeSide = {};
     DWORD     g_lastHitmarkerTick = 0;
+    bool      g_lastEventIsGive = true;
+    DWORD     g_lastEventTick   = 0;
 
     void PushDamageEvent(bool isGive, uint16_t /*playerId*/, bool showName, const char* name, const char* /*weap*/, float dmg, bool isAfk = false)
     {
@@ -435,6 +446,8 @@ namespace
         if (!isAfk)
             side.comboTotal += dmgInt;
         side.lastHitTick = now;
+        g_lastEventIsGive = isGive;
+        g_lastEventTick   = now;
 
         for (int i = kMaxLinesPerSide - 1; i > 0; --i)
             side.lines[i] = side.lines[i - 1];
@@ -651,30 +664,49 @@ namespace
     ID3DXFont*        g_pFontLine = nullptr;
     IDirect3DDevice9* g_fontDev   = nullptr;
     int               g_curFontH  = 0;
+    int               g_curFontStyle = -1;
     bool              g_interReg  = false;
+    bool              g_sairaReg  = false;
+
+    const char* GetFontStyleName(int style)
+    {
+        switch (style)
+        {
+        case 1:  return "Saira";
+        case 2:  return "Bahnschrift";
+        case 3:  return "Segoe UI";
+        case 4:  return "Arial";
+        case 5:  return "Consolas";
+        default: return "Inter";
+        }
+    }
 
     void ReleaseFonts()
     {
         if (g_pFontBig)  { g_pFontBig->Release();  g_pFontBig  = nullptr; }
         if (g_pFontLine) { g_pFontLine->Release(); g_pFontLine = nullptr; }
-        g_fontDev  = nullptr;
-        g_curFontH = 0;
+        g_fontDev      = nullptr;
+        g_curFontH     = 0;
+        g_curFontStyle = -1;
     }
 
     void EnsureFont(IDirect3DDevice9* pDev, float uiScale)
     {
         if (!g_interReg)
-        {
             g_interReg = ModuriFont::EnsureInterLoaded();
-        }
+        if (!g_sairaReg)
+            g_sairaReg = ModuriFpsFont::EnsureSairaLoaded();
         int lineH = (std::max)(16, static_cast<int>(roundf(20.0f * uiScale)));
         int bigH  = (std::max)(28, static_cast<int>(roundf(36.0f * uiScale)));
-        if (g_pFontBig && g_pFontLine && g_fontDev == pDev && g_curFontH == lineH)
+        if (g_pFontBig && g_pFontLine && g_fontDev == pDev && g_curFontH == lineH && g_curFontStyle == g_nFontStyle)
             return;
         ReleaseFonts();
-        g_fontDev  = pDev;
-        g_curFontH = lineH;
-        const char* face = g_interReg ? "Inter" : "Arial";
+        g_fontDev      = pDev;
+        g_curFontH     = lineH;
+        g_curFontStyle = g_nFontStyle;
+        const char* face = GetFontStyleName(g_nFontStyle);
+        if (g_nFontStyle == 0 && !g_interReg) face = "Arial";
+        if (g_nFontStyle == 1 && !g_sairaReg) face = "Arial";
         auto makeFont = [&](int h, UINT w, ID3DXFont** out) {
             D3DXCreateFontA(pDev, h, 0, w, 1, FALSE, DEFAULT_CHARSET,
                             OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
@@ -785,6 +817,55 @@ namespace
                 ? D3DCOLOR_ARGB(aTop, 74, 222, 128) // Emerald green (#4ADE80)
                 : D3DCOLOR_ARGB(aTop, 239, 68, 68); // Crimson red (#EF4444)
             DrawShadowText(g_pFontBig, totalBuf, totalX, anchorY, accentTop, aShdT);
+            if (g_bTotalArrows && g_lastEventTick != 0 && (g_lastEventIsGive == isGive))
+            {
+                IDirect3DDevice9* pDev = *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28);
+                if (pDev)
+                {
+                    const float cyArr = anchorY + 18.0f * uiScale;
+                    const float aw = 7.0f * uiScale;
+                    const float ah = 6.0f * uiScale;
+                    const float t  = (std::max)(2.4f, 2.8f * uiScale);
+                    const D3DCOLOR shdCol = D3DCOLOR_ARGB(aShdT, 0, 0, 0);
+
+                    auto drawChevron = [&](float tipX, float tailX, float ox, float oy, D3DCOLOR col) {
+                        const float dir = (tailX > tipX) ? 1.0f : -1.0f;
+                        const float innerTipX = tipX + dir * t;
+                        Vtx2D tris[12] = {
+                            // Top arm
+                            { tailX + ox,     cyArr - ah + oy,     0.0f, 1.0f, col },
+                            { tipX + ox,      cyArr + oy,          0.0f, 1.0f, col },
+                            { innerTipX + ox, cyArr + oy,          0.0f, 1.0f, col },
+                            { tailX + ox,     cyArr - ah + oy,     0.0f, 1.0f, col },
+                            { innerTipX + ox, cyArr + oy,          0.0f, 1.0f, col },
+                            { tailX + ox,     cyArr - ah + t + oy, 0.0f, 1.0f, col },
+                            // Bottom arm
+                            { tailX + ox,     cyArr + ah - t + oy, 0.0f, 1.0f, col },
+                            { innerTipX + ox, cyArr + oy,          0.0f, 1.0f, col },
+                            { tipX + ox,      cyArr + oy,          0.0f, 1.0f, col },
+                            { tailX + ox,     cyArr + ah - t + oy, 0.0f, 1.0f, col },
+                            { tipX + ox,      cyArr + oy,          0.0f, 1.0f, col },
+                            { tailX + ox,     cyArr + ah + oy,     0.0f, 1.0f, col },
+                        };
+                        pDev->SetTexture(0, nullptr);
+                        pDev->SetFVF(kFvf2D);
+                        pDev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 4, tris, sizeof(Vtx2D));
+                    };
+
+                    if (isGive)
+                    {
+                        const float tipX = totalX + totalW + 8.0f * uiScale;
+                        drawChevron(tipX, tipX + aw, 1.0f, 1.0f, shdCol);
+                        drawChevron(tipX, tipX + aw, 0.0f, 0.0f, accentTop);
+                    }
+                    else
+                    {
+                        const float tipX = totalX - 8.0f * uiScale;
+                        drawChevron(tipX, tipX - aw, 1.0f, 1.0f, shdCol);
+                        drawChevron(tipX, tipX - aw, 0.0f, 0.0f, accentTop);
+                    }
+                }
+            }
         }
 
         // 2. Per-hit animated lines right below the big total
@@ -1112,7 +1193,7 @@ namespace
         const float gap     = 9.0f * uiScale;
         const float titleH  = 48.0f * uiScale;
 
-        const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::DamageInformer, 5);
+        const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::DamageInformer, 6);
         const float winH  = titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
 
         if (g_menuWinX < 0.0f || g_menuWinY < 0.0f || g_menuWinX > screenW - 80.0f || g_menuWinY > screenH - 80.0f)
@@ -1240,10 +1321,15 @@ namespace
             g_bHitmarker = !g_bHitmarker; SaveConfig(); ShowToast("Saved");
         }
         c1y += btnH + gap;
+        if (DrawMenuToggle(pDev, g_pMenuFont, "Last Hit Arrow (< >)", g_bTotalArrows, col1X, c1y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        {
+            g_bTotalArrows = !g_bTotalArrows; SaveConfig(); ShowToast("Saved");
+        }
+        c1y += btnH + gap;
         if (DrawMenuButton(pDev, g_pMenuFont, "Test Hit Preview", col1X, c1y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
-            PushDamageEvent(true, 1, true, "Player", "Deagle", 46.2f);
             PushDamageEvent(false, 2, true, "Enemy", "M4", 10.0f);
+            PushDamageEvent(true, 1, true, "Player", "Deagle", 46.2f);
             ShowToast("Preview triggered");
         }
 
@@ -1287,13 +1373,22 @@ namespace
         {
             SaveConfig();
         }
+        c2y += btnH + gap;
+        char fontBtnLabel[64];
+        snprintf(fontBtnLabel, sizeof(fontBtnLabel), "Font: %s", GetFontStyleName(g_nFontStyle));
+        if (DrawMenuButton(pDev, g_pMenuFont, fontBtnLabel, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        {
+            g_nFontStyle = (g_nFontStyle + 1) % 6;
+            SaveConfig();
+            ShowToast(GetFontStyleName(g_nFontStyle));
+        }
 
         // Bottom Action Row: Reset to Defaults | Close
         const float actionY = rowsTopY + static_cast<float>(maxRows) * (btnH + gap);
         if (DrawMenuButton(pDev, g_pMenuFont, "Reset to Defaults", col1X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale, true))
         {
             g_bEnabled = true; g_bShowGive = true; g_bShowTake = true;
-            g_bHitSound = false; g_bHitmarker = true;
+            g_bHitSound = false; g_bHitmarker = true; g_bTotalArrows = true; g_nFontStyle = 0;
             g_nDurationMs = 3200; g_fOffsetX = 28.0f; g_fOffsetY = 40.0f; g_fScale = 1.0f;
             SaveConfig();
             ShowToast("Reset!");
@@ -1313,6 +1408,48 @@ namespace
 
         ModuriNav::DrawResizeGripAndTooltip(pDev, g_pMenuSmallFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 10.0f * uiScale, hoveredRailTipCy, uiScale);
         DrawUtils::DrawCursor(pDev, mouseX, mouseY, uiScale);
+    }
+
+    IDirect3DStateBlock9* g_pOverlaySB = nullptr;
+    IDirect3DDevice9*     g_overlaySbDev = nullptr;
+    bool                  g_d3dIsLost = false;
+
+    using ResetFn = HRESULT(WINAPI*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+    ResetFn g_origDeviceReset = nullptr;
+    void**  g_hookedVtable = nullptr;
+
+    void ReleaseOverlayStateBlock()
+    {
+        if (g_pOverlaySB) { g_pOverlaySB->Release(); g_pOverlaySB = nullptr; }
+        g_overlaySbDev = nullptr;
+    }
+
+    void __cdecl OnD3D9Lost();
+    void __cdecl OnD3D9Reset();
+
+    HRESULT WINAPI Hook_DeviceReset(IDirect3DDevice9* pDev, D3DPRESENT_PARAMETERS* pPP)
+    {
+        if (!g_d3dIsLost)
+            OnD3D9Lost();
+        HRESULT hr = g_origDeviceReset ? g_origDeviceReset(pDev, pPP) : D3DERR_INVALIDCALL;
+        if (SUCCEEDED(hr) && g_d3dIsLost)
+            OnD3D9Reset();
+        return hr;
+    }
+
+    void EnsureDeviceResetHook(IDirect3DDevice9* pDev)
+    {
+        if (!pDev || g_origDeviceReset) return;
+        void** vtbl = *reinterpret_cast<void***>(pDev);
+        if (!vtbl || !IsLikelyUserPtr(vtbl)) return;
+        DWORD oldProt = 0;
+        if (VirtualProtect(&vtbl[16], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProt))
+        {
+            g_origDeviceReset = reinterpret_cast<ResetFn>(vtbl[16]);
+            vtbl[16] = reinterpret_cast<void*>(&Hook_DeviceReset);
+            g_hookedVtable = vtbl;
+            VirtualProtect(&vtbl[16], sizeof(void*), oldProt, &oldProt);
+        }
     }
 
     void RenderOverlay()
@@ -1335,26 +1472,28 @@ namespace
         __try {
             IDirect3DDevice9* pDev = *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28);
             if (!pDev || !IsLikelyUserPtr(pDev)) return;
+            EnsureDeviceResetHook(pDev);
 
             D3DVIEWPORT9 vp = {};
             if (FAILED(pDev->GetViewport(&vp)) || vp.Width < 320 || vp.Height < 240) return;
+            HWND hGameWnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+            if ((hGameWnd && IsIconic(hGameWnd)) || pDev->TestCooperativeLevel() != D3D_OK) return;
 
-            IDirect3DStateBlock9* pSB = nullptr;
-            if (FAILED(pDev->CreateStateBlock(D3DSBT_ALL, &pSB)) || !pSB) return;
-            pSB->Capture();
+            if (anyDamage)
+                EnsureFont(pDev, (static_cast<float>(vp.Height) / 1080.0f) * g_fScale);
+            if (g_menuOpen || hasToast)
+                EnsureMenuFonts(pDev, std::clamp(static_cast<float>(vp.Height) / 1080.0f, 0.65f, 3.5f));
 
-            pDev->SetVertexShader(nullptr);
-            pDev->SetPixelShader(nullptr);
-            pDev->SetRenderState(D3DRS_LIGHTING, FALSE);
-            pDev->SetRenderState(D3DRS_ZENABLE, FALSE);
-            pDev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-            pDev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-            pDev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-            pDev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-            pDev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-            pDev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
-            pDev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-            pDev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+            IDirect3DStateBlock9* pOverlaySB = nullptr;
+            if (FAILED(pDev->CreateStateBlock(D3DSBT_ALL, &pOverlaySB)) || !pOverlaySB)
+                return;
+
+            D3DMATRIX matWorld{}, matView{}, matProj{};
+            pDev->GetTransform(D3DTS_WORLD, &matWorld);
+            pDev->GetTransform(D3DTS_VIEW, &matView);
+            pDev->GetTransform(D3DTS_PROJECTION, &matProj);
+
+            DrawUtils::Setup2DRenderState(pDev);
 
             if (anyDamage)
             {
@@ -1395,8 +1534,12 @@ namespace
             if (g_menuOpen || hasToast)
                 RenderSettingsMenu(pDev, vp, now);
 
-            pSB->Apply();
-            pSB->Release();
+            pOverlaySB->Apply();
+            pOverlaySB->Release();
+            pDev->SetTransform(D3DTS_WORLD, &matWorld);
+            pDev->SetTransform(D3DTS_VIEW, &matView);
+            pDev->SetTransform(D3DTS_PROJECTION, &matProj);
+            pDev->SetViewport(&vp);
             InvalidateRwCache();
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -1406,11 +1549,15 @@ namespace
     {
         if (g_origDrawAfterFade)
             reinterpret_cast<void(__cdecl*)()>(g_origDrawAfterFade)();
+        ModuriWelcome::Update(g_iniPath);
         RenderOverlay();
     }
 
     void __cdecl OnD3D9Lost()
     {
+        if (g_d3dIsLost) return;
+        g_d3dIsLost = true;
+        ReleaseOverlayStateBlock();
         if (g_pFontBig)       g_pFontBig->OnLostDevice();
         if (g_pFontLine)      g_pFontLine->OnLostDevice();
         if (g_pMenuFont)      g_pMenuFont->OnLostDevice();
@@ -1420,6 +1567,8 @@ namespace
 
     void __cdecl OnD3D9Reset()
     {
+        if (!g_d3dIsLost) return;
+        g_d3dIsLost = false;
         if (g_pFontBig)       g_pFontBig->OnResetDevice();
         if (g_pFontLine)      g_pFontLine->OnResetDevice();
         if (g_pMenuFont)      g_pMenuFont->OnResetDevice();
@@ -1584,6 +1733,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID)
     {
         InterlockedExchange(&g_bShuttingDown, 1);
         ModuriD3D9Reset::Disable();
+        ReleaseOverlayStateBlock();
         ReleaseFonts();
         if (g_hInitThread) { CloseHandle(g_hInitThread); g_hInitThread = nullptr; }
     }

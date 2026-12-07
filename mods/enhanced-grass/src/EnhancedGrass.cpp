@@ -59,6 +59,8 @@ namespace
         fclose(f);
     }
 
+    static PVOID s_vehHandle = nullptr;
+
     LONG WINAPI GrassVehHandler(EXCEPTION_POINTERS* ep)
     {
         DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -260,6 +262,7 @@ namespace
     IDirect3DPixelShader9* s_pPS = nullptr;
     IDirect3DVertexBuffer9* s_pInstanceVB = nullptr;
     UINT s_instanceVBCapacity = 0;
+    UINT s_instanceVBCursor = 0;
     DWORD s_maxAnisotropy = 0;
 
     IDirect3DVertexShader9* s_pFarVS = nullptr;
@@ -872,10 +875,11 @@ namespace
             s_pInstanceVB->Release();
             s_pInstanceVB = nullptr;
             s_instanceVBCapacity = 0;
+            s_instanceVBCursor = 0;
         }
 
-        // Pre-allocate generous fixed buffer once (avoids D3DPOOL_DEFAULT realloc hitches during fast travel)
-        UINT newCap = std::max(capacity + 8192u, 131072u);
+        // Dynamic ring buffer (1 MB default; uses D3DLOCK_NOOVERWRITE and only DISCARDs on wrap)
+        UINT newCap = std::max(capacity + 4096u, 32768u);
         UINT sizeBytes = newCap * sizeof(GrassInstance);
 
         if (FAILED(device->CreateVertexBuffer(
@@ -891,6 +895,7 @@ namespace
         }
 
         s_instanceVBCapacity = newCap;
+        s_instanceVBCursor = 0;
         return true;
     }
 
@@ -1930,6 +1935,10 @@ namespace
         if (totalInstances == 0)
             return;
 
+        HWND hGameWnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+        if ((hGameWnd && IsIconic(hGameWnd)) || device->TestCooperativeLevel() != D3D_OK)
+            return;
+
         if (!EnsureInstanceVB(device, totalInstances))
             return;
 
@@ -1944,8 +1953,29 @@ namespace
         QueryPerformanceCounter(&tRenderStart);
 
         GrassInstance* lockedInst = nullptr;
-        if (FAILED(s_pInstanceVB->Lock(0, totalInstances * sizeof(GrassInstance), reinterpret_cast<void**>(&lockedInst), D3DLOCK_DISCARD)) || !lockedInst)
-            return;
+        UINT baseInst = 0;
+        if (s_instanceVBCursor + totalInstances <= s_instanceVBCapacity)
+        {
+            baseInst = s_instanceVBCursor;
+            if (FAILED(s_pInstanceVB->Lock(
+                baseInst * sizeof(GrassInstance),
+                totalInstances * sizeof(GrassInstance),
+                reinterpret_cast<void**>(&lockedInst),
+                D3DLOCK_NOOVERWRITE)) || !lockedInst)
+                return;
+        }
+        else
+        {
+            s_instanceVBCursor = 0;
+            baseInst = 0;
+            if (FAILED(s_pInstanceVB->Lock(
+                0,
+                0,
+                reinterpret_cast<void**>(&lockedInst),
+                D3DLOCK_DISCARD)) || !lockedInst)
+                return;
+        }
+        s_instanceVBCursor = baseInst + totalInstances;
 
         UINT cursor = 0;
         auto appendTier = [&](std::vector<GrassSlice>* slices, const uint32_t* totals, UINT* outOffset, UINT* outCount)
@@ -1971,51 +2001,11 @@ namespace
         s_pInstanceVB->Unlock();
         QueryPerformanceCounter(&tAfterUpload);
 
-        // Surgical cached D3D9 stateblock: saves/restores ONLY the ~32 render/sampler/stream states we touch (20x faster than D3DSBT_ALL)
-        if (!s_pSavedStateBlock)
-        {
-            if (SUCCEEDED(device->BeginStateBlock()))
-            {
-                device->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
-                device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
-                device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
-                device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
-                device->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
-                device->SetRenderState(D3DRS_COLORWRITEENABLE, 0x0F);
-                device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
-                device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
-                device->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
-                device->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS, 0);
-                device->SetRenderState(D3DRS_DEPTHBIAS, 0);
-                device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-                device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-                device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-                device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-                device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-                device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-                device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
-                device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-                device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-                device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
-                device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-                device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-                device->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 1);
-                device->SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, 0);
-                device->SetTexture(0, nullptr);
-                device->SetVertexShader(nullptr);
-                device->SetPixelShader(nullptr);
-                device->SetVertexDeclaration(nullptr);
-                device->SetIndices(nullptr);
-                device->SetStreamSource(0, nullptr, 0, 0);
-                device->SetStreamSource(1, nullptr, 0, 0);
-                device->SetStreamSourceFreq(0, 1);
-                device->SetStreamSourceFreq(1, 1);
-                device->EndStateBlock(&s_pSavedStateBlock);
-            }
-            if (!s_pSavedStateBlock)
-                return;
-        }
-        s_pSavedStateBlock->Capture();
+        // Per-frame immutable D3D9 stateblock (never calls Capture() on a reused block across frames,
+        // avoiding nvd3dum.dll Threaded Optimization races with stream/shader/texture state)
+        IDirect3DStateBlock9* pFrameSB = nullptr;
+        if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &pFrameSB)) || !pFrameSB)
+            return;
         BindRwTextureStage0(nullptr); // Reset RW stage-0 cache so first batch always binds cleanly
 
         // RenderWare View & Projection Matrices
@@ -2428,7 +2418,7 @@ namespace
             }
 
             device->SetStreamSource(0, mesh.vb, 0, sizeof(GrassVertex));
-            device->SetStreamSource(1, s_pInstanceVB, offset * sizeof(GrassInstance), sizeof(GrassInstance));
+            device->SetStreamSource(1, s_pInstanceVB, (baseInst + offset) * sizeof(GrassInstance), sizeof(GrassInstance));
             device->SetIndices(mesh.ib);
             device->SetStreamSourceFreq(0, D3DSTREAMSOURCE_INDEXEDDATA | count);
             device->SetStreamSourceFreq(1, D3DSTREAMSOURCE_INSTANCEDATA | 1u);
@@ -2493,8 +2483,9 @@ namespace
         // Invalidate RW's stage-0 texture cache before D3D9 stateblock restores previous stage-0 texture
         BindRwTextureStage0(nullptr);
 
-        // Restore entire D3D9 device state cleanly from cached stateblock
-        s_pSavedStateBlock->Apply();
+        // Restore entire D3D9 device state cleanly from per-frame stateblock
+        pFrameSB->Apply();
+        pFrameSB->Release();
 
         // Invalidate RenderWare internal FVF, shader, and state cache (MODURI.RO standard)
         *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
@@ -2598,7 +2589,7 @@ void EnhancedGrass::Initialize()
 
     LogInfo("=== EnhancedGrass v1.0.0 initializing ===");
     LogInfo("Log file path: %s", Config::GetLogPath().c_str());
-    AddVectoredExceptionHandler(1, GrassVehHandler);
+    s_vehHandle = AddVectoredExceptionHandler(1, GrassVehHandler);
 
     // Hook 0x005DB10F (in CPlantMgr::FlushTriPlantBuffer -> call CGrassRenderer::DrawTriPlants)
     uint8_t* siteTri = reinterpret_cast<uint8_t*>(0x005DB10F);
@@ -2662,6 +2653,12 @@ void EnhancedGrass::Shutdown()
 {
     if (!s_initialized)
         return;
+
+    if (s_vehHandle)
+    {
+        RemoveVectoredExceptionHandler(s_vehHandle);
+        s_vehHandle = nullptr;
+    }
 
     LogInfo("EnhancedGrass shutting down...");
 
@@ -2795,6 +2792,7 @@ void EnhancedGrass::OnLostDevice()
         s_pInstanceVB->Release();
         s_pInstanceVB = nullptr;
         s_instanceVBCapacity = 0;
+        s_instanceVBCursor = 0;
     }
 }
 
