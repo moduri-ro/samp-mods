@@ -19,12 +19,17 @@ Open-source C++ / DirectX 9 `.asi` plugins for **GTA: San Andreas (1.0 US)** & *
 | **EnhancedGrass** | [`mods/enhanced-grass`](mods/enhanced-grass/) | Hardware-instanced 3D procedural grass for SA-MP with 3-biome original `grass.txd` (meadow, golden farm, desert scrub), wind waves, player trample, live Fresh Green / Warm Olive color tones, and `/grass` menu. |
 | **FakeESC** | [`mods/fake-esc`](mods/fake-esc/) | Transparent live ESC menu (no black flash, free cursor, configurable dim), Anti-AFK background sync, and auto-mute for GTA & SA-MP audio streams (zero external SDK dependencies). |
 | **fast** | [`mods/fast`](mods/fast/) | Ultra-fast startup `.asi` skipping intro videos, legal screens, and SA-MP's 3-second connect delay with zero telemetry or graphics downgrades. |
+| **HDacc** | [`mods/hd-acc-asi`](mods/hd-acc-asi/) | HD SA-MP accessories (animated blinking shoulder parrot, HD Santa Hat, seasonal world props) with per-skin live editor (`/hdacc` / `/mods`). |
+| **KillFeed** | [`mods/kill-feed`](mods/kill-feed/) | Clean floating no-background SA-MP kill feed with shadowed white weapon silhouettes, personal kill/death indicator bars, and live toggle in `/mods`. |
 | **MapaPeM** | [`mods/mapa-pe-m`](mods/mapa-pe-m/) | Fullscreen `M`-key map with integrated GPS routing, live distance readout, 7 switchable map styles, and `/gpsmap` settings menu. |
+| **ModManager** | [`mods/mod-manager`](mods/mod-manager/) | Unified `/mods` hub menu managing all installed `moduri.ro` plugins, Summer/Winter live mode, ModLoader mods, and Fixes & Anti-AFK toggles. |
 | **Neon** | [`mods/neon`](mods/neon/) | GTA V-style 256×256 ground-projected car underglow for SA-MP vehicle neon tubes (`18647`–`18652`) with daytime dimming, dual-color blending, pulse/rim effects, and `/modneon` menu. |
 | **PlayerShadows** | [`mods/player-shadows`](mods/player-shadows/) | Fixes the custom-skin dynamic shadow drop bug in SA-MP and renders 512/1024px real-time ped & held-weapon shadows across all Visual FX settings. |
 | **PoliceLights** | [`mods/police-lights`](mods/police-lights/) | Real-time dynamic red/blue reflections, HD lightbar texture, and customizable LED strobe coronas (`/policelights` / `/mods`). |
+| **SampFixes** | [`mods/samp-fixes-asi`](mods/samp-fixes-asi/) | Bundled SA-MP & GTA SA fixes: native 32-bit startup resolution, Frame Limiter off, Unlock 100+ FPS, `/recon`, Weapons on Back, Car Speed FPS Fix, Proper Shaders UI fix, and bullet traces/holes. |
 | **Speedometer** | [`mods/speedometer`](mods/speedometer/) | Modern 8-style vehicle speedometer & telemetry HUD (Minimal Arc, Plain, GTA 6, Classic Analog, etc.) with auto server-HUD hiding, odometer, lock/lights/engine icons, and `/modspeedo` menu. |
 | **Vehicle2** | [`mods/vehicle2`](mods/vehicle2/) | Lightweight standalone loader redirecting GTA SA to HD generic vehicle lights/textures (`models/generic/vehicle2.txd`) without SAMP Addon. |
+| **WeatherTime** | [`mods/weather`](mods/weather/) | Lightweight standalone weather & time-of-day commands (`/setw`, `/sett`) configured in `weather_time.ini`. |
 
 ---
 
