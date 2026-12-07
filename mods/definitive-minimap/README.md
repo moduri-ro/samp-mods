@@ -15,7 +15,7 @@ Based on the radar codebase of **[The-Definitive-UI](https://github.com/multimak
 1. Download the latest release from [moduri.ro/minimap](https://moduri.ro/minimap/).
 2. Place `DefinitiveMinimap.asi`, `DefinitiveMinimap.ini`, and the `DefinitiveMinimap/` folder (contents of `assets/DefinitiveMinimap/`) in your GTA: San Andreas folder or ModLoader folder (e.g. `modloader\ASI mods\DefinitiveMinimap\`).
 
-> **Note on `map.txd`:** The Definitive Edition map tile pack (`map.txd`, 144 MB) exceeds GitHub's 100 MB single-file limit and is omitted from this Git tree. Copy `map.txd` from the [moduri.ro/minimap](https://moduri.ro/minimap/) release archive or [The-Definitive-UI](https://github.com/multimaks2/The-Definitive-UI) if you need the DE map style alongside GTA 6 Day/Night (`gta6_day.txd` / `gta6_night.txd`).
+> **Note:** `assets/DefinitiveMinimap/map.txd` (144 MB) is stored via **Git LFS** — make sure `git lfs install` is active when cloning.
 
 ## Building
 Build `DefinitiveMinimap.vcxproj` in **`Release | Win32`** with `PLUGIN_SDK_DIR` pointing to your Plugin-SDK installation:
