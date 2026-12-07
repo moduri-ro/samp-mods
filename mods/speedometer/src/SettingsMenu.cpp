@@ -33,7 +33,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // MODURI.RO Dark OLED Color Tokens:
+    // MODURI.RO Dark OLED Compact Color Tokens:
     constexpr DWORD COL_WIN_BG    = D3DCOLOR_ARGB(252, 14, 15, 22);     // #0B0B12 / #0E0F16 Window Bg
     constexpr DWORD COL_BTN       = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509 (--btn)
     constexpr DWORD COL_BTN_H     = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151F (--btn-h)
@@ -859,8 +859,13 @@ void SettingsMenu::ReleaseFonts()
     if (s_pSmallFont) { s_pSmallFont->Release(); s_pSmallFont = nullptr; }
 }
 
+static IDirect3DStateBlock9* s_pMenuSB = nullptr;
+static IDirect3DDevice9*     s_menuSbDev = nullptr;
+
 void SettingsMenu::OnLostDevice()
 {
+    if (s_pMenuSB) { s_pMenuSB->Release(); s_pMenuSB = nullptr; }
+    s_menuSbDev = nullptr;
     if (s_pFont)      s_pFont->OnLostDevice();
     if (s_pTitleFont) s_pTitleFont->OnLostDevice();
     if (s_pSmallFont) s_pSmallFont->OnLostDevice();
@@ -998,11 +1003,6 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     if (!s_isOpen || !pDevice)
         return;
 
-    IDirect3DStateBlock9* pStateBlock = nullptr;
-    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pStateBlock)) || !pStateBlock)
-        return;
-    pStateBlock->Capture();
-
     D3DVIEWPORT9 vp{};
     pDevice->GetViewport(&vp);
     const float screenW = (RsGlobal.maximumWidth > 0) ? static_cast<float>(RsGlobal.maximumWidth) : static_cast<float>(vp.Width);
@@ -1010,6 +1010,25 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     g_uiScale = std::clamp(screenH / 1080.0f, 0.65f, 3.5f);
 
     EnsureFonts(pDevice, g_uiScale);
+
+    if (s_pMenuSB && s_menuSbDev != pDevice)
+    {
+        s_pMenuSB->Release();
+        s_pMenuSB = nullptr;
+        s_menuSbDev = nullptr;
+    }
+    if (!s_pMenuSB)
+    {
+        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pMenuSB)) || !s_pMenuSB)
+            return;
+        s_menuSbDev = pDevice;
+    }
+    s_pMenuSB->Capture();
+
+    D3DMATRIX matWorld{}, matView{}, matProj{};
+    pDevice->GetTransform(D3DTS_WORLD, &matWorld);
+    pDevice->GetTransform(D3DTS_VIEW, &matView);
+    pDevice->GetTransform(D3DTS_PROJECTION, &matProj);
 
     pDevice->SetPixelShader(nullptr);
     pDevice->SetVertexShader(nullptr);
@@ -1165,8 +1184,11 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     DrawRoundedBorder(pDevice, winX, winY, winW, winH, 6.0f * g_uiScale, 1.0f * g_uiScale, COL_BORDER);
 
     auto finishAndExit = [&]() {
-        pStateBlock->Apply();
-        pStateBlock->Release();
+        s_pMenuSB->Apply();
+        pDevice->SetTransform(D3DTS_WORLD, &matWorld);
+        pDevice->SetTransform(D3DTS_VIEW, &matView);
+        pDevice->SetTransform(D3DTS_PROJECTION, &matProj);
+        pDevice->SetViewport(&vp);
         *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
         *reinterpret_cast<void**>(0x8E2444) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
         *reinterpret_cast<void**>(0x8E2448) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
@@ -1491,13 +1513,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 Config::Save();
                 if (!s_isOpen)
                 {
-                    pStateBlock->Apply();
-                    pStateBlock->Release();
-                    *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
-                    *reinterpret_cast<void**>(0x8E2444) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-                    *reinterpret_cast<void**>(0x8E2448) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-                    *reinterpret_cast<void**>(0x8E244C) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-                    *reinterpret_cast<void**>(0x8E2450) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
+                    finishAndExit();
                     return;
                 }
                 break;
@@ -1539,12 +1555,5 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     DrawCursor(pDevice, mouseX, mouseY);
 
-    pStateBlock->Apply();
-    pStateBlock->Release();
-
-    *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
-    *reinterpret_cast<void**>(0x8E2444) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-    *reinterpret_cast<void**>(0x8E2448) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-    *reinterpret_cast<void**>(0x8E244C) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-    *reinterpret_cast<void**>(0x8E2450) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
+    finishAndExit();
 }

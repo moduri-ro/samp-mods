@@ -45,10 +45,10 @@ namespace
     bool g_bMuteAudioWhenInactive = true;
 
     // Hook originals / trampolines
-    void* g_origFrontEndProcess = nullptr;
-    void* g_origMenuDrawBgRect  = nullptr;
-    void* g_origCHudDraw        = nullptr;
-    void* g_origIdleMouseCenter = nullptr;
+    void* g_origFrontEndProcess  = nullptr;
+    void* g_origMenuDrawBgRect   = nullptr;
+    void* g_origCHudDraw         = nullptr;
+    void* g_origIdleMouseCenter  = nullptr;
 
     // Audio mute state
     bool     g_bAudioMuted         = false;

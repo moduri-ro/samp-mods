@@ -5467,20 +5467,18 @@ void CardHud::Render()
     IDirect3DDevice9* pDevice = reinterpret_cast<IDirect3DDevice9*>(
         *reinterpret_cast<uintptr_t*>(0xC97C28));
     if (!pDevice) return;
+    HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+    if ((hwnd && IsIconic(hwnd)) || pDevice->TestCooperativeLevel() != D3D_OK)
+        return;
     D3DVIEWPORT9 vp;
     if (FAILED(pDevice->GetViewport(&vp)) || vp.Width == 0 || vp.Height == 0)
         return;
     EnsureFonts(pDevice, vp.Height);
     EnsureFistTextures(pDevice);
-    // Reuse a cached state block instead of Create+Release every frame.
-    // CreateStateBlock(D3DSBT_ALL) is expensive: it queries hundreds of states.
-    if (!s_pCachedStateBlock)
-    {
-        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pCachedStateBlock)) || !s_pCachedStateBlock)
-            return;
-    }
     const LARGE_INTEGER tCap0 = PerfLog::Now();
-    s_pCachedStateBlock->Capture();
+    IDirect3DStateBlock9* pSB = nullptr;
+    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pSB)) || !pSB)
+        return;
     // Save camera & projection matrices (D3DSBT_ALL does NOT save transform matrices)
     D3DMATRIX matWorld, matView, matProj;
     pDevice->GetTransform(D3DTS_WORLD, &matWorld);
@@ -5528,8 +5526,9 @@ void CardHud::Render()
     FlushTextBatch();
     s_activeRenderDevice = nullptr;
     const LARGE_INTEGER tApp0 = PerfLog::Now();
-    // Apply captured D3D9 state (cached block — not released)
-    s_pCachedStateBlock->Apply();
+    // Restore captured D3D9 state
+    pSB->Apply();
+    pSB->Release();
     // Restore World, View, Projection transforms
     pDevice->SetTransform(D3DTS_WORLD, &matWorld);
     pDevice->SetTransform(D3DTS_VIEW, &matView);

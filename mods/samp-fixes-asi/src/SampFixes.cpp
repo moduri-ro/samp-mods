@@ -124,6 +124,7 @@ static bool g_bWeaponsOnBack            = true;
 static bool g_bDisableFrameLimiter      = true;
 static bool g_bUnlockFpsLimit           = true;
 static bool g_bFixVideoMode             = true;
+static bool g_bDisableNvidiaThreadedOpt = true;
 static bool g_bCustomEscMenu            = true;
 static bool g_bRememberCameraZoom       = true;
 static int  g_nSavedPedZoom             = -1;
@@ -243,7 +244,8 @@ static void LoadConfig()
                 "CarSpeedFpsFix=1\n"
                 "DisableFrameLimiter=1\n"
                 "UnlockFpsLimit=1\n"
-                "FixVideoMode=1\n\n"
+                "FixVideoMode=1\n"
+                "DisableNvidiaThreadedOpt=1\n\n"
                 "[PauseFix]\n"
                 "CustomEscMenu=1\n\n"
                 "[CameraFix]\n"
@@ -281,6 +283,7 @@ static void LoadConfig()
     g_bDisableFrameLimiter      = GetPrivateProfileIntA("VisualFix", "DisableFrameLimiter", 1, g_iniPath) != 0;
     g_bUnlockFpsLimit           = GetPrivateProfileIntA("VisualFix", "UnlockFpsLimit", 1, g_iniPath) != 0;
     g_bFixVideoMode             = GetPrivateProfileIntA("VisualFix", "FixVideoMode", 1, g_iniPath) != 0;
+    g_bDisableNvidiaThreadedOpt = GetPrivateProfileIntA("VisualFix", "DisableNvidiaThreadedOpt", 1, g_iniPath) != 0;
     g_bCustomEscMenu            = GetPrivateProfileIntA("PauseFix", "CustomEscMenu", 1, g_iniPath) != 0;
     g_bRememberCameraZoom       = GetPrivateProfileIntA("CameraFix", "RememberCameraZoom", 1, g_iniPath) != 0;
     g_nSavedPedZoom             = static_cast<int>(GetPrivateProfileIntA("CameraFix", "PedCameraZoom", -1, g_iniPath));
@@ -1625,8 +1628,120 @@ static int FindSafe32BitVideoMode(int wantedW, int wantedH, D3DFORMAT oldFmt, in
     return (matchSameWH > 0) ? matchSameWH : ((matchDesk > 0) ? matchDesk : bestLargest);
 }
 
+static void EnsureNvidiaThreadedOptDisabled()
+{
+    static volatile LONG s_attempted = 0;
+    if (InterlockedCompareExchange(&s_attempted, 1, 0) != 0)
+        return;
+    if (!g_bDisableNvidiaThreadedOpt)
+        return;
+
+    struct NvDrsAppV1 {
+        uint32_t version;
+        uint32_t isPredefined;
+        wchar_t  appName[2048];
+        wchar_t  userFriendlyName[2048];
+        wchar_t  launcher[2048];
+    };
+    struct NvDrsBin {
+        uint32_t valueLength;
+        uint8_t  valueData[4096];
+    };
+    struct NvDrsSetV1 {
+        uint32_t version;
+        wchar_t  settingName[2048];
+        uint32_t settingId;
+        uint32_t settingType;
+        uint32_t settingLocation;
+        uint32_t isCurrentPredefined;
+        uint32_t isPredefinedValid;
+        union { NvDrsBin binPredef; uint32_t u32PredefinedValue; wchar_t wszPredef[2048]; };
+        union { NvDrsBin binCur;    uint32_t u32CurrentValue;    wchar_t wszCur[2048]; };
+    };
+
+    HMODULE hNv = LoadLibraryA("nvapi.dll");
+    if (!hNv)
+        return;
+
+    __try
+    {
+        using QiFn           = void*(__cdecl*)(uint32_t);
+        using InitFn         = int(__cdecl*)();
+        using CreateSessFn   = int(__cdecl*)(void**);
+        using DestroySessFn  = int(__cdecl*)(void*);
+        using LoadSetFn      = int(__cdecl*)(void*);
+        using SaveSetFn      = int(__cdecl*)(void*);
+        using FindAppFn      = int(__cdecl*)(void*, const wchar_t*, void**, NvDrsAppV1*);
+        using GetSetFn       = int(__cdecl*)(void*, void*, uint32_t, NvDrsSetV1*);
+        using SetSetFn       = int(__cdecl*)(void*, void*, NvDrsSetV1*);
+
+        auto qi = reinterpret_cast<QiFn>(GetProcAddress(hNv, "nvapi_QueryInterface"));
+        if (!qi) { FreeLibrary(hNv); return; }
+
+        auto fnInit        = reinterpret_cast<InitFn>(qi(0x0150E828u));
+        auto fnCreateSess  = reinterpret_cast<CreateSessFn>(qi(0x0694D52Eu));
+        auto fnDestroySess = reinterpret_cast<DestroySessFn>(qi(0xDAD9CFF8u));
+        auto fnLoad        = reinterpret_cast<LoadSetFn>(qi(0x375DBD6Bu));
+        auto fnSave        = reinterpret_cast<SaveSetFn>(qi(0xFCBC7E14u));
+        auto fnFindApp     = reinterpret_cast<FindAppFn>(qi(0xEEE566B2u));
+        auto fnGetSet      = reinterpret_cast<GetSetFn>(qi(0x73BF8338u));
+        auto fnSetSet      = reinterpret_cast<SetSetFn>(qi(0x577DD202u));
+
+        if (!fnInit || !fnCreateSess || !fnDestroySess || !fnLoad || !fnSave || !fnFindApp || !fnGetSet || !fnSetSet)
+        {
+            FreeLibrary(hNv);
+            return;
+        }
+
+        if (fnInit() == 0)
+        {
+            void* sess = nullptr;
+            if (fnCreateSess(&sess) == 0 && sess)
+            {
+                if (fnLoad(sess) == 0)
+                {
+                    HANDLE heap = GetProcessHeap();
+                    auto* pApp = static_cast<NvDrsAppV1*>(HeapAlloc(heap, HEAP_ZERO_MEMORY, sizeof(NvDrsAppV1)));
+                    auto* pSet = static_cast<NvDrsSetV1*>(HeapAlloc(heap, HEAP_ZERO_MEMORY, sizeof(NvDrsSetV1)));
+                    if (pApp && pSet)
+                    {
+                        pApp->version = (1u << 16) | static_cast<uint32_t>(sizeof(NvDrsAppV1));
+                        void* prof = nullptr;
+                        if (fnFindApp(sess, L"gta_sa.exe", &prof, pApp) == 0 && prof)
+                        {
+                            constexpr uint32_t kOglThreadControlId = 0x20C1221Eu; // NVIDIA Threaded optimization
+                            constexpr uint32_t kThreadControlOff   = 2u;          // OGL_THREAD_CONTROL_DISABLE
+
+                            pSet->version = (1u << 16) | static_cast<uint32_t>(sizeof(NvDrsSetV1));
+                            const int gs = fnGetSet(sess, prof, kOglThreadControlId, pSet);
+                            if (gs != 0 || pSet->settingLocation != 0 || pSet->u32CurrentValue != kThreadControlOff)
+                            {
+                                memset(pSet, 0, sizeof(NvDrsSetV1));
+                                pSet->version         = (1u << 16) | static_cast<uint32_t>(sizeof(NvDrsSetV1));
+                                pSet->settingId       = kOglThreadControlId;
+                                pSet->settingType     = 0; // NVDRS_DWORD_TYPE
+                                pSet->u32CurrentValue = kThreadControlOff;
+                                if (fnSetSet(sess, prof, pSet) == 0 && fnSave(sess) == 0)
+                                    Log("[SampFixes] Set NVIDIA Threaded optimization = Off on gta_sa.exe profile.\n");
+                            }
+                        }
+                    }
+                    if (pApp) HeapFree(heap, 0, pApp);
+                    if (pSet) HeapFree(heap, 0, pSet);
+                }
+                fnDestroySess(sess);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    FreeLibrary(hNv);
+}
+
 static char** __cdecl Hook_psSelectDevice_GetVideoModeList()
 {
+    EnsureNvidiaThreadedOptDisabled();
     InstallD3D9VideoAndResetFixes();
     EnforceNoMsaaForProperShaders();
 
@@ -4627,6 +4742,7 @@ static DWORD WINAPI InitThread(LPVOID /*param*/)
     g_prevCrashFilter = SetUnhandledExceptionFilter(SampFixesCrashLogger);
 
     Log("[SampFixes] v1.0 loaded (dir=%s)\n", g_moduleDir);
+    EnsureNvidiaThreadedOptDisabled();
     InstallD3D9ResetNullGuards();
     InstallHighFpsAimWalkFix();
     if (g_bFixVideoMode)
@@ -5048,8 +5164,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID /*reserved*/)
         LoadConfig();
         InstallMultiprocessFixEarly();
         InstallWindFarmIdeHookEarly();
-        // Install early startup video-mode / frame-limiter fix synchronously before psSelectDevice runs
-        if (g_bFixVideoMode || g_bDisableFrameLimiter)
+        // Install early startup video-mode / frame-limiter / NVDRS fix synchronously before psSelectDevice runs
+        if (g_bFixVideoMode || g_bDisableFrameLimiter || g_bDisableNvidiaThreadedOpt)
         {
             uint8_t* pCall = reinterpret_cast<uint8_t*>(0x0074629C);
             DWORD oldProt = 0;

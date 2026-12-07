@@ -152,10 +152,11 @@ namespace ModuriWelcome
             { "EnhancedGrass.asi",     "EnhancedGrass",     "iarba 3D" },
             { "Neon.asi",              "Neon",              "neon" },
             { "Borderless.asi",        "Borderless",        "borderless" },
-            { "ModManager.asi",        "ModManager",        "comenzi" }
+            { "ModManager.asi",        "ModManager",        "comenzi" },
+            { "DamageInformer.asi",    "DamageInformer",    "dmg info" }
         };
 
-        const char* installed[12] = { nullptr };
+        const char* installed[16] = { nullptr };
         int installedCount = 0;
         for (const auto& km : knownMods)
         {

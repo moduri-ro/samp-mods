@@ -742,6 +742,9 @@ void Speedometer::Render()
     IDirect3DDevice9* pDevice = reinterpret_cast<IDirect3DDevice9*>(
         *reinterpret_cast<uintptr_t*>(0xC97C28));
     if (!pDevice) return;
+    HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+    if ((hwnd && IsIconic(hwnd)) || pDevice->TestCooperativeLevel() != D3D_OK)
+        return;
 
     // Ensure fonts are warmed up immediately while on foot (takes 0ms once loaded)
     EnsureFonts(pDevice);

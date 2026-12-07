@@ -32,7 +32,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // MODURI.RO Dark OLED Color Tokens
+    // MODURI.RO Dark OLED HUD Mods Menu Palette
     constexpr DWORD COL_BG          = D3DCOLOR_ARGB(245, 14, 15, 22);     // #0e0f16
     constexpr DWORD COL_BTN         = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509
     constexpr DWORD COL_BTN_H       = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151f
@@ -554,8 +554,13 @@ void SettingsMenu::Initialize()
     g_waitMouseRelease = false;
 }
 
+static IDirect3DStateBlock9* s_pMenuSB = nullptr;
+static IDirect3DDevice9*     s_menuSbDev = nullptr;
+
 void SettingsMenu::Shutdown()
 {
+    if (s_pMenuSB) { s_pMenuSB->Release(); s_pMenuSB = nullptr; }
+    s_menuSbDev = nullptr;
     if (s_opened)
     {
         SampUtils::ToggleCursor(false);
@@ -788,7 +793,7 @@ void SettingsMenu::TryRegisterSampCommand()
     auto openMapCmd = [](const char*) { SettingsMenu::Toggle(); };
     if (SampUtils::RegisterChatCommand("gpsmap", openMapCmd))
     {
-        SampUtils::RegisterChatCommand("map", openMapCmd);
+        SampUtils::RegisterChatCommand("modmap", openMapCmd);
         SampUtils::RegisterChatCommand("mapmod", openMapCmd);
         auto moduriCmd = [](const char*) {
             if (SettingsMenu::IsOpen() || ModuriNav::IsAnyMenuOpen())
@@ -900,10 +905,24 @@ void SettingsMenu::Render()
 
     EnsureFonts(pDevice, g_uiScale);
 
-    IDirect3DStateBlock9* pStateBlock = nullptr;
-    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pStateBlock)) || !pStateBlock)
-        return;
-    pStateBlock->Capture();
+    if (s_pMenuSB && s_menuSbDev != pDevice)
+    {
+        s_pMenuSB->Release();
+        s_pMenuSB = nullptr;
+        s_menuSbDev = nullptr;
+    }
+    if (!s_pMenuSB)
+    {
+        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pMenuSB)) || !s_pMenuSB)
+            return;
+        s_menuSbDev = pDevice;
+    }
+    s_pMenuSB->Capture();
+
+    D3DMATRIX matWorld{}, matView{}, matProj{};
+    pDevice->GetTransform(D3DTS_WORLD, &matWorld);
+    pDevice->GetTransform(D3DTS_VIEW, &matView);
+    pDevice->GetTransform(D3DTS_PROJECTION, &matProj);
 
     pDevice->SetPixelShader(nullptr);
     pDevice->SetVertexShader(nullptr);
@@ -1052,8 +1071,11 @@ void SettingsMenu::Render()
     DrawRoundedBox(pDevice, winX, winY, winW, winH, 6.0f * g_uiScale, COL_BG, COL_BORDER);
 
     auto finishAndExit = [&]() {
-        pStateBlock->Apply();
-        pStateBlock->Release();
+        s_pMenuSB->Apply();
+        pDevice->SetTransform(D3DTS_WORLD, &matWorld);
+        pDevice->SetTransform(D3DTS_VIEW, &matView);
+        pDevice->SetTransform(D3DTS_PROJECTION, &matProj);
+        pDevice->SetViewport(&vp);
         *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
         *reinterpret_cast<void**>(0x8E2444) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
         *reinterpret_cast<void**>(0x8E2448) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
@@ -1588,7 +1610,7 @@ void SettingsMenu::Render()
         const float footY = winY + winH - 28.0f * g_uiScale;
         RECT rcFooter = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * g_uiScale) };
         if (s_pSmallFont)
-            s_pSmallFont->DrawTextA(nullptr, "Auto-saved to .ini | /gpsmap  /mods", -1, &rcFooter, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+            s_pSmallFont->DrawTextA(nullptr, "Auto-saved to .ini | /modmap  /mods", -1, &rcFooter, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
         ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * g_uiScale, hoveredRailTipCy, g_uiScale);
     }
@@ -1832,12 +1854,5 @@ void SettingsMenu::Render()
 
     DrawCursor(pDevice, mouseX, mouseY);
 
-    pStateBlock->Apply();
-    pStateBlock->Release();
-
-    *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
-    *reinterpret_cast<void**>(0x8E2444) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-    *reinterpret_cast<void**>(0x8E2448) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-    *reinterpret_cast<void**>(0x8E244C) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-    *reinterpret_cast<void**>(0x8E2450) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
+    finishAndExit();
 }

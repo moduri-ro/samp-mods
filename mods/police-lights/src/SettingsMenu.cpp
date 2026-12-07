@@ -497,8 +497,13 @@ void SettingsMenu::ReleaseFonts()
     if (s_pSmallFont) { s_pSmallFont->Release(); s_pSmallFont = nullptr; }
 }
 
+static IDirect3DStateBlock9* s_pMenuSB = nullptr;
+static IDirect3DDevice9*     s_menuSbDev = nullptr;
+
 void SettingsMenu::OnLostDevice()
 {
+    if (s_pMenuSB) { s_pMenuSB->Release(); s_pMenuSB = nullptr; }
+    s_menuSbDev = nullptr;
     if (s_pFont)      s_pFont->OnLostDevice();
     if (s_pTitleFont) s_pTitleFont->OnLostDevice();
     if (s_pSmallFont) s_pSmallFont->OnLostDevice();
@@ -556,14 +561,31 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     EnsureFonts(pDevice, uiScale);
 
-    IDirect3DStateBlock9* pStateBlock = nullptr;
-    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pStateBlock)) || !pStateBlock)
-        return;
-    pStateBlock->Capture();
+    if (s_pMenuSB && s_menuSbDev != pDevice)
+    {
+        s_pMenuSB->Release();
+        s_pMenuSB = nullptr;
+        s_menuSbDev = nullptr;
+    }
+    if (!s_pMenuSB)
+    {
+        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pMenuSB)) || !s_pMenuSB)
+            return;
+        s_menuSbDev = pDevice;
+    }
+    s_pMenuSB->Capture();
+
+    D3DMATRIX matWorld{}, matView{}, matProj{};
+    pDevice->GetTransform(D3DTS_WORLD, &matWorld);
+    pDevice->GetTransform(D3DTS_VIEW, &matView);
+    pDevice->GetTransform(D3DTS_PROJECTION, &matProj);
 
     auto cleanupAndExit = [&]() {
-        pStateBlock->Apply();
-        pStateBlock->Release();
+        s_pMenuSB->Apply();
+        pDevice->SetTransform(D3DTS_WORLD, &matWorld);
+        pDevice->SetTransform(D3DTS_VIEW, &matView);
+        pDevice->SetTransform(D3DTS_PROJECTION, &matProj);
+        pDevice->SetViewport(&vp);
         DrawUtils::InvalidateRwCache();
     };
 

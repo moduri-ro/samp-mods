@@ -1064,8 +1064,13 @@ void SettingsMenu::RecordFpsFrame()
     }
 }
 
+static IDirect3DStateBlock9* g_pMenuSB = nullptr;
+static IDirect3DDevice9*     g_menuSbDev = nullptr;
+
 void SettingsMenu::OnLostDevice()
 {
+    if (g_pMenuSB) { g_pMenuSB->Release(); g_pMenuSB = nullptr; }
+    g_menuSbDev = nullptr;
     if (g_pFont)      g_pFont->OnLostDevice();
     if (g_pTitleFont) g_pTitleFont->OnLostDevice();
     if (g_pSmallFont) g_pSmallFont->OnLostDevice();
@@ -1241,14 +1246,31 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     EnsureFonts(pDevice, uiScale);
 
-    IDirect3DStateBlock9* pStateBlock = nullptr;
-    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pStateBlock)) || !pStateBlock)
-        return;
-    pStateBlock->Capture();
+    if (g_pMenuSB && g_menuSbDev != pDevice)
+    {
+        g_pMenuSB->Release();
+        g_pMenuSB = nullptr;
+        g_menuSbDev = nullptr;
+    }
+    if (!g_pMenuSB)
+    {
+        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &g_pMenuSB)) || !g_pMenuSB)
+            return;
+        g_menuSbDev = pDevice;
+    }
+    g_pMenuSB->Capture();
+
+    D3DMATRIX matWorld{}, matView{}, matProj{};
+    pDevice->GetTransform(D3DTS_WORLD, &matWorld);
+    pDevice->GetTransform(D3DTS_VIEW, &matView);
+    pDevice->GetTransform(D3DTS_PROJECTION, &matProj);
 
     auto cleanupAndExit = [&]() {
-        pStateBlock->Apply();
-        pStateBlock->Release();
+        g_pMenuSB->Apply();
+        pDevice->SetTransform(D3DTS_WORLD, &matWorld);
+        pDevice->SetTransform(D3DTS_VIEW, &matView);
+        pDevice->SetTransform(D3DTS_PROJECTION, &matProj);
+        pDevice->SetViewport(&vp);
         DrawUtils::InvalidateRwCache();
     };
 
@@ -2263,9 +2285,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             { "/hudmod",       "Card HUD",      ModuriNav::ModuriTab::Hud },
             { "/modminimap",   "Minimap (3D)",  ModuriNav::ModuriTab::Minimap },
             { "/modspeedo",     "Speedometer",   ModuriNav::ModuriTab::Speedo },
-            { "/map",          "Map (M)",       ModuriNav::ModuriTab::Map },
-            { "/dialogs",      "Dialogs",       ModuriNav::ModuriTab::Dialogs },
-            { "/grass",        "3D Grass",      ModuriNav::ModuriTab::Grass },
+            { "/modmap",       "Map (M)",       ModuriNav::ModuriTab::Map },
+            { "/moddialogs",   "Dialogs",       ModuriNav::ModuriTab::Dialogs },
+            { "/modgrass",     "3D Grass",      ModuriNav::ModuriTab::Grass },
             { "/policelights", "Police Lights", ModuriNav::ModuriTab::Fixes },
             { "/modneon",      "Neon Lights",   ModuriNav::ModuriTab::Neon },
             { "/borderless",   "Borderless",      ModuriNav::ModuriTab::Borderless },

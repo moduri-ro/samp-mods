@@ -419,6 +419,9 @@ namespace
         font->DrawTextA(nullptr, s, -1, &r, fl, col);
     }
 
+    IDirect3DStateBlock9* g_pFeedSB = nullptr;
+    IDirect3DDevice9*     g_feedSbDev = nullptr;
+
     void RenderKillFeed()
     {
         __try {
@@ -436,6 +439,8 @@ namespace
 
             D3DVIEWPORT9 vp = {};
             if (FAILED(pDev->GetViewport(&vp)) || vp.Width < 320 || vp.Height < 240) return;
+            HWND hGameWnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+            if ((hGameWnd && IsIconic(hGameWnd)) || pDev->TestCooperativeLevel() != D3D_OK) return;
 
             const DWORD now = GetTickCount();
             const float dt = (g_lastFrameTick == 0)
@@ -477,9 +482,13 @@ namespace
             char localName[32] = {};
             ReadLocalPlayerName(localName, sizeof(localName));
 
-            IDirect3DStateBlock9* pSB = nullptr;
-            if (FAILED(pDev->CreateStateBlock(D3DSBT_ALL, &pSB)) || !pSB) return;
-            pSB->Capture();
+            IDirect3DStateBlock9* pFeedSB = nullptr;
+            if (FAILED(pDev->CreateStateBlock(D3DSBT_ALL, &pFeedSB)) || !pFeedSB) return;
+
+            D3DMATRIX matWorld{}, matView{}, matProj{};
+            pDev->GetTransform(D3DTS_WORLD, &matWorld);
+            pDev->GetTransform(D3DTS_VIEW, &matView);
+            pDev->GetTransform(D3DTS_PROJECTION, &matProj);
 
             pDev->SetVertexShader(nullptr);
             pDev->SetPixelShader(nullptr);
@@ -568,8 +577,12 @@ namespace
                 }
             }
 
-            pSB->Apply();
-            pSB->Release();
+            pFeedSB->Apply();
+            pFeedSB->Release();
+            pDev->SetTransform(D3DTS_WORLD, &matWorld);
+            pDev->SetTransform(D3DTS_VIEW, &matView);
+            pDev->SetTransform(D3DTS_PROJECTION, &matProj);
+            pDev->SetViewport(&vp);
             InvalidateRwCache();
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -589,6 +602,8 @@ namespace
 
     void __cdecl OnD3D9Lost()
     {
+        if (g_pFeedSB) { g_pFeedSB->Release(); g_pFeedSB = nullptr; }
+        g_feedSbDev = nullptr;
         if (g_pFont) g_pFont->OnLostDevice();
     }
 

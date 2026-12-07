@@ -398,8 +398,13 @@ void MapOverlay::Initialize()
 {
 }
 
+static IDirect3DStateBlock9* s_pOverlaySB = nullptr;
+static IDirect3DDevice9*     s_overlaySbDev = nullptr;
+
 void MapOverlay::Shutdown()
 {
+    if (s_pOverlaySB) { s_pOverlaySB->Release(); s_pOverlaySB = nullptr; }
+    s_overlaySbDev = nullptr;
     if (g_pMapTexture) { g_pMapTexture->Release(); g_pMapTexture = nullptr; }
     if (g_pPlayerTexture) { g_pPlayerTexture->Release(); g_pPlayerTexture = nullptr; }
     if (g_pMarkerTexture) { g_pMarkerTexture->Release(); g_pMarkerTexture = nullptr; }
@@ -627,13 +632,30 @@ void MapOverlay::Render()
     IDirect3DDevice9* pDevice = reinterpret_cast<IDirect3DDevice9*>(RwD3D9GetCurrentD3DDevice());
     if (!pDevice)
         return;
+    HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+    if ((hwnd && IsIconic(hwnd)) || pDevice->TestCooperativeLevel() != D3D_OK)
+        return;
 
     EnsureTextures(pDevice);
 
-    IDirect3DStateBlock9* pStateBlock = nullptr;
-    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pStateBlock)) || !pStateBlock)
-        return;
-    pStateBlock->Capture();
+    if (s_pOverlaySB && s_overlaySbDev != pDevice)
+    {
+        s_pOverlaySB->Release();
+        s_pOverlaySB = nullptr;
+        s_overlaySbDev = nullptr;
+    }
+    if (!s_pOverlaySB)
+    {
+        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pOverlaySB)) || !s_pOverlaySB)
+            return;
+        s_overlaySbDev = pDevice;
+    }
+    s_pOverlaySB->Capture();
+
+    D3DMATRIX matWorld{}, matView{}, matProj{};
+    pDevice->GetTransform(D3DTS_WORLD, &matWorld);
+    pDevice->GetTransform(D3DTS_VIEW, &matView);
+    pDevice->GetTransform(D3DTS_PROJECTION, &matProj);
 
     D3DVIEWPORT9 vp{};
     pDevice->GetViewport(&vp);
@@ -975,8 +997,11 @@ void MapOverlay::Render()
     }
 
     // Restore full Direct3D 9 state
-    pStateBlock->Apply();
-    pStateBlock->Release();
+    s_pOverlaySB->Apply();
+    pDevice->SetTransform(D3DTS_WORLD, &matWorld);
+    pDevice->SetTransform(D3DTS_VIEW, &matView);
+    pDevice->SetTransform(D3DTS_PROJECTION, &matProj);
+    pDevice->SetViewport(&vp);
 
     // Invalidate RenderWare shader & texture cache
     *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;

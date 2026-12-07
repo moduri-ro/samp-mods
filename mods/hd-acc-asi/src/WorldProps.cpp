@@ -1749,7 +1749,9 @@ namespace WorldProps
             }
         }
 
-        if (!g_glowBatch.empty() && hasCamView && EnsureGlowResources(pDev))
+        HWND hGameWnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+        const bool deviceOk = (pDev && IsLikelyUserPtr(pDev) && !(hGameWnd && IsIconic(hGameWnd)) && pDev->TestCooperativeLevel() == D3D_OK);
+        if (!g_glowBatch.empty() && hasCamView && deviceOk && EnsureGlowResources(pDev))
         {
             if (s_pGlowSB) s_pGlowSB->Capture();
 
