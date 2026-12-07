@@ -16,3 +16,6 @@ High-performance procedural 3D grass plugin for GTA: San Andreas & SA-MP (`0.3.7
 ## Building
 1. *(Optional)* If you edit `src/grass_shader.hlsl`, recompile the 4 shader headers (`grass_vs_compiled.h`, `grass_ps_compiled.h`, `grass_far_vs_compiled.h`, `grass_far_ps_compiled.h`) using `fxc.exe` (`vs_3_0` / `ps_3_0`).
 2. Build `EnhancedGrass.vcxproj` in **`Release | Win32`** with `PLUGIN_SDK_DIR` pointing to your Plugin-SDK installation.
+
+## Credits
+- Inspired by [stephi](https://www.youtube.com/@stephi.andrei) (3D grass concept, wind, etc.).
