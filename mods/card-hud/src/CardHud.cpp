@@ -1480,23 +1480,41 @@ void CardHud::DrawBorderRect(IDirect3DDevice9* pDevice, float x, float y, float 
 void CardHud::DrawCircleSolid(IDirect3DDevice9* pDevice, float cx, float cy, float radius, DWORD color, int segments)
 {
     if (!pDevice || radius <= 0.0f) return;
-    if (segments < 16) segments = 16;
-    if (segments > 48) segments = 48;
-    HudVertex2D vertices[50];
-    vertices[0] = { cx, cy, 0.0f, 1.0f, color };
+    if (segments < 32) segments = 32;
+    if (segments > 64) segments = 64;
     const float pi2 = 6.28318530718f;
     const float halfStep = (pi2 / static_cast<float>(segments)) * 0.5f;
+    const float aaHalf = (radius >= 3.0f) ? 0.65f : 0.0f;
+    const float rCore = (std::max)(0.0f, radius - aaHalf);
+    const float rOuter = radius + aaHalf;
+    const DWORD zeroAlphaCol = color & 0x00FFFFFFu;
+
+    HudVertex2D vertices[66];
+    vertices[0] = { cx, cy, 0.0f, 1.0f, color };
+    HudVertex2D fringe[130];
+
     for (int i = 0; i < segments; ++i)
     {
         const float theta = halfStep + (static_cast<float>(i) / static_cast<float>(segments)) * pi2;
-        vertices[i + 1] = {
-            cx + cosf(theta) * radius,
-            cy + sinf(theta) * radius,
-            0.0f, 1.0f, color
-        };
+        const float cs = cosf(theta);
+        const float sn = sinf(theta);
+        vertices[i + 1] = { cx + cs * rCore, cy + sn * rCore, 0.0f, 1.0f, color };
+        if (aaHalf > 0.0f)
+        {
+            fringe[i * 2 + 0] = { cx + cs * rCore,  cy + sn * rCore,  0.0f, 1.0f, color };
+            fringe[i * 2 + 1] = { cx + cs * rOuter, cy + sn * rOuter, 0.0f, 1.0f, zeroAlphaCol };
+        }
     }
     vertices[segments + 1] = vertices[1];
-    Submit2DPrimitive(pDevice, D3DPT_TRIANGLEFAN, segments, vertices, sizeof(HudVertex2D));
+    if (rCore > 0.1f)
+        Submit2DPrimitive(pDevice, D3DPT_TRIANGLEFAN, segments, vertices, sizeof(HudVertex2D));
+
+    if (aaHalf > 0.0f)
+    {
+        fringe[segments * 2 + 0] = fringe[0];
+        fringe[segments * 2 + 1] = fringe[1];
+        Submit2DPrimitive(pDevice, D3DPT_TRIANGLESTRIP, segments * 2, fringe, sizeof(HudVertex2D));
+    }
 }
 void CardHud::DrawCircleBorder(IDirect3DDevice9* pDevice, float cx, float cy, float radius, float thickness, DWORD color, int segments)
 {
@@ -1758,8 +1776,8 @@ void CardHud::DrawVectorHeart(IDirect3DDevice9* pDevice, float cx, float cy, flo
 {
     if (!pDevice) return;
     const float kPi = 3.14159265f;
-    const int segments = 16;
-    HudVertex2D fan[18];
+    const int segments = 32;
+    HudVertex2D fan[34];
     fan[0] = { cx, cy + radius * 0.15f, 0.0f, 1.0f, fillColor };
     for (int i = 0; i <= segments; ++i)
     {
@@ -1772,7 +1790,7 @@ void CardHud::DrawVectorHeart(IDirect3DDevice9* pDevice, float cx, float cy, flo
     Submit2DPrimitive(pDevice, D3DPT_TRIANGLEFAN, segments, fan, sizeof(HudVertex2D));
     if ((outlineColor & 0xFF000000) != 0)
     {
-        HudVertex2D outline[17];
+        HudVertex2D outline[33];
         for (int i = 0; i <= segments; ++i)
         {
             outline[i] = fan[i + 1];
@@ -3523,8 +3541,8 @@ void CardHud::RenderGta6Hud(IDirect3DDevice9* pDevice, CPlayerPed* pPed, float s
     const float rowSpacing = 23.0f * scale;
 
     auto DrawSixBadge = [&](float cy) {
-        DrawCircleSolid(pDevice, badgeX, cy, badgeR, COL_SIX_BAR_BOR, 24);
-        DrawCircleSolid(pDevice, badgeX, cy, badgeR - borderT, COL_SIX_BADGE_BG, 24);
+        DrawCircleSolid(pDevice, badgeX, cy, badgeR, COL_SIX_BAR_BOR, 48);
+        DrawCircleSolid(pDevice, badgeX, cy, badgeR - borderT, COL_SIX_BADGE_BG, 48);
     };
 
     auto DrawSixRectBar = [&](float x, float y, float w, float h, float pct, DWORD fillCol, DWORD trackBgCol,
