@@ -1,12 +1,15 @@
 # Build artifacts
 bin/
 obj/
+build/
 .vs/
 *.pdb
 *.iobj
 *.ipdb
 *.lib
 *.exp
+*.obj
+*.res
 *.log
 *.old
 *.bak
