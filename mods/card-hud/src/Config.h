@@ -75,8 +75,8 @@ public:
     static void SetShowClockSeconds(bool v) { s_showClockSeconds = v; Save(); }
 
     static bool ShowFood() { return true; }
-    static bool ShowStamina() { return true; }
-    static void SetShowStamina(bool v) { s_showFood = v; Save(); }
+    static bool ShowStamina() { return s_showStamina; }
+    static void SetShowStamina(bool v) { s_showStamina = v; Save(); }
     static bool ShowZone() { return s_showZone; }
 
     static bool ShowWeather() { return s_showWeather; }
@@ -147,6 +147,7 @@ private:
     static bool s_showClock;
     static bool s_showClockSeconds;
     static bool s_showFood;
+    static bool s_showStamina;
     static bool s_showZone;
     static bool s_showWeather;
     static bool s_showWeatherRpg;

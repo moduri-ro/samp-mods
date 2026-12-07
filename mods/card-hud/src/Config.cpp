@@ -24,6 +24,7 @@ bool Config::s_hideServerClock = true;
 bool Config::s_showClock = true;
 bool Config::s_showClockSeconds = true;
 bool Config::s_showFood = true;
+bool Config::s_showStamina = false;
 bool Config::s_showZone = true;
 bool Config::s_showWeather = false;
 bool Config::s_showWeatherRpg = true;
@@ -147,7 +148,8 @@ bool Config::Load()
     s_hideServerClock = GetPrivateProfileIntA("Settings", "HideServerClock", 1, path.c_str()) != 0;
     s_showClock = GetPrivateProfileIntA("Settings", "ShowClock", 1, path.c_str()) != 0;
     s_showClockSeconds = GetPrivateProfileIntA("Settings", "ShowClockSeconds", 1, path.c_str()) != 0;
-    s_showFood = GetPrivateProfileIntA("Settings", "ShowStamina", GetPrivateProfileIntA("Settings", "ShowFood", 1, path.c_str()), path.c_str()) != 0;
+    s_showFood = GetPrivateProfileIntA("Settings", "ShowFood", 1, path.c_str()) != 0;
+    s_showStamina = GetPrivateProfileIntA("Settings", "ShowStamina", 0, path.c_str()) != 0;
     s_showZone = GetPrivateProfileIntA("Settings", "ShowZone", 1, path.c_str()) != 0;
     s_showWeather = GetPrivateProfileIntA("Settings", "ShowWeather", 0, path.c_str()) != 0;
     s_showWeatherRpg = GetPrivateProfileIntA("Settings", "ShowWeatherRpg", 1, path.c_str()) != 0;
@@ -238,7 +240,7 @@ void Config::Save()
     WritePrivateProfileStringA("Settings", "HideServerClock", s_hideServerClock ? "1" : "0", path.c_str());
     WritePrivateProfileStringA("Settings", "ShowClock", s_showClock ? "1" : "0", path.c_str());
     WritePrivateProfileStringA("Settings", "ShowClockSeconds", s_showClockSeconds ? "1" : "0", path.c_str());
-    WritePrivateProfileStringA("Settings", "ShowStamina", s_showFood ? "1" : "0", path.c_str());
+    WritePrivateProfileStringA("Settings", "ShowStamina", s_showStamina ? "1" : "0", path.c_str());
     WritePrivateProfileStringA("Settings", "ShowFood", s_showFood ? "1" : "0", path.c_str());
     WritePrivateProfileStringA("Settings", "ShowZone", s_showZone ? "1" : "0", path.c_str());
     WritePrivateProfileStringA("Settings", "ShowWeather", s_showWeather ? "1" : "0", path.c_str());
@@ -295,6 +297,7 @@ void Config::ResetToDefaults()
     s_hideServerClock = true;
     s_showClock = true;
     s_showClockSeconds = true;
+    s_showStamina = false;
     s_showWeather = false;
     s_showWeatherRpg = true;
     s_showFPS = false;

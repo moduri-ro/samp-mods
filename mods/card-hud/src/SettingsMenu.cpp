@@ -955,7 +955,8 @@ void SettingsMenu::Render()
     const float titleH = 48.0f * g_uiScale;
 
     const int col1Rows = 9;
-    const int col2Rows = Config::ShowFPS() ? 8 : 4;
+    const int hasStaminaOpt = (curHudStyle == 1 || curHudStyle == 2) ? 1 : 0;
+    const int col2Rows = (Config::ShowFPS() ? 8 : 4) + hasStaminaOpt;
     const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Hud, (std::max)(col1Rows, col2Rows));
     const float winH = titleH + 30.0f * g_uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * g_uiScale;
 
@@ -1286,6 +1287,17 @@ void SettingsMenu::Render()
             if (DrawSnowyToggle(pDevice, s_pFont, "Startup Chat Tip", showTip, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked))
             {
                 ModuriWelcome::SetTipEnabled(!showTip, Config::GetIniPath().c_str());
+                ShowToast("Saved");
+            }
+            c2y += btnH + gap;
+        }
+
+        if (curHudStyle == 1 || curHudStyle == 2)
+        {
+            const bool showStam = Config::ShowStamina();
+            if (DrawSnowyToggle(pDevice, s_pFont, "Stamina Bar", showStam, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked))
+            {
+                Config::SetShowStamina(!showStam);
                 ShowToast("Saved");
             }
             c2y += btnH + gap;
