@@ -22,3 +22,6 @@ build/
 
 # External SDK (clone separately)
 plugin-sdk/
+
+# Exceeds GitHub 100 MB file size limit (bundled in release archive)
+mods/definitive-minimap/assets/DefinitiveMinimap/map.txd

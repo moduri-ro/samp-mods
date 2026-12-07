@@ -10,9 +10,11 @@ Open-source C++ / DirectX 9 `.asi` plugins for **GTA: San Andreas (1.0 US)** & *
 
 | Mod | Folder | Description |
 | :--- | :--- | :--- |
-| **CardHUD** | [`mods/card-hud`](mods/card-hud/) | Multi-style modern HUD for SA-MP (Classic Card, Modern Glow, Minimalist, RPG Compact) with built-in FPS counter, custom weapon/fist icons, and live in-game `/hud` settings menu. |
+| **CardHUD** | [`mods/card-hud`](mods/card-hud/) | Multi-style modern HUD for SA-MP (Classic Card, Modern Glow, Minimalist, RPG Compact) with built-in FPS counter, custom weapon/fist icons, and live in-game `/hudmod` settings menu. |
+| **DefinitiveMinimap** | [`mods/definitive-minimap`](mods/definitive-minimap/) | Standalone 3D GTA 6 / Definitive Edition minimap & GPS radar with automatic Day/Night map switching, 4 radar shapes, gang zones, and `/modminimap` settings menu (based on [The-Definitive-UI](https://github.com/multimaks2/The-Definitive-UI) by **multimaks2**). |
 | **EnhancedGrass** | [`mods/enhanced-grass`](mods/enhanced-grass/) | Hardware-instanced 3D procedural grass for SA-MP with 3-biome original `grass.txd` (meadow, golden farm, desert scrub), wind waves, player trample, live Fresh Green / Warm Olive color tones, and `/grass` menu. |
 | **FakeESC** | [`mods/fake-esc`](mods/fake-esc/) | Transparent live ESC menu (no black flash, free cursor, configurable dim), Anti-AFK background sync, and auto-mute for GTA & SA-MP audio streams (zero external SDK dependencies). |
+| **Neon** | [`mods/neon`](mods/neon/) | GTA V-style 256×256 ground-projected car underglow for SA-MP vehicle neon tubes (`18647`–`18652`) with daytime dimming, dual-color blending, pulse/rim effects, and `/modneon` menu. |
 
 ---
 

@@ -1,0 +1,153 @@
+/*****************************************************************************
+ *
+ *  PROJECT:     DefinitiveMinimap
+ *  FILE:        src/Main.cpp
+ *  PURPOSE:     Plugin entry point - hooks CHud::DrawRadar and renders 3D minimap
+ *
+ *****************************************************************************/
+
+#include "pch.h"
+#include "Config.h"
+#include "Radar.h"
+#include "GpsRender.h"
+#include "GameState.h"
+#include "SettingsMenu.h"
+#include "PerfLog.h"
+#include "safetyhook.hpp"
+#include "CTimer.h"
+#include "CMenuManager.h"
+
+class DefinitiveMinimapPlugin
+{
+public:
+    DefinitiveMinimapPlugin()
+    {
+        s_self = this;
+        GameState::InstallGameplayGuards();
+
+        plugin::Events::initRwEvent += [this]() {
+            Config::Load();
+            GameState::InstallGameplayGuards();
+            GpsRenderer::SetPathfindingPatchesEnabled(Config::GetEnabled() && Config::GetGps());
+
+            InstallRadarHook();
+            EnsureRadarGpu();
+            SettingsMenu::Initialize();
+        };
+
+        plugin::Events::shutdownRwEvent += [this]() {
+            SettingsMenu::Shutdown();
+            Shutdown();
+        };
+
+        plugin::Events::d3dLostEvent += [this]() {
+            SettingsMenu::OnLostDevice();
+            OnDeviceLost();
+        };
+
+        plugin::Events::d3dResetEvent += [this]() {
+            SettingsMenu::OnResetDevice();
+            EnsureRadarGpu();
+        };
+
+        plugin::Events::drawAfterFadeEvent += []() {
+            SettingsMenu::Render();
+        };
+
+        plugin::Events::gameProcessEvent += []() {
+            SettingsMenu::Process();
+        };
+    }
+
+    ~DefinitiveMinimapPlugin()
+    {
+        Shutdown();
+        if (s_self == this)
+            s_self = nullptr;
+    }
+
+private:
+    static DefinitiveMinimapPlugin* s_self;
+    safetyhook::InlineHook m_radarHook;
+    Radar m_radar;
+    bool m_initFailed = false;
+
+    static LPDIRECT3DDEVICE9 Device()
+    {
+        return reinterpret_cast<LPDIRECT3DDEVICE9>(RwD3D9GetCurrentD3DDevice());
+    }
+
+    bool EnsureRadarGpu()
+    {
+        if (m_radar.IsInitialized())
+            return true;
+        if (m_initFailed)
+            return false;
+        auto* device = Device();
+        if (!device)
+            return false;
+        if (!m_radar.Initialize(device))
+        {
+            m_initFailed = true;
+            return false;
+        }
+        return true;
+    }
+
+    void OnDeviceLost()
+    {
+        m_initFailed = false;
+        m_radar.Shutdown();
+    }
+
+    void Shutdown()
+    {
+        m_initFailed = false;
+        m_radarHook.reset();
+        m_radar.Shutdown();
+    }
+
+    static void __cdecl DrawRadar_Detour()
+    {
+        if (!s_self)
+            return;
+
+        // When disabled, fall back seamlessly to GTA SA's stock radar
+        if (!Config::GetEnabled())
+        {
+            const LARGE_INTEGER t0 = MinimapPerfLog::Now();
+            s_self->m_radarHook.call<void>();
+            MinimapPerfLog::AddTicks(MinimapPerfLog::g_acc.renderTotal, t0);
+            MinimapPerfLog::TickEndOfFrame();
+            return;
+        }
+
+        // Skip radar if user pause or menu is active (ESC pause menu)
+        if (CTimer::m_UserPause || FrontEndMenuManager.m_bMenuActive)
+            return;
+
+        if (!s_self->EnsureRadarGpu())
+        {
+            s_self->m_radarHook.call<void>();
+            MinimapPerfLog::TickEndOfFrame();
+            return;
+        }
+
+        const LARGE_INTEGER t0 = MinimapPerfLog::Now();
+        s_self->m_radar.Render();
+        MinimapPerfLog::AddTicks(MinimapPerfLog::g_acc.renderTotal, t0);
+        MinimapPerfLog::TickEndOfFrame();
+    }
+
+    void InstallRadarHook()
+    {
+        constexpr uintptr_t kAddrDrawRadar = 0x58A330;
+        if (!m_radarHook)
+        {
+            m_radarHook = safetyhook::create_inline(
+                reinterpret_cast<void*>(kAddrDrawRadar), DrawRadar_Detour);
+        }
+    }
+} gDefinitiveMinimap;
+
+DefinitiveMinimapPlugin* DefinitiveMinimapPlugin::s_self = nullptr;
