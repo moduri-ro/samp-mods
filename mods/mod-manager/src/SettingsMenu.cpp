@@ -7,7 +7,7 @@
 #include "ModuriNav.h"
 #include "SampUtils.h"
 #include "SeasonArt.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1741,21 +1741,36 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         }
         c2y += btnH + gap;
 
-        const bool radioOff = ReadIniBool(sampFixIni, "General", "AutoRadioOff", true);
+        const bool radioOff = ReadIniBool(sampFixIni, "AudioFix", "DefaultRadioOff", true);
         if (drawFixToggle("Auto Radio Off", radioOff, hasSf, col2X, c2y))
         {
-            WriteIniBool(sampFixIni, "General", "AutoRadioOff", !radioOff);
+            WriteIniBool(sampFixIni, "AudioFix", "DefaultRadioOff", !radioOff);
             g_fixesRestartDirty = true;
             ShowToast("Saved - Restart game");
         }
         c2y += btnH + gap;
 
-        const bool infRun = ReadIniBool(sampFixIni, "General", "InfiniteRun", true);
-        if (drawFixToggle("Infinite Run", infRun, hasSf, col2X, c2y))
+        HMODULE hSf = GetModuleHandleA("SampFixes.asi");
+        if (!hSf) hSf = GetModuleHandleA("SampFixes");
+
+        bool infRun = ReadIniBool(sampFixIni, "GameplayFix", "InfiniteRun", true);
+        if (hSf)
         {
-            WriteIniBool(sampFixIni, "General", "InfiniteRun", !infRun);
-            g_fixesRestartDirty = true;
-            ShowToast("Saved - Restart game");
+            using IsInfRunFn = bool(*)();
+            if (auto fn = reinterpret_cast<IsInfRunFn>(GetProcAddress(hSf, "Moduri_IsInfiniteRunEnabled")))
+                infRun = fn();
+        }
+        if (drawFixToggle("Infinite Run", infRun, (hSf != nullptr || hasSf), col2X, c2y))
+        {
+            const bool nextVal = !infRun;
+            if (hSf)
+            {
+                using SetInfRunFn = void(*)(bool);
+                if (auto fn = reinterpret_cast<SetInfRunFn>(GetProcAddress(hSf, "Moduri_SetInfiniteRunEnabled")))
+                    fn(nextVal);
+            }
+            WriteIniBool(sampFixIni, "GameplayFix", "InfiniteRun", nextVal);
+            ShowToast("Saved");
         }
         c2y += btnH + gap;
 
@@ -1768,8 +1783,6 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         }
         c2y += btnH + gap;
 
-        HMODULE hSf = GetModuleHandleA("SampFixes.asi");
-        if (!hSf) hSf = GetModuleHandleA("SampFixes");
         bool unlock100 = ReadIniBool(sampFixIni, "VisualFix", "UnlockFpsLimit", true);
         if (hSf)
         {

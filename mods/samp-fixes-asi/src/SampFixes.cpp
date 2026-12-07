@@ -4608,6 +4608,19 @@ extern "C" __declspec(dllexport) void Moduri_SetUnlockFpsLimitEnabled(bool enabl
         WritePrivateProfileStringA("VisualFix", "UnlockFpsLimit", enabled ? "1" : "0", g_iniPath);
 }
 
+extern "C" __declspec(dllexport) bool Moduri_IsInfiniteRunEnabled()
+{
+    return g_bInfiniteRun;
+}
+
+extern "C" __declspec(dllexport) void Moduri_SetInfiniteRunEnabled(bool enabled)
+{
+    g_bInfiniteRun = enabled;
+    *reinterpret_cast<uint8_t*>(0x00B7CEE4) = enabled ? 1 : 0;
+    if (g_iniPath[0] != '\0')
+        WritePrivateProfileStringA("GameplayFix", "InfiniteRun", enabled ? "1" : "0", g_iniPath);
+}
+
 static DWORD WINAPI InitThread(LPVOID /*param*/)
 {
     // Always install lightweight crash reporter (writes <GTA_Root>\moduri_crash.log only on fatal crash)
