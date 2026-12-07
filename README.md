@@ -52,3 +52,4 @@ Or open the mod's `.vcxproj` directly in Visual Studio 2022, select **`Release`*
 - Found a bug or crash? Open an **Issue** with your SA-MP version (`0.3.7-R1`–`R5` / `0.3.DL`), resolution, and any `.log` file.
 - Pre-compiled releases & guides: [https://moduri.ro](https://moduri.ro)
 - Contact: `contact@moduri.ro`
+- Created by **Tibi (moduri.ro)** with AI-assisted development workflows.
