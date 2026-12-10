@@ -7,7 +7,7 @@
 #include "ModuriNav.h"
 #include "SampUtils.h"
 #include "SeasonArt.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -2259,7 +2259,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         constexpr DWORD COL_KEY_BOR  = D3DCOLOR_ARGB(255, 48, 50, 68);
 
         const float rowH1 = 40.0f * uiScale;
-        const float cmdColW = 92.0f * uiScale;
+        const float cmdColW = 108.0f * uiScale;
         float c1y = rowsTopY;
 
         auto drawKeycap = [&](float kx, float ky, const char* label) -> float {
