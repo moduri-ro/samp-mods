@@ -846,11 +846,10 @@ namespace
     } g_fpsTracker;
 
     // -------------------------------------------------------------------------
-    // Scoreboard Rendering (Exact Spec: 640px, 14% top, #0E0F16@90%, 120ms fade)
+    // Scoreboard Rendering (Instant open/close like native TAB)
     // -------------------------------------------------------------------------
-    float     g_fadeAlpha    = 0.0f;
-    ULONGLONG g_lastFadeTick = 0;
-    bool      g_wasSbOpen    = false;
+    bool                  g_wasSbOpen   = false;
+    IDirect3DStateBlock9* s_pStateBlock = nullptr;
 
     void RenderScoreboard(IDirect3DDevice9* pDevice, float fadeAlpha)
     {
@@ -1104,17 +1103,7 @@ namespace
         }
         g_wasSbOpen = sbWantOpen;
 
-        // 120ms fade in/out
-        ULONGLONG nowTick = GetTickCount64();
-        float dtMs = (g_lastFadeTick == 0) ? 16.0f : static_cast<float>(nowTick - g_lastFadeTick);
-        g_lastFadeTick = nowTick;
-        float step = dtMs / 120.0f;
-        if (sbWantOpen)
-            g_fadeAlpha = (std::min)(1.0f, g_fadeAlpha + step);
-        else
-            g_fadeAlpha = (std::max)(0.0f, g_fadeAlpha - step);
-
-        bool tabVisible = g_fadeAlpha > 0.005f;
+        bool tabVisible = sbWantOpen;
         bool menuOpen   = SettingsMenu::IsOpen();
 
         HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
@@ -1124,9 +1113,12 @@ namespace
         if (!pDevice) return;
         if (pDevice->TestCooperativeLevel() != D3D_OK) return;
 
-        IDirect3DStateBlock9* pSb = nullptr;
-        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pSb)) || !pSb) return;
-        pSb->Capture();
+        if (!s_pStateBlock)
+        {
+            if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pStateBlock)) || !s_pStateBlock)
+                return;
+        }
+        s_pStateBlock->Capture();
 
         D3DVIEWPORT9 vp;
         pDevice->GetViewport(&vp);
@@ -1138,7 +1130,7 @@ namespace
         }
         else if (tabVisible)
         {
-            RenderScoreboard(pDevice, g_fadeAlpha);
+            RenderScoreboard(pDevice, 1.0f);
             SettingsMenu::RenderToastOnly(pDevice);
         }
         else
@@ -1147,8 +1139,7 @@ namespace
         }
 
         pDevice->SetViewport(&vp);
-        pSb->Apply();
-        pSb->Release();
+        s_pStateBlock->Apply();
         DrawUtils::InvalidateRwCache();
     }
 
@@ -1157,6 +1148,11 @@ namespace
     // -------------------------------------------------------------------------
     void OnD3D9Lost()
     {
+        if (s_pStateBlock)
+        {
+            s_pStateBlock->Release();
+            s_pStateBlock = nullptr;
+        }
         ReleaseFonts();
         SettingsMenu::OnLostDevice();
     }
