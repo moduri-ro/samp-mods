@@ -892,15 +892,16 @@ namespace
 
         float radius = 6.0f * uiScale;
 
-        // Dialogs.asi Dark OLED palette
-        int panelAlpha = static_cast<int>(255.0f * ScoreboardCfg::g_cfg.opacity * fadeAlpha + 0.5f);
+        // Dialogs.asi Dark OLED palette (keep default 90% look solid; fade inner table when lowered below 90%)
+        float innerScale   = fadeAlpha * ((ScoreboardCfg::g_cfg.opacity < 0.90f) ? (ScoreboardCfg::g_cfg.opacity / 0.90f) : 1.0f);
+        int panelAlpha     = static_cast<int>(255.0f * ScoreboardCfg::g_cfg.opacity * fadeAlpha + 0.5f);
         D3DCOLOR colBg     = D3DCOLOR_ARGB((std::clamp)(panelAlpha, 0, 255), 11, 11, 18); // #0B0B12
-        D3DCOLOR colPanel  = ApplyAlpha(D3DCOLOR_ARGB(255, 14, 14, 22), fadeAlpha);      // #0E0E16
-        D3DCOLOR colBox    = ApplyAlpha(D3DCOLOR_ARGB(255, 5, 5, 9), fadeAlpha);         // #050509
-        D3DCOLOR colBorder = ApplyAlpha(D3DCOLOR_ARGB(255, 35, 35, 47), fadeAlpha);      // #23232F
-        D3DCOLOR colLine   = ApplyAlpha(D3DCOLOR_ARGB(255, 35, 35, 43), fadeAlpha);      // #23232B
-        D3DCOLOR colRowDiv = ApplyAlpha(D3DCOLOR_ARGB(255, 22, 22, 32), fadeAlpha);
-        D3DCOLOR colRowSel = ApplyAlpha(D3DCOLOR_ARGB(255, 21, 21, 29), fadeAlpha);      // #15151D
+        D3DCOLOR colPanel  = ApplyAlpha(D3DCOLOR_ARGB(255, 14, 14, 22), innerScale);     // #0E0E16
+        D3DCOLOR colBox    = ApplyAlpha(D3DCOLOR_ARGB(255, 5, 5, 9), innerScale);        // #050509
+        D3DCOLOR colBorder = ApplyAlpha(D3DCOLOR_ARGB(255, 35, 35, 47), innerScale);     // #23232F
+        D3DCOLOR colLine   = ApplyAlpha(D3DCOLOR_ARGB(255, 35, 35, 43), innerScale);     // #23232B
+        D3DCOLOR colRowDiv = ApplyAlpha(D3DCOLOR_ARGB(255, 22, 22, 32), innerScale);
+        D3DCOLOR colRowSel = ApplyAlpha(D3DCOLOR_ARGB(255, 21, 21, 29), innerScale);     // #15151D
         D3DCOLOR colPurple = ApplyAlpha(D3DCOLOR_ARGB(255, 139, 92, 246), fadeAlpha);    // #8B5CF6
         D3DCOLOR colThumb  = ApplyAlpha(D3DCOLOR_ARGB(255, 59, 59, 94), fadeAlpha);      // #3B3B5E
         D3DCOLOR colWhite  = ApplyAlpha(D3DCOLOR_ARGB(255, 232, 232, 240), fadeAlpha);   // #E8E8F0

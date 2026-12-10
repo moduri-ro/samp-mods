@@ -30,6 +30,7 @@ namespace
 
     bool        g_isOpen          = false;
     bool        g_wasLmbDown      = false;
+    bool        g_wasEscDown      = false;
     bool        g_draggingWin     = false;
     bool        g_freezeOwned     = false;
     int         g_activeSlider    = -1;
@@ -221,6 +222,7 @@ namespace SettingsMenu
         ModuriNav::CloseAnyOpenMenu(ModuriNav::ModuriTab::Count);
         g_isOpen = true;
         g_wasLmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        g_wasEscDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
         if (x >= 0.0f && y >= 0.0f) { g_winX = x; g_winY = y; }
         SampUtils::ToggleCursor(true);
         SampUtils::FreezeGameControls(true);
@@ -305,6 +307,7 @@ namespace SettingsMenu
         const float uiScale = (std::clamp)(screenH / 1080.0f, 0.65f, 3.5f);
         EnsureFonts(pDevice, uiScale);
 
+        SampUtils::ToggleCursor(true);
         SampUtils::FreezeGameControls(true);
         g_freezeOwned = true;
 
@@ -321,7 +324,10 @@ namespace SettingsMenu
         g_wasLmbDown = lmbDown;
         if (!lmbDown) { g_draggingWin = false; g_activeSlider = -1; }
 
-        if ((GetAsyncKeyState(VK_ESCAPE) & 1) != 0)
+        const bool escDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+        const bool escPressed = escDown && !g_wasEscDown;
+        g_wasEscDown = escDown;
+        if (escPressed)
         {
             Close();
             return;
