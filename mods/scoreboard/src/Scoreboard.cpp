@@ -871,7 +871,7 @@ namespace
         if (g_scrollOffset > maxScroll) g_scrollOffset = maxScroll;
         if (g_scrollOffset < 0) g_scrollOffset = 0;
 
-        float winW      = (std::min)(720.0f * uiScale, screenW - 32.0f);
+        float winW      = (std::min)(580.0f * uiScale, screenW - 32.0f);
         float padX      = 16.0f * uiScale;
         float headerH   = 52.0f * uiScale;
         float topGap    = 8.0f * uiScale;
@@ -956,12 +956,12 @@ namespace
         DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, boxY + 1.0f, boxW - 2.0f, colHdrH - 1.0f, colPanel);
         DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, boxY + colHdrH - 1.0f, boxW - 2.0f, 1.0f, colLine);
 
-        // Columns: ID 50 | Name flex | Score 84 | Ping 74 + scrollbar gutter
+        // Columns: ID 32 (left-aligned) | Name flex | Score 84 | Ping 68 + scrollbar gutter
         float sbReserve = (g_cachedCount > visibleRows) ? 14.0f * uiScale : 0.0f;
         float inPadX    = 14.0f * uiScale;
-        float colIdW    = 50.0f * uiScale;
+        float colIdW    = 32.0f * uiScale;
         float colScoreW = 84.0f * uiScale;
-        float colPingW  = 74.0f * uiScale;
+        float colPingW  = 68.0f * uiScale;
         float colNameW  = boxW - inPadX * 2.0f - colIdW - colScoreW - colPingW - colGap * 3.0f - sbReserve;
 
         float xId    = boxX + inPadX;
@@ -970,7 +970,7 @@ namespace
         float xPing  = xScore + colScoreW + colGap;
 
         float colHdrY = boxY;
-        DrawTextRight(s_pColFont, "ID",    xId,    colHdrY, colIdW,    colHdrH, colMuted);
+        DrawTextLeft( s_pColFont, "ID",    xId,    colHdrY, colIdW,    colHdrH, colMuted);
         DrawTextLeft( s_pColFont, "NAME",  xName,  colHdrY, colNameW,  colHdrH, colMuted);
         DrawTextRight(s_pColFont, "SCORE", xScore, colHdrY, colScoreW, colHdrH, colMuted);
         DrawTextRight(s_pColFont, "PING",  xPing,  colHdrY, colPingW,  colHdrH, colMuted);
@@ -1011,11 +1011,11 @@ namespace
                 g_lastClickMs = nowMs;
             }
 
-            // ID (right-aligned, muted)
+            // ID (left-aligned, muted)
             char idStr[16];
             if (row.id >= 0) std::snprintf(idStr, sizeof(idStr), "%d", row.id);
             else std::snprintf(idStr, sizeof(idStr), "-");
-            DrawTextRight(s_pBodyFont, idStr, xId, ry, colIdW, rowH, colMuted);
+            DrawTextLeft(s_pBodyFont, idStr, xId, ry, colIdW, rowH, colMuted);
 
             // Name + playerColor (0=dot, 1=text, 2=none)
             float nameX = xName;
