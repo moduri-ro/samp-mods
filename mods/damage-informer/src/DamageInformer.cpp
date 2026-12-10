@@ -16,7 +16,7 @@
 #include "SampUtils.h"
 #include "../../../shared/EmbeddedInterFont.h"
 #include "../../../shared/ModuriD3D9ResetHook.h"
-#include "../../../shared/EmbeddedFpsFont.h"
+#include "../../card-hud/src/EmbeddedFpsFont.h"
 
 // ============================================================================
 // DamageInformer.asi by moduri.ro

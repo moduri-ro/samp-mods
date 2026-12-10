@@ -1135,7 +1135,7 @@ static void ApplyHDLightbarToMeshScoped(
 static inline bool IsEmergencyLightModel(int16_t modelId)
 {
     // Restrict strictly to SA-MP faction police lightbars (19419 / 19420).
-    // Excludes 18646 (SIREN_OBJECT), which is used on some SA-MP servers as a cosmetic ticket item
+    // Excludes 18646 (SIREN_OBJECT), which is used on bugged-samp as a cosmetic ticket item
     // that players buy and attach to personal civilian cars (like ears/neon tickets).
     return (modelId == 19419 || modelId == 19420);
 }

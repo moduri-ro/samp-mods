@@ -32,7 +32,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // MODURI.RO Dark OLED HUD Mods Menu Palette
+    // SnowyMoon / Claude Design HUD Mods Menu Palette (1:1 with HTML Spec)
     constexpr DWORD COL_BG          = D3DCOLOR_ARGB(245, 14, 15, 22);     // #0e0f16
     constexpr DWORD COL_BTN         = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509
     constexpr DWORD COL_BTN_H       = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151f

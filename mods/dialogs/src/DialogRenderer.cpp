@@ -214,7 +214,8 @@ namespace
     DWORD s_lastRowClickTick = 0;
     int s_lastClickedRowOriginal = -1;
     DWORD s_copiedToastTick = 0;
-    DWORD s_suppressEscUntilTick = 0;
+    DWORD s_suppressEscUntilTick    = 0;
+    DWORD s_suppressReturnUntilTick = 0;
     bool s_lmbWasDown = false;
     DWORD s_lastMainInputClickTick = 0;
     float s_lastMainInputClickX = 0.0f;
@@ -804,6 +805,10 @@ namespace
         if (button == 0 && (GetAsyncKeyState(VK_ESCAPE) & 0x8000))
         {
             s_suppressEscUntilTick = GetTickCount() + 260;
+        }
+        if (button == 1 && (GetAsyncKeyState(VK_RETURN) & 0x8000))
+        {
+            s_suppressReturnUntilTick = GetTickCount() + 300;
         }
 
         s_closingFromDetour = false;
@@ -2166,6 +2171,12 @@ bool DialogRenderer::Render()
 
 bool DialogRenderer::HandleWndProc(HWND /*hWnd*/, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    const DWORD now = GetTickCount();
+    if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && wParam == VK_RETURN && now < s_suppressReturnUntilTick)
+        return true;
+    if (msg == WM_CHAR && (wParam & 0xFF) == '\r' && now < s_suppressReturnUntilTick)
+        return true;
+
     if (!IsCustomDialogVisible())
         return false;
 
@@ -2177,7 +2188,6 @@ bool DialogRenderer::HandleWndProc(HWND /*hWnd*/, UINT msg, WPARAM wParam, LPARA
     }
 
     // Small open grace period on ENTER/ESC? Only guard against accidental held key repeat on open
-    const DWORD now = GetTickCount();
     const bool isListStyle = (s_dialog.style == SampDialogStyle::List ||
                               s_dialog.style == SampDialogStyle::TabList ||
                               s_dialog.style == SampDialogStyle::TabListHeaders);
@@ -2233,8 +2243,8 @@ bool DialogRenderer::HandleWndProc(HWND /*hWnd*/, UINT msg, WPARAM wParam, LPARA
 
         if (wParam == VK_RETURN)
         {
-            // Prevent stale key repeat within 120ms of dialog appearing
-            if (now - s_lastShowTick > 120 || (lParam & 0x40000000) == 0)
+            // Never submit twice on held Enter key-repeat or right as a new dialog opens
+            if ((lParam & 0x40000000) == 0 && (now - s_lastShowTick) > 120)
                 SubmitDialog(1);
             return true;
         }
@@ -2355,12 +2365,9 @@ bool DialogRenderer::HandleWndProc(HWND /*hWnd*/, UINT msg, WPARAM wParam, LPARA
 
     if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
     {
-        // Only swallow ESC key-up so GTA SA never opens the pause menu; all other
-        // key-up events MUST pass through to GTA SA's WndProc so keys pressed right
-        // before the dialog opened (e.g. 'R' for /carradio, 'F'/'H'/'Y'/'N' for ATMs
-        // and safes) are properly released in CPad::TempKeyState instead of staying
-        // stuck down and re-triggering OnPlayerKeyStateChange when the dialog closes.
-        return (wParam == VK_ESCAPE);
+        // Swallow ESC and RETURN key-up so GTA SA / SA-MP's native CDialog never
+        // receives a stale key-up (e.g. submitting a newly opened server dialog).
+        return (wParam == VK_ESCAPE || wParam == VK_RETURN);
     }
 
     if (msg == WM_CHAR)

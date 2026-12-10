@@ -1029,7 +1029,7 @@ static void __fastcall Hooked_CTextDraw_Draw(void* pThis, void* /*edx*/)
         return;
     }
 
-    // Intercept server Admin HUD textdraws ("REPORTS: X / Cheaters: Y")
+    // Intercept server Admin HUD ("REPORTS: X / Cheaters: Y", e.g. bugged-samp SetTrAdminHud)
     // and render it natively inside CardHUD below the HUD stack so it never overlaps Health/Armour!
     const bool textHasColon = hasText && (strchr(szText, ':') != nullptr);
     const bool stringHasColon = hasString && (strchr(szString, ':') != nullptr);

@@ -40,7 +40,7 @@ namespace
     };
     constexpr DWORD FVF_TEX2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
 
-    // MODURI.RO Dark OLED Compact Color Tokens:
+    // Exact 1:1 Claude Design / SnowyMoon Compact Tokens:
     // --bg:#0b0b12; --btn:#050509; --btn-h:#15151f; --border:#23232f;
     // --text:#e8e8f0; --muted:#9a9ab0; --thumb:#3b3b5e; --thumb-h:#4a4a78; --accent:#8b5cf6;
     constexpr DWORD COL_WIN_BG    = D3DCOLOR_ARGB(252, 14, 15, 22);     // #0B0B12 / #0E0F16 Window Bg

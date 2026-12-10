@@ -4222,7 +4222,7 @@ void CardHud::RecordFpsFrame()
 
     s_frameTicks.push_back(now);
 
-    // 1.0-second sliding QPC window for accurate frame rate measurement
+    // 1.0-second sliding QPC window matching RTSS / MSI Afterburner / SkyGFX frame rate measurement
     const LONGLONG windowTicks = s_freq.QuadPart;
     while (s_frameTicks.size() > 2 && (now - s_frameTicks.front()) > windowTicks)
     {
