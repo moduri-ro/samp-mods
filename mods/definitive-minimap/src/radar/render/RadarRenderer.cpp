@@ -533,6 +533,13 @@ bool RadarRenderer::BeginRadarZone()
     }
     MinimapPerfLog::AddTicks(MinimapPerfLog::g_acc.captureSB, tCap);
 
+    // Save the game's camera transforms so EndRadarZone can re-issue them with
+    // SetTransform (the state block alone is not enough — see EndRadarZone).
+    m_bTransformsSaved =
+        SUCCEEDED(m_pd3dDevice->GetTransform(D3DTS_WORLD, &m_savedWorld)) &&
+        SUCCEEDED(m_pd3dDevice->GetTransform(D3DTS_VIEW, &m_savedView)) &&
+        SUCCEEDED(m_pd3dDevice->GetTransform(D3DTS_PROJECTION, &m_savedProj));
+
     // After Capture — safe HUD defaults (Apply restores game).
     m_pd3dDevice->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
     m_pd3dDevice->SetRenderState(D3DRS_ZENABLE, FALSE);
@@ -555,6 +562,16 @@ void RadarRenderer::EndRadarZone()
 
     if (m_pStateBlock)
         m_pStateBlock->Apply();
+
+    // SA-MP's device proxy caches SetTransform for nametags and doesn't see Apply();
+    // re-send the game's transforms so it isn't left with our 2D ortho matrices.
+    if (m_bTransformsSaved)
+    {
+        m_pd3dDevice->SetTransform(D3DTS_WORLD, &m_savedWorld);
+        m_pd3dDevice->SetTransform(D3DTS_VIEW, &m_savedView);
+        m_pd3dDevice->SetTransform(D3DTS_PROJECTION, &m_savedProj);
+        m_bTransformsSaved = false;
+    }
 
     // Apply can reintroduce stale RW shader cache entries — re-baseline HUD.
     StockRadarDraw::SanitizeDrawState();
