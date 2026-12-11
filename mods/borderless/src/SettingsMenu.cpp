@@ -636,7 +636,20 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // =========================================================================
     float c1y = rowsTopY;
 
-    // Row 1: 3-pill Mode selector: Borderless (1) | Windowed (2) | Off (0)
+    if (g_pSmallFont)
+    {
+        RECT warning = {
+            static_cast<LONG>(col1X + 2.0f * uiScale),
+            static_cast<LONG>(c1y + 3.0f * uiScale),
+            static_cast<LONG>(col1X + colW),
+            static_cast<LONG>(c1y + btnH)
+        };
+        g_pSmallFont->DrawTextA(nullptr, "Mods can crash in Fullscreen.\nBorderless is more stable.", -1,
+                               &warning, DT_LEFT | DT_TOP | DT_WORDBREAK, COL_AMBER);
+    }
+    c1y += btnH + gap;
+
+    // Display mode selector
     {
         const float pillGap = 6.0f * uiScale;
         const float pillW = (colW - pillGap * 2.0f) / 3.0f;
@@ -725,9 +738,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // =========================================================================
     float c2y = rowsTopY;
 
-    // Status / Restart Notice Card (3 rows, matching Column 1 height)
+    // Status / Restart Notice Card
     {
-        const int cardRows = 3;
+        const int cardRows = 4;
         const float cardY = c2y;
         const float cardH = static_cast<float>(cardRows) * (btnH + gap) - gap;
         const bool restartReq = Borderless::IsRestartRequired();
@@ -750,15 +763,12 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         if (restartReq)
         {
             sprintf_s(hdrBuf, "Game Restart Required");
-            if (Config::GetMode() == 0)
-                sprintf_s(bodyBuf, "Restart to switch to Fullscreen. For fewer crashes with mods, use Borderless. It fills the screen without borders.");
-            else
-                sprintf_s(bodyBuf, "Restart GTA SA / SA-MP to apply the selected display mode.");
+            sprintf_s(bodyBuf, "Restart GTA SA / SA-MP to apply the selected display mode.");
         }
         else if (Config::GetStartupMode() == 0)
         {
             sprintf_s(hdrBuf, "Exclusive Fullscreen Active");
-            sprintf_s(bodyBuf, "For fewer crashes with mods, use Borderless. It fills the screen without borders.");
+            sprintf_s(bodyBuf, "Select Borderless or Windowed and restart to switch modes.");
         }
         else
         {
