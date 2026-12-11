@@ -121,7 +121,7 @@ static int  g_nBulletTraceLifetimeMs    = 5000;
 static bool g_bBulletHoles              = true;
 static int  g_nBulletHoleLifetimeMs     = 60000;
 static bool g_bWeaponsOnBack            = true;
-static bool g_bDisableFrameLimiter      = true;
+static bool g_bDisableFrameLimiter      = false;
 static bool g_bUnlockFpsLimit           = true;
 static bool g_bFixVideoMode             = true;
 static bool g_bDisableNvidiaThreadedOpt = true;
@@ -242,7 +242,7 @@ static void LoadConfig()
                 "BulletHoleLifetimeMs=60000\n"
                 "WeaponsOnBack=1\n"
                 "CarSpeedFpsFix=1\n"
-                "DisableFrameLimiter=1\n"
+                "DisableFrameLimiter=0\n"
                 "UnlockFpsLimit=1\n"
                 "FixVideoMode=1\n"
                 "DisableNvidiaThreadedOpt=1\n\n"
@@ -280,7 +280,7 @@ static void LoadConfig()
     g_bWeaponsOnBack            = GetPrivateProfileIntA("VisualFix", "WeaponsOnBack", 1, g_iniPath) != 0;
     g_bCarSpeedFpsFix           = GetPrivateProfileIntA("VisualFix", "CarSpeedFpsFix", 1, g_iniPath) != 0;
     g_bMapZoomFix               = GetPrivateProfileIntA("VisualFix", "MapZoomFix", 1, g_iniPath) != 0;
-    g_bDisableFrameLimiter      = GetPrivateProfileIntA("VisualFix", "DisableFrameLimiter", 1, g_iniPath) != 0;
+    g_bDisableFrameLimiter      = GetPrivateProfileIntA("VisualFix", "DisableFrameLimiter", 0, g_iniPath) != 0;
     g_bUnlockFpsLimit           = GetPrivateProfileIntA("VisualFix", "UnlockFpsLimit", 1, g_iniPath) != 0;
     g_bFixVideoMode             = GetPrivateProfileIntA("VisualFix", "FixVideoMode", 1, g_iniPath) != 0;
     g_bDisableNvidiaThreadedOpt = GetPrivateProfileIntA("VisualFix", "DisableNvidiaThreadedOpt", 1, g_iniPath) != 0;
@@ -1371,6 +1371,25 @@ static HRESULT __cdecl SafeRwD3D9Reset()
     }
 
     D3DPRESENT_PARAMETERS origPP = *pp;
+    if (g_bEnableLog)
+    {
+        static LONG s_resetTraceCount = 0;
+        const LONG trace = InterlockedIncrement(&s_resetTraceCount);
+        if (trace <= 12)
+        {
+            const auto frameLimiter = *reinterpret_cast<const uint8_t*>(0x00BA6794);
+            const HRESULT coop = dev->TestCooperativeLevel();
+            Log("[SampFixes] Before D3D9 Reset #%ld caller=%p coop=0x%08X limiter=%u override=%d "
+                "win=%d %ux%u fmt=%d cnt=%u ms=%d/%lu swp=%d wnd=%p ds=%d/%d flg=0x%lX hz=%u int=0x%08X\n",
+                trace, retAddr, static_cast<unsigned>(coop), static_cast<unsigned>(frameLimiter),
+                g_bDisableFrameLimiter ? 1 : 0, origPP.Windowed ? 1 : 0,
+                origPP.BackBufferWidth, origPP.BackBufferHeight, static_cast<int>(origPP.BackBufferFormat),
+                origPP.BackBufferCount, static_cast<int>(origPP.MultiSampleType), origPP.MultiSampleQuality,
+                static_cast<int>(origPP.SwapEffect), origPP.hDeviceWindow,
+                origPP.EnableAutoDepthStencil ? 1 : 0, static_cast<int>(origPP.AutoDepthStencilFormat),
+                origPP.Flags, origPP.FullScreen_RefreshRateInHz, origPP.PresentationInterval);
+        }
+    }
     HRESULT hr = dev->Reset(pp);
     Log("[SampFixes] SafeRwD3D9Reset caller=%p hr=0x%08X win=%d %ux%u fmt=%d swp=%d\n",
         retAddr, static_cast<unsigned>(hr), pp->Windowed ? 1 : 0,
@@ -1383,7 +1402,7 @@ static HRESULT __cdecl SafeRwD3D9Reset()
     // and floods moduri_d3d9.log with hundreds of KB per second).
     if (FAILED(hr) && InterlockedIncrement(&s_failCount) > 3)
         return hr;
-    if (FAILED(hr) && GetModuleHandleA("Borderless.asi") == nullptr)
+    if (FAILED(hr) && (!pp->Windowed || GetModuleHandleA("Borderless.asi") == nullptr))
     {
         HRESULT coop = dev->TestCooperativeLevel();
         RECT cr = {};
@@ -4139,7 +4158,6 @@ static void* g_origBlendAnimation = nullptr;
 // Code cave for the inline NULL-clump guard at 0x004D4636.
 // Written as raw x86 machine code, allocated with VirtualAlloc(PAGE_EXECUTE_READWRITE).
 static uint8_t* g_blendAnimCave = nullptr;
-static bool g_bVSyncResetPatched = false;
 
 static bool InstallBlendAnimInlineGuard()
 {
@@ -4255,8 +4273,6 @@ static void InstallD3D9ResetNullGuards()
         Log("[SampFixes] BlendAnimation inline NULL-guard active (cave=%p).\n", g_blendAnimCave);
     else
         Log("[SampFixes] WARNING: BlendAnimation inline guard was NOT installed!\n");
-    Log("[SampFixes] VSync-toggle device Reset in RwD3D9RasterShowRaster %s.\n",
-        g_bVSyncResetPatched ? "disabled" : "NOT patched");
 }
 
 static void* g_origCPedRender = nullptr;
@@ -5196,31 +5212,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID /*reserved*/)
         // other mods (SilentPatch, SAMPFUNCS, etc.) hook the entry at 0x004D4610.
         // Must be installed synchronously in DllMain before any spawn code can trigger.
         InstallBlendAnimInlineGuard();
-
-        // Neutralize the VSync-toggle device Reset inside RwD3D9RasterShowRaster (0x007F99B0).
-        // GTA resets the whole D3D9 device whenever the Frame Limiter flag disagrees with the
-        // current PresentationInterval. Under the ProperShaders/SAMPGraphicRestore proxy chain
-        // this Reset fails with D3DERR_INVALIDCALL -> black screen -> cascading crashes.
-        // Patch: both branches jump straight to the normal Present path (0x007F9AE0).
-        //   007F99E5: 74 13              je  007F99FA      -> 90 90
-        //   007F99E7: 81 F9 00 00 00 80  cmp ecx,80000000h -> E9 <rel32 007F9AE0> 90
-        if (g_bFixVideoMode)
-        {
-            uint8_t* p = reinterpret_cast<uint8_t*>(0x007F99E5);
-            static const uint8_t kExpect[8] = { 0x74, 0x13, 0x81, 0xF9, 0x00, 0x00, 0x00, 0x80 };
-            DWORD oldProt = 0;
-            if (memcmp(p, kExpect, sizeof(kExpect)) == 0 &&
-                VirtualProtect(p, 8, PAGE_EXECUTE_READWRITE, &oldProt))
-            {
-                p[0] = 0x90; p[1] = 0x90;
-                p[2] = 0xE9;
-                *reinterpret_cast<int32_t*>(p + 3) = static_cast<int32_t>(0x007F9AE0 - (0x007F99E7 + 5));
-                p[7] = 0x90;
-                FlushInstructionCache(GetCurrentProcess(), p, 8);
-                VirtualProtect(p, 8, oldProt, &oldProt);
-                g_bVSyncResetPatched = true;
-            }
-        }
 
         g_hInitThread = CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
     }

@@ -31,7 +31,6 @@ public:
             GpsRenderer::SetPathfindingPatchesEnabled(Config::GetEnabled() && Config::GetGps());
 
             InstallRadarHook();
-            EnsureRadarGpu();
             SettingsMenu::Initialize();
         };
 
@@ -45,9 +44,8 @@ public:
             OnDeviceLost();
         };
 
-        plugin::Events::d3dResetEvent += [this]() {
+        plugin::Events::d3dResetEvent += []() {
             SettingsMenu::OnResetDevice();
-            EnsureRadarGpu();
         };
 
         plugin::Events::drawAfterFadeEvent += []() {
@@ -84,7 +82,9 @@ private:
         if (m_initFailed)
             return false;
         auto* device = Device();
-        if (!device)
+        // Wait until radar draw after startup or device recovery before
+        // allocating resources that must be released for Reset().
+        if (!device || device->TestCooperativeLevel() != D3D_OK)
             return false;
         if (!m_radar.Initialize(device))
         {

@@ -750,12 +750,15 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         if (restartReq)
         {
             sprintf_s(hdrBuf, "Game Restart Required");
-            sprintf_s(bodyBuf, "Saved to Borderless.ini. Restart GTA SA / SA-MP to switch Exclusive Fullscreen mode.");
+            if (Config::GetMode() == 0)
+                sprintf_s(bodyBuf, "Restart to switch to Fullscreen. For fewer crashes with mods, use Borderless. It fills the screen without borders.");
+            else
+                sprintf_s(bodyBuf, "Restart GTA SA / SA-MP to apply the selected display mode.");
         }
         else if (Config::GetStartupMode() == 0)
         {
             sprintf_s(hdrBuf, "Exclusive Fullscreen Active");
-            sprintf_s(bodyBuf, "Borderless hooks are currently OFF. Select Borderless above and restart to enable.");
+            sprintf_s(bodyBuf, "For fewer crashes with mods, use Borderless. It fills the screen without borders.");
         }
         else
         {

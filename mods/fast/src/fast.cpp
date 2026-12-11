@@ -16,21 +16,19 @@
 
 /*
  * fast.asi v2.4 by moduri.ro
- * Ultra-fast startup, instant loading, zero-freeze spawn & instant fast exit for GTA San Andreas & SA-MP.
+ * Faster SA-MP connection, spawn streaming, and exit.
+ * GTA's legal and loading screens retain their original timing for D3D9 compatibility.
  *
  * Architecture:
- *   1. Clean FastLoader Engine:
- *      - Skips legal info fade-in, display wait, fade-out, and splash loading delays
- *      - Preserves 100% of native ESC pause menu & SAMPFUNCS splash compatibility
- *   2. Windows OS RAM File Cache (SA-MP Addon Method):
+ *   1. Windows OS RAM File Cache (SA-MP Addon Method):
  *      - Strips FILE_FLAG_NO_BUFFERING on CreateFileA/W so Windows caches .img archives in RAM
- *   3. SA-MP Zero-Freeze Spawn Streaming Suite:
+ *   2. SA-MP Spawn Streaming:
  *      - Universal Sleep IAT pump in samp.dll calling CStreaming::Update (0x0040E670)
  *      - Eliminates the 1-2s freeze right after "Connected. Joining the game..."
- *   4. SA-MP Zero-Delay Suite:
+ *   3. SA-MP Connection Delay:
  *      - Instant connection trigger (.poop1 at dwSamp + 0x2D3C45 and .text at 0x8A3E)
  *      - Connects on Frame 0 immediately without waiting 3000ms
- *   5. FastExit Instant Zero-Freeze Exit Suite:
+ *   4. FastExit:
  *      - SA-MP /q & /quit instant kernel termination across SA-MP versions (R1..R5, DL)
  */
 
@@ -38,7 +36,7 @@
 
 extern "C" __declspec(dllexport) const char* __stdcall fast_info()
 {
-    return "fast.asi v2.4 by moduri.ro - Clean Fastload, Zero-Freeze Spawn & Instant FastExit";
+    return "fast.asi v2.4 by moduri.ro - Fast Connect, Spawn Streaming & FastExit";
 }
 
 static char g_logPath[MAX_PATH] = {};
@@ -115,48 +113,6 @@ static bool CheckByte(DWORD dwAddress, BYTE expected)
     BYTE actual = *(BYTE*)dwAddress;
     VirtualProtect((void*)dwAddress, 1, oldProtect, &oldProtect);
     return (actual == expected);
-}
-
-// --------------------------------------------------------------------------
-// 1. Clean FastLoader Engine (Instant Intro & Legal Screen Skip)
-// --------------------------------------------------------------------------
-static void ApplyFastloadPatches()
-{
-    // Skip legal info fade-in (1.0 US: 0x748C2B, 1.01: 0x748C7B)
-    if (CheckByte(0x748C2B, 0xE8))
-    {
-        MemNop((void*)0x748C2B, 5);
-    }
-    else if (CheckByte(0x748C7B, 0xE8))
-    {
-        MemNop((void*)0x748C7B, 5);
-    }
-
-    // Set legal info display duration to 1 millisecond
-    if (CheckByte(0x5909AA, 0xBE))
-    {
-        MemWrite<int>(0x5909AB, 1);
-    }
-
-    // Skip legal info fade-out (JMP +0x8D)
-    if (CheckByte(0x590A1D, 0xBE))
-    {
-        BYTE jmpOp = 0xE9;
-        int jmpOffset = 0x0000008D;
-        MemPatch((void*)0x590A1D, &jmpOp, 1);
-        MemPatch((void*)0x590A1E, &jmpOffset, 4);
-    }
-
-    // Skip loading screen delay (JMP +0x140)
-    if (CheckByte(0x590AF0, 0xA1))
-    {
-        BYTE jmpOp = 0xE9;
-        int jmpOffset = 0x00000140;
-        MemPatch((void*)0x590AF0, &jmpOp, 1);
-        MemPatch((void*)0x590AF1, &jmpOffset, 4);
-    }
-
-    Log("[fast.asi] Applied clean FastLoader patches (legal and splash screen delays removed)\n");
 }
 
 // --------------------------------------------------------------------------
@@ -584,7 +540,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         FILE* f = fopen(g_logPath, "w");
         if (f)
         {
-            fputs("[fast.asi] Initializing fast.asi v2.4 (Fastload + Instant Connect + Zero-Freeze Spawn + FastExit)...\n", f);
+            fputs("[fast.asi] Initializing fast.asi v2.4 (Fast Connect + Spawn Streaming + FastExit)...\n", f);
             fclose(f);
         }
 
@@ -593,7 +549,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         VirtualProtect((LPVOID)0x401000, 0x4B0000, PAGE_EXECUTE_READWRITE, &oldProtect);
 
         InstallFileBufferingHooks();
-        ApplyFastloadPatches();
 
         HANDLE hWatch = CreateThread(NULL, 0, SampWatchThread, NULL, 0, NULL);
         if (hWatch)
