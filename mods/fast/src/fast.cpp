@@ -17,7 +17,7 @@
 /*
  * fast.asi v2.4 by moduri.ro
  * Faster SA-MP connection, spawn streaming, and exit.
- * GTA's legal and loading screens retain their original timing for D3D9 compatibility.
+ * The startup screens retain their rendering and cleanup calls for D3D9 compatibility.
  *
  * Architecture:
  *   1. Windows OS RAM File Cache (SA-MP Addon Method):
@@ -444,6 +444,185 @@ static bool PatchCallToHook(uintptr_t callSite, void* hookFn)
     return false;
 }
 
+static constexpr uintptr_t kStartupAudioCall = 0x00748D15;
+static constexpr uintptr_t kFinishStartupAudio = 0x005078F0;
+static constexpr uintptr_t kStartupCameraScript = 0x00A55FE2;
+static ULONGLONG g_startupAttachTick = 0;
+static long long g_titleFadeInMs = -1;
+static long long g_titleFadeOutMs = -1;
+static long long g_coreDataMs = -1;
+static long long g_initialiseGameMs = -1;
+
+static bool IsReadableGameImageRange(uintptr_t address, size_t size)
+{
+    MEMORY_BASIC_INFORMATION memory = {};
+    if (!VirtualQuery(reinterpret_cast<const void*>(address), &memory, sizeof(memory)) ||
+        memory.AllocationBase != GetModuleHandleW(nullptr) || memory.Type != MEM_IMAGE ||
+        memory.State != MEM_COMMIT || (memory.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+        return false;
+
+    const auto offset = address - reinterpret_cast<uintptr_t>(memory.BaseAddress);
+    return offset < memory.RegionSize && size <= memory.RegionSize - offset;
+}
+
+static bool HookStockCall(uintptr_t site, uintptr_t target, void* hook)
+{
+    const auto* instruction = reinterpret_cast<const BYTE*>(site);
+    if (!IsReadableGameImageRange(site, 5) || instruction[0] != 0xE8)
+        return false;
+    int32_t displacement;
+    memcpy(&displacement, instruction + 1, sizeof(displacement));
+    return site + 5 + displacement == target && PatchCallToHook(site, hook);
+}
+
+template<uintptr_t Target, long long& Elapsed>
+static void __cdecl TimeTitleFade()
+{
+    const auto start = GetTickCount64();
+    reinterpret_cast<void(__cdecl*)()>(Target)();
+    Elapsed = static_cast<long long>(GetTickCount64() - start);
+}
+
+static void __cdecl TimeTitleFadeOut()
+{
+    constexpr uintptr_t holdInstruction = 0x005909AA;
+    constexpr BYTE stockHold[] = {0xBE, 0xC8, 0, 0, 0, 0x90, 0xA1, 0x3C, 0x70, 0xC1, 0};
+    constexpr uintptr_t holdCount = holdInstruction + 1;
+    const bool shortened = GetModuleHandleW(L"samp.dll") &&
+        IsReadableGameImageRange(holdInstruction, sizeof(stockHold)) &&
+        memcmp(reinterpret_cast<const void*>(holdInstruction), stockHold, sizeof(stockHold)) == 0 &&
+        MemWrite<DWORD>(holdCount, 60);
+
+    TimeTitleFade<0x00590990, g_titleFadeOutMs>();
+    if (shortened)
+    {
+        const bool restored = MemWrite<DWORD>(holdCount, 200);
+        Log("[fast.asi] Startup title hold reduced from 200 to 60 frames. Stock count restored: %s.\n",
+            restored ? "yes" : "no");
+    }
+}
+
+static bool __cdecl TimeCoreData()
+{
+    const auto start = GetTickCount64();
+    const bool ready = reinterpret_cast<bool(__cdecl*)()>(0x005BFA90)();
+    g_coreDataMs = static_cast<long long>(GetTickCount64() - start);
+    return ready;
+}
+
+static bool ShortenStartupFade(uintptr_t multiply, uintptr_t compare, BYTE branchDistance)
+{
+    constexpr BYTE stockMultiply[] = {0xD8, 0x0D, 0x80, 0x8C, 0x85, 0x00};
+    const BYTE stockCompare[] = {0x83, 0xFE, 0x32, 0x0F, 0x82, branchDistance, 0xFF, 0xFF, 0xFF};
+    static constexpr float fasterAlphaStep = 10.0f;
+    if (!IsReadableGameImageRange(multiply, sizeof(stockMultiply)) ||
+        !IsReadableGameImageRange(compare, sizeof(stockCompare)) ||
+        memcmp(reinterpret_cast<const void*>(multiply), stockMultiply, sizeof(stockMultiply)) != 0 ||
+        memcmp(reinterpret_cast<const void*>(compare), stockCompare, sizeof(stockCompare)) != 0)
+        return false;
+
+    if (!MemWrite<uintptr_t>(multiply + 2, reinterpret_cast<uintptr_t>(&fasterAlphaStep)))
+        return false;
+    if (MemWrite<BYTE>(compare + 2, 25))
+        return true;
+
+    MemWrite<uintptr_t>(multiply + 2, 0x00858C80);
+    return false;
+}
+
+static bool RestoreStartupFade(uintptr_t multiply, uintptr_t compare)
+{
+    const bool restoredFrames = MemWrite<BYTE>(compare + 2, 50);
+    const bool restoredAlpha = MemWrite<uintptr_t>(multiply + 2, 0x00858C80);
+    return restoredFrames && restoredAlpha;
+}
+
+static void __cdecl TimeTitleFadeIn()
+{
+    constexpr uintptr_t multiply = 0x00590892;
+    constexpr uintptr_t compare = 0x00590906;
+    const bool shortened = GetModuleHandleW(L"samp.dll") && ShortenStartupFade(multiply, compare, 0x71);
+
+    TimeTitleFade<0x00590860, g_titleFadeInMs>();
+    if (shortened)
+        Log("[fast.asi] Startup title fade-in shortened from 50 to 25 frames. Stock settings restored: %s.\n",
+            RestoreStartupFade(multiply, compare) ? "yes" : "no");
+}
+
+static bool __cdecl TimeGameInitialisation(const char* dataFile)
+{
+    constexpr uintptr_t transitionHold = 0x00590AE4;
+    constexpr BYTE stockHold[] = {0xBE, 0x14, 0, 0, 0, 0x8D, 0xA4, 0x24, 0, 0, 0, 0};
+    constexpr uintptr_t holdCount = transitionHold + 1;
+    const bool shortened = GetModuleHandleW(L"samp.dll") &&
+        IsReadableGameImageRange(transitionHold, sizeof(stockHold)) &&
+        memcmp(reinterpret_cast<const void*>(transitionHold), stockHold, sizeof(stockHold)) == 0 &&
+        MemWrite<DWORD>(holdCount, 5);
+    constexpr uintptr_t multiply = 0x00590B72;
+    constexpr uintptr_t compare = 0x00590C2C;
+    const bool shorterFade = GetModuleHandleW(L"samp.dll") && ShortenStartupFade(multiply, compare, 0x2B);
+
+    const auto start = GetTickCount64();
+    const bool ready = reinterpret_cast<bool(__cdecl*)(const char*)>(0x0053BC80)(dataFile);
+    g_initialiseGameMs = static_cast<long long>(GetTickCount64() - start);
+    if (shortened)
+    {
+        const bool restored = MemWrite<DWORD>(holdCount, 20);
+        Log("[fast.asi] Startup loading-screen transition hold reduced from 20 to 5 frames. Stock count restored: %s.\n",
+            restored ? "yes" : "no");
+    }
+    if (shorterFade)
+        Log("[fast.asi] Startup loading-screen fade shortened from 50 to 25 frames. Stock settings restored: %s.\n",
+            RestoreStartupFade(multiply, compare) ? "yes" : "no");
+    return ready;
+}
+
+static void __fastcall FinishStartupAudio(void* audioEngine, void*)
+{
+    const ULONGLONG beforeAudio = GetTickCount64();
+    using FinishLoadingFn = void(__thiscall*)(void*);
+    reinterpret_cast<FinishLoadingFn>(kFinishStartupAudio)(audioEngine);
+    if (!GetModuleHandleW(L"samp.dll"))
+        return;
+
+    Log("[fast.asi] Startup timing: %llu ms from ASI load to loading audio cleanup; cleanup took %llu ms.\n",
+        beforeAudio - g_startupAttachTick, GetTickCount64() - beforeAudio);
+    Log("[fast.asi] Early startup timing (ms, -1 if unobserved): title fade-in=%lld, core data=%lld, "
+        "title fade-out=%lld, game initialisation=%lld.\n",
+        g_titleFadeInMs, g_coreDataMs, g_titleFadeOutMs, g_initialiseGameMs);
+
+    // Stock startup camera commands: WAIT 500, fade in, then branch back.
+    constexpr BYTE startupCamera[] = {
+        0x01, 0x00, 0x05, 0xF4, 0x01, 0x6A, 0x01, 0x05, 0xE8, 0x03,
+        0x04, 0x01, 0x02, 0x00, 0x01, 0xA2, 0xC6, 0x00, 0x00
+    };
+    if (!IsReadableGameImageRange(kStartupCameraScript, sizeof(startupCamera)) ||
+        memcmp(reinterpret_cast<const void*>(kStartupCameraScript), startupCamera, sizeof(startupCamera)) != 0)
+    {
+        Log("[fast.asi] Startup camera wait left unchanged (script differs).\n");
+        return;
+    }
+
+    // WAIT 0 still yields. Keep the fade command and shorten its duration to 250 ms.
+    constexpr BYTE timing[] = {0, 0, 0x6A, 0x01, 0x05, 0xFA, 0};
+    if (MemPatch(reinterpret_cast<void*>(kStartupCameraScript + 3), timing, sizeof(timing)))
+        Log("[fast.asi] Startup camera wait shortened from 500 ms to one frame. Fade shortened from 1000 ms to 250 ms.\n");
+}
+
+static void InstallStartupCameraWait()
+{
+    if (!HookStockCall(kStartupAudioCall, kFinishStartupAudio, reinterpret_cast<void*>(&FinishStartupAudio)))
+    {
+        Log("[fast.asi] Startup camera wait hook skipped (startup call unavailable).\n");
+        return;
+    }
+
+    HookStockCall(0x00748C2B, 0x00590860, reinterpret_cast<void*>(&TimeTitleFadeIn));
+    HookStockCall(0x00748C3F, 0x005BFA90, reinterpret_cast<void*>(&TimeCoreData));
+    HookStockCall(0x00748C9A, 0x00590990, reinterpret_cast<void*>(&TimeTitleFadeOut));
+    HookStockCall(0x0053E58E, 0x0053BC80, reinterpret_cast<void*>(&TimeGameInitialisation));
+}
+
 struct SampExitVersionInfo {
     DWORD dwEntryPoint;
     const char* szName;
@@ -529,6 +708,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 {
     if (ul_reason_for_call == DLL_PROCESS_ATTACH)
     {
+        g_startupAttachTick = GetTickCount64();
         DisableThreadLibraryCalls(hModule);
         InitLogPath(hModule);
 
@@ -549,6 +729,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         VirtualProtect((LPVOID)0x401000, 0x4B0000, PAGE_EXECUTE_READWRITE, &oldProtect);
 
         InstallFileBufferingHooks();
+        InstallStartupCameraWait();
 
         HANDLE hWatch = CreateThread(NULL, 0, SampWatchThread, NULL, 0, NULL);
         if (hWatch)
