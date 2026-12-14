@@ -28,6 +28,7 @@ Open-source C++ / DirectX 9 `.asi` plugins for **GTA: San Andreas (1.0 US)** & *
 | **PoliceLights** | [`mods/police-lights`](mods/police-lights/) | Real-time dynamic red/blue reflections, HD lightbar texture, and customizable LED strobe coronas (`/policelights` / `/mods`). |
 | **SampFixes** | [`mods/samp-fixes-asi`](mods/samp-fixes-asi/) | SA-MP and GTA SA fixes for startup resolution, FPS, and Proper Shaders, plus `/recon`, Weapons on Back, and bullet effects. |
 | **Scoreboard** | [`mods/scoreboard`](mods/scoreboard/) | Redesigned SA-MP TAB player list with player and ping colors, an optional FPS readout, and settings under `/modtab`. |
+| **SnowTrails** | [`mods/snow-trails`](mods/snow-trails/) | Interactive 3D snow in marked areas with real-time footprints, vehicle tire tracks, and bullet holes that gradually refill. |
 | **Speedometer** | [`mods/speedometer`](mods/speedometer/) | Modern 8-style vehicle speedometer & telemetry HUD (Minimal Arc, Plain, GTA 6, Classic Analog, etc.) with auto server-HUD hiding, odometer, lock/lights/engine icons, and `/modspeedo` menu. |
 | **Vehicle2** | [`mods/vehicle2`](mods/vehicle2/) | Lightweight standalone loader redirecting GTA SA to HD generic vehicle lights/textures (`models/generic/vehicle2.txd`) without SAMP Addon. |
 | **WeatherTime** | [`mods/weather`](mods/weather/) | Lightweight standalone weather & time-of-day commands (`/setw`, `/sett`) configured in `weather_time.ini`. |
