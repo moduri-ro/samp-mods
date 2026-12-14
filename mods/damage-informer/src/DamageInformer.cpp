@@ -744,7 +744,7 @@ namespace
     {
         if (!font || !s || !s[0]) return 0.0f;
         RECT rc = {};
-        font->DrawTextA(nullptr, s, -1, &rc, DT_CALCRECT | DT_SINGLELINE, 0);
+        ModuriNav::Text(font,nullptr, s, -1, &rc, DT_CALCRECT | DT_SINGLELINE, 0);
         return static_cast<float>(rc.right - rc.left);
     }
 
@@ -755,8 +755,8 @@ namespace
         const LONG iy = static_cast<LONG>(roundf(y));
         RECT rs = { ix + 1, iy + 1, ix + 500, iy + 60 };
         RECT rf = { ix,     iy,     ix + 500, iy + 60 };
-        font->DrawTextA(nullptr, s, -1, &rs, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP, D3DCOLOR_ARGB(shdAlpha, 0, 0, 0));
-        font->DrawTextA(nullptr, s, -1, &rf, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP, col);
+        ModuriNav::Text(font,nullptr, s, -1, &rs, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP, D3DCOLOR_ARGB(shdAlpha, 0, 0, 0));
+        ModuriNav::Text(font,nullptr, s, -1, &rf, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP, col);
     }
 
     void RenderSideColumn(
@@ -975,9 +975,11 @@ namespace
 
     void EnsureMenuFonts(IDirect3DDevice9* pDev, float uiScale)
     {
-        const int mainH  = std::clamp(static_cast<int>(21.0f * uiScale + 0.5f), 13, 70);
-        const int titleH = std::clamp(static_cast<int>(24.0f * uiScale + 0.5f), 15, 80);
-        const int smallH = std::clamp(static_cast<int>(17.0f * uiScale + 0.5f), 11, 60);
+        if (!g_interReg)
+            g_interReg = ModuriFont::EnsureInterLoaded();
+        const int mainH  = std::clamp(static_cast<int>(ModuriNav::MainFont * uiScale + 0.5f), 13, 70);
+        const int titleH = std::clamp(static_cast<int>(ModuriNav::HeadingFont * uiScale + 0.5f), 15, 80);
+        const int smallH = std::clamp(static_cast<int>(ModuriNav::CaptionFont * uiScale + 0.5f), 11, 60);
         if (g_pMenuFont && g_pMenuTitleFont && g_pMenuSmallFont && g_menuFontDev == pDev && g_curMenuFontH == mainH)
             return;
         ReleaseMenuFonts();
@@ -1003,6 +1005,7 @@ namespace
         SampUtils::ToggleCursor(false);
         SampUtils::FreezeGameControls(false);
         ReleaseMenuFonts();
+        ModuriNav::NotifyMenuClosed();
     }
 
     void OpenSettingsMenu(float x = -1.0f, float y = -1.0f)
@@ -1040,24 +1043,7 @@ namespace
                         float x, float y, float w, float h,
                         float mx, float my, bool down, bool clicked, float sc)
     {
-        const bool hov = (mx >= x && mx <= x + w && my >= y && my <= y + h);
-        const DWORD bg  = (hov && down) ? 0xFF1A1A26 : (hov ? 0xFF15151F : 0xFF050509);
-        const DWORD bor = hov ? 0xFF34364A : 0xFF23232F;
-        DrawUtils::DrawRoundedRect(pDev, x, y, w, h, 3.0f * sc, bg);
-        DrawUtils::DrawRoundedBorder(pDev, x, y, w, h, 3.0f * sc, 1.0f * sc, bor);
-        if (font)
-        {
-            RECT rc = { static_cast<LONG>(x + 12.0f * sc), static_cast<LONG>(y), static_cast<LONG>(x + w - 58.0f * sc), static_cast<LONG>(y + h) };
-            font->DrawTextA(nullptr, label, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, hov ? 0xFFE8E8F0 : 0xFFC5CBDA);
-        }
-        const float swW = 36.0f * sc, swH = 18.0f * sc;
-        const float swX = x + w - swW - 12.0f * sc, swY = y + (h - swH) * 0.5f;
-        DrawUtils::DrawRoundedRect(pDev, swX, swY, swW, swH, swH * 0.5f, val ? 0xFF8B5CF6 : 0xFF1C1C28);
-        DrawUtils::DrawRoundedBorder(pDev, swX, swY, swW, swH, swH * 0.5f, 1.0f * sc, val ? 0xFFA78BFA : 0xFF2F2F42);
-        const float knobD = swH - 4.0f * sc;
-        const float knobX = val ? (swX + swW - knobD - 2.0f * sc) : (swX + 2.0f * sc);
-        DrawUtils::DrawRoundedRect(pDev, knobX, swY + 2.0f * sc, knobD, knobD, knobD * 0.5f, 0xFFE8E8F0);
-        return hov && clicked;
+        return ModuriNav::SettingsRows::option(pDev,font,label,val,x,y,w,h,mx,my,clicked);
     }
 
     bool DrawMenuButton(IDirect3DDevice9* pDev, ID3DXFont* font, const char* label,
@@ -1066,13 +1052,12 @@ namespace
     {
         const bool hov = (mx >= x && mx <= x + w && my >= y && my <= y + h);
         const DWORD bg  = (hov && down) ? 0xFF1A1A26 : (hov ? (dangerHover ? 0xFF281318 : 0xFF15151F) : 0xFF050509);
-        const DWORD bor = hov ? (dangerHover ? 0xFFEF4444 : 0xFF8B5CF6) : 0xFF23232F;
-        DrawUtils::DrawRoundedRect(pDev, x, y, w, h, 3.0f * sc, bg);
-        DrawUtils::DrawRoundedBorder(pDev, x, y, w, h, 3.0f * sc, 1.0f * sc, bor);
+        const DWORD bor = hov ? (dangerHover ? 0xFFEF4444 : ModuriNav::Accent) : 0xFF23232F;
+        ModuriNav::SettingsRows::line(pDev,x,y,w,h,hov);
         if (font)
         {
             RECT rc = { static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + w), static_cast<LONG>(y + h) };
-            font->DrawTextA(nullptr, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+            ModuriNav::Text(font,nullptr, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
                             hov ? (dangerHover ? 0xFFFCA5A5 : 0xFFE8E8F0) : 0xFFC5CBDA);
         }
         return hov && clicked;
@@ -1083,54 +1068,18 @@ namespace
                         float x, float y, float w, float h,
                         float mx, float my, bool down, bool clicked, float sc)
     {
-        const float labelW = 120.0f * sc;
-        const float trX = x + labelW;
-        const float trW = (std::max)(40.0f * sc, w - labelW);
-        const bool hov = (mx >= trX && mx <= trX + trW && my >= y && my <= y + h);
-
-        if (clicked && hov) g_activeSlider = sliderId;
-        if (!down && g_activeSlider == sliderId) g_activeSlider = 0;
-
-        bool changed = false;
-        if (g_activeSlider == sliderId && down)
-        {
-            const float rel = std::clamp((mx - trX) / trW, 0.0f, 1.0f);
-            const float nv = minV + rel * (maxV - minV);
-            if (fabsf(nv - ioVal) > 0.0001f) { ioVal = nv; changed = true; }
-        }
-
-        if (font)
-        {
-            RECT rcL = { static_cast<LONG>(x + 2.0f * sc), static_cast<LONG>(y), static_cast<LONG>(trX - 6.0f * sc), static_cast<LONG>(y + h) };
-            font->DrawTextA(nullptr, label, -1, &rcL, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFFC5CBDA);
-        }
-
-        const float pct = std::clamp((ioVal - minV) / (std::max)(0.0001f, maxV - minV), 0.0f, 1.0f);
-        const bool active = (g_activeSlider == sliderId);
-        DrawUtils::DrawRoundedRect(pDev, trX, y, trW, h, 3.0f * sc, 0xFF050509);
-        DrawUtils::DrawRoundedBorder(pDev, trX, y, trW, h, 3.0f * sc, 1.0f * sc, (hov || active) ? 0xFF8B5CF6 : 0xFF23232F);
-
-        const float fillW = trW * pct;
-        if (fillW > 2.0f)
-            DrawUtils::DrawRoundedRect(pDev, trX + 1.0f, y + 1.0f, fillW - 2.0f, h - 2.0f, 2.0f * sc, 0x458B5CF6);
-
-        const float thumbW = 34.0f * sc;
-        const float thumbX = trX + pct * (trW - thumbW);
-        DrawUtils::DrawRoundedRect(pDev, thumbX, y + 2.0f * sc, thumbW, h - 4.0f * sc, 2.0f * sc, active ? 0xFF8B5CF6 : 0xFF3B3B5E);
-
-        if (smallFont)
-        {
-            RECT rcV = { static_cast<LONG>(trX), static_cast<LONG>(y), static_cast<LONG>(trX + trW), static_cast<LONG>(y + h) };
-            smallFont->DrawTextA(nullptr, valText, -1, &rcV, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFFE8E8F0);
-        }
-        return changed;
+        float t = (ioVal-minV)/(maxV-minV);
+        float next = ModuriNav::SettingsRows::slider(pDev,font,label,valText,x,y,w,h,t,mx,my,down,clicked,g_activeSlider,sliderId);
+        if(next==t) return false;
+        ioVal=minV+next*(maxV-minV);
+        return true;
     }
 
     void RenderSettingsMenu(IDirect3DDevice9* pDev, const D3DVIEWPORT9& vp, DWORD now)
     {
         const float screenW = static_cast<float>(vp.Width);
         const float screenH = static_cast<float>(vp.Height);
-        const float uiScale = std::clamp(screenH / 1080.0f, 0.65f, 3.5f);
+        const float uiScale = ModuriNav::Scale(screenW,screenH);
 
         // Render bottom toast even if menu just closed
         if (!g_toastText.empty() && (now - g_toastTick) < 1000u)
@@ -1139,16 +1088,16 @@ namespace
             if (g_pMenuSmallFont)
             {
                 RECT rcCalc = {};
-                g_pMenuSmallFont->DrawTextA(nullptr, g_toastText.c_str(), -1, &rcCalc, DT_CALCRECT | DT_SINGLELINE, 0);
+                ModuriNav::Text(g_pMenuSmallFont,nullptr, g_toastText.c_str(), -1, &rcCalc, DT_CALCRECT | DT_SINGLELINE, 0);
                 const float textW = static_cast<float>(rcCalc.right - rcCalc.left);
                 const float toastW = (std::max)(120.0f * uiScale, textW + 36.0f * uiScale);
                 const float toastH = 34.0f * uiScale;
                 const float toastX = (screenW - toastW) * 0.5f;
                 const float toastY = screenH - 60.0f * uiScale;
                 DrawUtils::DrawRoundedRect(pDev, toastX, toastY, toastW, toastH, 4.0f * uiScale, 0xFF15151F);
-                DrawUtils::DrawRoundedBorder(pDev, toastX, toastY, toastW, toastH, 4.0f * uiScale, 1.0f * uiScale, 0xFF8B5CF6);
+                DrawUtils::DrawRoundedBorder(pDev, toastX, toastY, toastW, toastH, 4.0f * uiScale, 1.0f * uiScale, ModuriNav::Accent);
                 RECT rcT = { static_cast<LONG>(toastX), static_cast<LONG>(toastY), static_cast<LONG>(toastX + toastW), static_cast<LONG>(toastY + toastH) };
-                g_pMenuSmallFont->DrawTextA(nullptr, g_toastText.c_str(), -1, &rcT, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFFE8E8F0);
+                ModuriNav::Text(g_pMenuSmallFont,nullptr, g_toastText.c_str(), -1, &rcT, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFFE8E8F0);
             }
         }
 
@@ -1184,17 +1133,17 @@ namespace
         const float splitGap = 14.0f * uiScale;
         const float colGap   = 12.0f * uiScale;
         const float baseColW = 314.0f;
-        float railW = (railCollapsed ? 44.0f : 192.0f) * uiScale;
+        float railW = ModuriNav::RailWidth * uiScale;
         float colW  = baseColW * colFactor * uiScale;
         float rightAreaOffX = padX + railW + splitGap * 2.0f;
         float rightAreaW    = colW * 2.0f + colGap;
         float winW          = rightAreaOffX + rightAreaW + padX;
-        const float btnH    = 42.0f * uiScale;
-        const float gap     = 9.0f * uiScale;
+        const float btnH    = 50.0f * uiScale;
+        const float gap     = 12.0f * uiScale;
         const float titleH  = 48.0f * uiScale;
 
         const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::DamageInformer, 6);
-        const float winH  = titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
+        const float winH  =  22.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
 
         if (g_menuWinX < 0.0f || g_menuWinY < 0.0f || g_menuWinX > screenW - 80.0f || g_menuWinY > screenH - 80.0f)
         {
@@ -1212,7 +1161,7 @@ namespace
             resizeHover);
         if (s_resizingEdge != 0)
         {
-            railW = (railCollapsed ? 44.0f : 192.0f) * uiScale;
+            railW = ModuriNav::RailWidth * uiScale;
             colW  = baseColW * colFactor * uiScale;
             rightAreaOffX = padX + railW + splitGap * 2.0f;
             rightAreaW    = colW * 2.0f + colGap;
@@ -1224,7 +1173,7 @@ namespace
                                  mouseY >= g_menuWinY && mouseY <= g_menuWinY + titleH);
         if (lmbClicked && inTitleBar && s_resizingEdge == 0)
         {
-            g_menuDragging = true;
+            g_menuDragging = false;
             g_menuDragOffX = mouseX - g_menuWinX;
             g_menuDragOffY = mouseY - g_menuWinY;
         }
@@ -1234,8 +1183,8 @@ namespace
             g_menuWinX = mouseX - g_menuDragOffX;
             g_menuWinY = mouseY - g_menuDragOffY;
         }
-        g_menuWinX = std::clamp(g_menuWinX, 4.0f, (std::max)(4.0f, screenW - winW - 4.0f));
-        g_menuWinY = std::clamp(g_menuWinY, 4.0f, (std::max)(4.0f, screenH - winH - 4.0f));
+        g_menuWinX = 0.f;
+        g_menuWinY = (std::max)(0.f,(std::min)(38.f*uiScale,screenH-winH));
 
         const float winX = g_menuWinX;
         const float winY = g_menuWinY;
@@ -1243,15 +1192,15 @@ namespace
         const bool uiDown    = lmbDown && !g_menuDragging && (s_resizingEdge == 0);
 
         // Window frame (MODURI.RO Dark OLED)
-        DrawUtils::DrawRoundedRect(pDev, winX + 4.0f * uiScale, winY + 6.0f * uiScale, winW, winH, 6.0f * uiScale, D3DCOLOR_ARGB(120, 0, 0, 0));
-        DrawUtils::DrawRoundedRect(pDev, winX, winY, winW, winH, 6.0f * uiScale, 0xFF0B0B12);
-        DrawUtils::DrawRoundedBorder(pDev, winX, winY, winW, winH, 6.0f * uiScale, 1.0f * uiScale, 0xFF23232F);
-        DrawUtils::DrawFilledBox(pDev, winX + 4.0f * uiScale, winY, winW - 8.0f * uiScale, 2.0f * uiScale, 0xFF8B5CF6);
+        ModuriNav::Background(pDev,winW,uiScale);
+
+
+
 
         if (g_pMenuTitleFont)
         {
-            RECT rcT = { static_cast<LONG>(winX + 16.0f * uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
-            g_pMenuTitleFont->DrawTextA(nullptr, "Settings - Damage Informer", -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFFE8E8F0);
+            RECT rcT = { static_cast<LONG>(winX + 326.0f * uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
+            ModuriNav::Text(g_pMenuTitleFont,nullptr, "Settings - Damage Informer", -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFFE8E8F0);
         }
 
         const float closeAreaX = winX + winW - closeAreaW;
@@ -1263,7 +1212,7 @@ namespace
             return;
         }
 
-        DrawUtils::DrawFilledBox(pDev, winX + 1.0f, winY + titleH, winW - 2.0f, 1.0f, 0xFF23232F);
+
         const float sepX = winX + padX + railW + splitGap;
         DrawUtils::DrawFilledBox(pDev, sepX, winY + titleH + 1.0f, 1.0f, winH - titleH - 2.0f, 0xFF23232F);
 
@@ -1278,10 +1227,6 @@ namespace
 
         if (g_pMenuSmallFont)
         {
-            RECT rc1 = { static_cast<LONG>(col1X + 2.0f * uiScale), static_cast<LONG>(secLabelY), static_cast<LONG>(col1X + colW), static_cast<LONG>(secLabelY + 18.0f * uiScale) };
-            g_pMenuSmallFont->DrawTextA(nullptr, "DISPLAY", -1, &rc1, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 0xFF9A9AB0);
-            RECT rc2 = { static_cast<LONG>(col2X + 2.0f * uiScale), static_cast<LONG>(secLabelY), static_cast<LONG>(col2X + colW), static_cast<LONG>(secLabelY + 18.0f * uiScale) };
-            g_pMenuSmallFont->DrawTextA(nullptr, "APPEARANCE & SOUND", -1, &rc2, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 0xFF9A9AB0);
         }
 
         const char* hoveredRailTip = (!g_menuDragging && s_resizingEdge == 0 && railBtnHovered)
@@ -1300,33 +1245,37 @@ namespace
         }
 
         // Column 1: Toggles + Test Preview
-        float c1y = rowsTopY;
-        if (DrawMenuToggle(pDev, g_pMenuFont, "Damage Informer", g_bEnabled, col1X, c1y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        const float pageWidth = colW * 2.f + colGap;
+        const float pageTop = rowsTopY + 22.f * uiScale;
+        if (!ModuriNav::SettingsRows::tabs(pDev, g_pMenuSmallFont, col1X, secLabelY, pageWidth,
+            "DISPLAY", "APPEARANCE & SOUND", mouseX, mouseY, uiClicked, uiScale)) {
+        float c1y = pageTop;
+        if (DrawMenuToggle(pDev, g_pMenuFont, "Damage Informer", g_bEnabled, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             g_bEnabled = !g_bEnabled; SaveConfig(); ShowToast("Saved");
         }
         c1y += btnH + gap;
-        if (DrawMenuToggle(pDev, g_pMenuFont, "Show Damage Dealt", g_bShowGive, col1X, c1y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuToggle(pDev, g_pMenuFont, "Show Damage Dealt", g_bShowGive, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             g_bShowGive = !g_bShowGive; SaveConfig(); ShowToast("Saved");
         }
         c1y += btnH + gap;
-        if (DrawMenuToggle(pDev, g_pMenuFont, "Show Damage Taken", g_bShowTake, col1X, c1y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuToggle(pDev, g_pMenuFont, "Show Damage Taken", g_bShowTake, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             g_bShowTake = !g_bShowTake; SaveConfig(); ShowToast("Saved");
         }
         c1y += btnH + gap;
-        if (DrawMenuToggle(pDev, g_pMenuFont, "Crosshair Hitmarker", g_bHitmarker, col1X, c1y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuToggle(pDev, g_pMenuFont, "Crosshair Hitmarker", g_bHitmarker, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             g_bHitmarker = !g_bHitmarker; SaveConfig(); ShowToast("Saved");
         }
         c1y += btnH + gap;
-        if (DrawMenuToggle(pDev, g_pMenuFont, "Last Hit Arrow (< >)", g_bTotalArrows, col1X, c1y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuToggle(pDev, g_pMenuFont, "Last Hit Arrow (< >)", g_bTotalArrows, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             g_bTotalArrows = !g_bTotalArrows; SaveConfig(); ShowToast("Saved");
         }
         c1y += btnH + gap;
-        if (DrawMenuButton(pDev, g_pMenuFont, "Test Hit Preview", col1X, c1y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuButton(pDev, g_pMenuFont, "Test Hit Preview", col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             PushDamageEvent(false, 2, true, "Enemy", "M4", 10.0f);
             PushDamageEvent(true, 1, true, "Player", "Deagle", 46.2f);
@@ -1334,8 +1283,9 @@ namespace
         }
 
         // Column 2: Hit Sound + Sliders
-        float c2y = rowsTopY;
-        if (DrawMenuToggle(pDev, g_pMenuFont, "Hit Sound (Tick)", g_bHitSound, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        } else {
+        float c2y = pageTop;
+        if (DrawMenuToggle(pDev, g_pMenuFont, "Hit Sound (Tick)", g_bHitSound, col1X, c2y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             g_bHitSound = !g_bHitSound;
             SaveConfig();
@@ -1347,7 +1297,7 @@ namespace
         char vBuf[32];
         float durSec = static_cast<float>(g_nDurationMs) / 1000.0f;
         snprintf(vBuf, sizeof(vBuf), "%.1fs", durSec);
-        if (DrawMenuSlider(pDev, g_pMenuFont, g_pMenuSmallFont, 1, "Duration", durSec, 1.5f, 6.0f, vBuf, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuSlider(pDev, g_pMenuFont, g_pMenuSmallFont, 1, "Duration", durSec, 1.5f, 6.0f, vBuf, col1X, c2y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             g_nDurationMs = static_cast<int>(roundf(durSec * 10.0f)) * 100;
             SaveConfig();
@@ -1355,28 +1305,28 @@ namespace
         c2y += btnH + gap;
 
         snprintf(vBuf, sizeof(vBuf), "%.2fx", g_fScale);
-        if (DrawMenuSlider(pDev, g_pMenuFont, g_pMenuSmallFont, 2, "Text Scale", g_fScale, 0.70f, 1.60f, vBuf, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuSlider(pDev, g_pMenuFont, g_pMenuSmallFont, 2, "Text Scale", g_fScale, 0.70f, 1.60f, vBuf, col1X, c2y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             SaveConfig();
         }
         c2y += btnH + gap;
 
         snprintf(vBuf, sizeof(vBuf), "%.0fpx", g_fOffsetX);
-        if (DrawMenuSlider(pDev, g_pMenuFont, g_pMenuSmallFont, 3, "Crosshair Gap", g_fOffsetX, 0.0f, 80.0f, vBuf, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuSlider(pDev, g_pMenuFont, g_pMenuSmallFont, 3, "Crosshair Gap", g_fOffsetX, 0.0f, 80.0f, vBuf, col1X, c2y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             SaveConfig();
         }
         c2y += btnH + gap;
 
         snprintf(vBuf, sizeof(vBuf), "%.0fpx", g_fOffsetY);
-        if (DrawMenuSlider(pDev, g_pMenuFont, g_pMenuSmallFont, 4, "Vertical Pos", g_fOffsetY, 0.0f, 80.0f, vBuf, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuSlider(pDev, g_pMenuFont, g_pMenuSmallFont, 4, "Vertical Pos", g_fOffsetY, 0.0f, 80.0f, vBuf, col1X, c2y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             SaveConfig();
         }
         c2y += btnH + gap;
         char fontBtnLabel[64];
         snprintf(fontBtnLabel, sizeof(fontBtnLabel), "Font: %s", GetFontStyleName(g_nFontStyle));
-        if (DrawMenuButton(pDev, g_pMenuFont, fontBtnLabel, col2X, c2y, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (DrawMenuButton(pDev, g_pMenuFont, fontBtnLabel, col1X, c2y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
             g_nFontStyle = (g_nFontStyle + 1) % 6;
             SaveConfig();
@@ -1384,7 +1334,8 @@ namespace
         }
 
         // Bottom Action Row: Reset to Defaults | Close
-        const float actionY = rowsTopY + static_cast<float>(maxRows) * (btnH + gap);
+        }
+        const float actionY = pageTop + static_cast<float>(maxRows) * (btnH + gap);
         if (DrawMenuButton(pDev, g_pMenuFont, "Reset to Defaults", col1X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale, true))
         {
             g_bEnabled = true; g_bShowGive = true; g_bShowTake = true;
@@ -1403,7 +1354,7 @@ namespace
         if (g_pMenuSmallFont)
         {
             RECT rcF = { static_cast<LONG>(col1X), static_cast<LONG>(winY + winH - 28.0f * uiScale), static_cast<LONG>(col2X + colW), static_cast<LONG>(winY + winH - 4.0f * uiScale) };
-            g_pMenuSmallFont->DrawTextA(nullptr, "Auto-saved to .ini | /dmginf  /mods", -1, &rcF, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFF9A9AB0);
+            ModuriNav::Text(g_pMenuSmallFont,nullptr, "Auto-saved to .ini | /dmginf  /mods", -1, &rcF, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFF9A9AB0);
         }
 
         ModuriNav::DrawResizeGripAndTooltip(pDev, g_pMenuSmallFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 10.0f * uiScale, hoveredRailTipCy, uiScale);

@@ -3212,6 +3212,7 @@ struct ModuriOpenEntry
 };
 
 static const ModuriOpenEntry kModuriOpenOrder[] = {
+    { "ModManager.asi",        "Moduri_OpenModManagerSettings" },
     { "CardHUD.asi",           "Moduri_OpenHudSettings" },
     { "DefinitiveMinimap.asi", "Moduri_OpenMinimapSettings" },
     { "Speedometer.asi",       "Moduri_OpenSpeedoSettings" },
@@ -3221,7 +3222,6 @@ static const ModuriOpenEntry kModuriOpenOrder[] = {
     { "PoliceLights.asi",      "Moduri_OpenPoliceLightsSettings" },
     { "Neon.asi",              "Moduri_OpenNeonSettings" },
     { "Borderless.asi",        "Moduri_OpenBorderlessSettings" },
-    { "ModManager.asi",        "Moduri_OpenModManagerSettings" },
 };
 
 static bool HasAnyModuriSettingsHub()
@@ -3242,7 +3242,11 @@ static bool OpenModuriSettingsHub()
     {
         HMODULE h = GetModuleHandleA(entry.dllName);
         if (!h) continue;
-        auto fn = reinterpret_cast<OpenFn>(GetProcAddress(h, entry.procName));
+        OpenFn fn = nullptr;
+        if (_stricmp(entry.dllName, "ModManager.asi") == 0)
+            fn = reinterpret_cast<OpenFn>(GetProcAddress(h, "Moduri_ResumeSettings"));
+        if (!fn)
+            fn = reinterpret_cast<OpenFn>(GetProcAddress(h, entry.procName));
         if (fn)
         {
             fn(-1.0f, -1.0f);
@@ -3902,11 +3906,31 @@ static void InstallReconFeature(HMODULE hSamp)
 
 static int __fastcall Hook_FrontEndProcess(void* thisPtr, void* /*edx*/)
 {
+    bool suppressEsc = false;
+    if (HMODULE hMM = GetModuleHandleA("ModManager.asi"))
+    {
+        using SuppressFn = bool(__cdecl*)();
+        if (auto fn = reinterpret_cast<SuppressFn>(GetProcAddress(hMM, "Moduri_ShouldSuppressEscPause")))
+            suppressEsc = fn();
+    }
+    const bool wasMenuInactive = (*reinterpret_cast<const uint8_t*>(0x00BA67A4) == 0);
+    if (suppressEsc && wasMenuInactive)
+    {
+        *reinterpret_cast<int16_t*>(0x00B72CA0) = 0;        // CPad ESC key
+        *reinterpret_cast<uint8_t*>(0x00BA6748 + 0x33) = 0; // m_bActivateMenuNextFrame
+    }
+
     int ret = 0;
     if (g_origFrontEndProcess)
     {
         using ProcessFn = int(__thiscall*)(void*);
         ret = reinterpret_cast<ProcessFn>(g_origFrontEndProcess)(thisPtr);
+    }
+
+    if (suppressEsc && wasMenuInactive && *reinterpret_cast<uint8_t*>(0x00BA67A4) != 0)
+    {
+        *reinterpret_cast<uint8_t*>(0x00BA67A4) = 0;
+        *reinterpret_cast<uint8_t*>(0x00B7CB49) = 0;
     }
 
     ApplyCustomEscPauseMenuOnce();

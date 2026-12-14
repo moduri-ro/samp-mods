@@ -22,7 +22,7 @@ namespace
     constexpr DWORD COL_BTN_H   = D3DCOLOR_ARGB(255, 21, 21, 31);    // #15151F Hover
     constexpr DWORD COL_BTN_ACT = D3DCOLOR_ARGB(255, 26, 26, 38);    // #1A1A26 Active
     constexpr DWORD COL_ROW_SEL = D3DCOLOR_ARGB(255, 21, 21, 29);    // #15151D Selected row
-    constexpr DWORD COL_PURPLE  = D3DCOLOR_ARGB(255, 139, 92, 246);  // #8B5CF6 Accent
+    constexpr DWORD COL_PURPLE  = D3DCOLOR_ARGB(255, 255, 99, 109);  // #8B5CF6 Accent
     constexpr DWORD COL_TEXT    = D3DCOLOR_ARGB(255, 232, 232, 240); // #E8E8F0 Primary text
     constexpr DWORD COL_TEXT2   = D3DCOLOR_ARGB(255, 197, 203, 218); // #C5CBDA Secondary text
     constexpr DWORD COL_MUTED   = D3DCOLOR_ARGB(255, 154, 154, 176); // #9A9AB0 Muted
@@ -77,9 +77,9 @@ namespace
             g_fontRegistered = ModuriFont::EnsureInterLoaded();
         }
 
-        const int targetMainH  = std::clamp(static_cast<int>(21.0f * uiScale + 0.5f), 13, 70);
-        const int targetTitleH = std::clamp(static_cast<int>(24.0f * uiScale + 0.5f), 15, 80);
-        const int targetSmallH = std::clamp(static_cast<int>(17.0f * uiScale + 0.5f), 11, 60);
+        const int targetMainH  = std::clamp(static_cast<int>(ModuriNav::MainFont * uiScale + 0.5f), 13, 70);
+        const int targetTitleH = std::clamp(static_cast<int>(ModuriNav::HeadingFont * uiScale + 0.5f), 15, 80);
+        const int targetSmallH = std::clamp(static_cast<int>(ModuriNav::CaptionFont * uiScale + 0.5f), 11, 60);
 
         if ((g_pFont && g_curFontH != targetMainH) || (g_fontDevice && g_fontDevice != pDevice))
             ReleaseFonts();
@@ -121,7 +121,7 @@ namespace
             return text;
 
         RECT rc = { 0, 0, 0, 0 };
-        pFont->DrawTextA(nullptr, text.c_str(), -1, &rc, DT_CALCRECT | DT_SINGLELINE, 0);
+        ModuriNav::Text(pFont,nullptr, text.c_str(), -1, &rc, DT_CALCRECT | DT_SINGLELINE, 0);
         if (static_cast<float>(rc.right - rc.left) <= maxW)
             return text;
 
@@ -131,7 +131,7 @@ namespace
             trimmed.pop_back();
             std::string candidate = trimmed + "...";
             RECT r2 = { 0, 0, 0, 0 };
-            pFont->DrawTextA(nullptr, candidate.c_str(), -1, &r2, DT_CALCRECT | DT_SINGLELINE, 0);
+            ModuriNav::Text(pFont,nullptr, candidate.c_str(), -1, &r2, DT_CALCRECT | DT_SINGLELINE, 0);
             if (static_cast<float>(r2.right - r2.left) <= maxW)
                 return candidate;
         }
@@ -142,34 +142,7 @@ namespace
                          float x, float y, float w, float h, float mouseX, float mouseY,
                          bool lmbDown, bool uiClicked, float uiScale)
     {
-        const bool hovered = (mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h);
-        const DWORD bgCol = (hovered && lmbDown) ? COL_BTN_ACT : (hovered ? COL_BTN_H : COL_BTN);
-        const DWORD borCol = hovered ? D3DCOLOR_ARGB(255, 52, 54, 74) : COL_BORDER;
-        const float rad = 3.0f * uiScale;
-
-        DrawUtils::DrawRoundedRect(pDevice, x, y, w, h, rad, bgCol);
-        DrawUtils::DrawRoundedBorder(pDevice, x, y, w, h, rad, 1.0f * uiScale, borCol);
-
-        RECT rc = { static_cast<LONG>(x + 14.0f * uiScale), static_cast<LONG>(y), static_cast<LONG>(x + w - 54.0f * uiScale), static_cast<LONG>(y + h) };
-        if (pFont && name)
-            pFont->DrawTextA(nullptr, name, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
-
-        const float swW = 38.0f * uiScale;
-        const float swH = 20.0f * uiScale;
-        const float swX = x + w - swW - 12.0f * uiScale;
-        const float swY = y + (h - swH) * 0.5f;
-        const float swRad = swH * 0.5f;
-
-        const DWORD pillBg = enabled ? COL_PURPLE : D3DCOLOR_ARGB(255, 24, 24, 34);
-        DrawUtils::DrawRoundedRect(pDevice, swX, swY, swW, swH, swRad, pillBg);
-        DrawUtils::DrawRoundedBorder(pDevice, swX, swY, swW, swH, swRad, 1.0f * uiScale, enabled ? COL_PURPLE : COL_BORDER);
-
-        const float dotSz = swH - 4.0f * uiScale;
-        const float dotX = enabled ? (swX + swW - dotSz - 2.0f * uiScale) : (swX + 2.0f * uiScale);
-        const float dotY = swY + 2.0f * uiScale;
-        DrawUtils::DrawRoundedRect(pDevice, dotX, dotY, dotSz, dotSz, dotSz * 0.5f, 0xFFFFFFFF);
-
-        return hovered && uiClicked;
+        return ModuriNav::SettingsRows::option(pDevice,pFont,name,enabled,x,y,w,h,mouseX,mouseY,uiClicked);
     }
 
     bool DrawPillButton(IDirect3DDevice9* pDevice, ID3DXFont* pFont, const char* text, bool active,
@@ -185,15 +158,14 @@ namespace
                            : (active ? COL_TEXT : COL_MUTED);
         const float rad = 3.0f * uiScale;
 
-        DrawUtils::DrawRoundedRect(pDevice, x, y, w, h, rad, bgCol);
-        DrawUtils::DrawRoundedBorder(pDevice, x, y, w, h, rad, 1.0f * uiScale, borCol);
+        ModuriNav::SettingsRows::line(pDevice,x,y,w,h,hovered);
 
         if (active && !disabled)
             DrawUtils::DrawRoundedRect(pDevice, x + 3.0f * uiScale, y + 5.0f * uiScale, 3.0f * uiScale, h - 10.0f * uiScale, 1.5f * uiScale, COL_PURPLE);
 
         RECT rc = { static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + w), static_cast<LONG>(y + h) };
         if (pFont && text)
-            pFont->DrawTextA(nullptr, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, txtCol);
+            ModuriNav::Text(pFont,nullptr, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, txtCol);
 
         return hovered && uiClicked;
     }
@@ -211,13 +183,12 @@ namespace
                            : (hovered ? COL_TEXT : COL_TEXT2);
         const float rad = 3.0f * uiScale;
 
-        DrawUtils::DrawRoundedRect(pDevice, x, y, w, h, rad, bgCol);
-        DrawUtils::DrawRoundedBorder(pDevice, x, y, w, h, rad, 1.0f * uiScale, borCol);
+        ModuriNav::SettingsRows::line(pDevice,x,y,w,h,hovered);
 
         if (pFont && text)
         {
             RECT rc = { static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + w), static_cast<LONG>(y + h) };
-            pFont->DrawTextA(nullptr, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, txtCol);
+            ModuriNav::Text(pFont,nullptr, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, txtCol);
         }
         return hovered && uiClicked;
     }
@@ -247,7 +218,7 @@ namespace
             if (HMODULE hMM = GetModuleHandleA("ModManager.asi"))
             {
                 using OpenFn = void(*)(float, float);
-                if (auto openMM = reinterpret_cast<OpenFn>(GetProcAddress(hMM, "Moduri_OpenModManagerSettings")))
+                if (auto openMM = reinterpret_cast<OpenFn>(ModuriNav::ResumeEntry(hMM)))
                 {
                     openMM(-1.0f, -1.0f);
                     return;
@@ -333,6 +304,7 @@ void SettingsMenu::Close()
     g_dragging = false;
     SampUtils::ToggleCursor(false);
     SampUtils::FreezeGameControls(false);
+    ModuriNav::NotifyMenuClosed();
 }
 
 bool SettingsMenu::IsOpen() { return g_isOpen; }
@@ -410,7 +382,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     pDevice->GetViewport(&vp);
     const float screenW = static_cast<float>(vp.Width);
     const float screenH = static_cast<float>(vp.Height);
-    const float uiScale = std::clamp(screenH / 1080.0f, 0.65f, 3.5f);
+    const float uiScale = ModuriNav::Scale(screenW,screenH);
 
     EnsureFonts(pDevice, uiScale);
 
@@ -499,17 +471,17 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float splitGap = 14.0f * uiScale;
     const float colGap = 12.0f * uiScale;
     const float baseColW = 314.0f;
-    float railW = (railCollapsed ? 44.0f : 192.0f) * uiScale;
+    float railW = ModuriNav::RailWidth * uiScale;
     float colW = baseColW * colFactor * uiScale;
     float rightAreaOffX = padX + railW + splitGap * 2.0f;
     float rightAreaW = colW * 2.0f + colGap;
     float winW = rightAreaOffX + rightAreaW + padX;
-    const float btnH = 42.0f * uiScale;
-    const float gap = 9.0f * uiScale;
+    const float btnH = 50.0f * uiScale;
+    const float gap = 12.0f * uiScale;
     const float titleH = 48.0f * uiScale;
 
     const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Borderless, 5);
-    const float winH = titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
+    const float winH =  22.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
 
     if (g_winPosX < 0.0f || g_winPosY < 0.0f || g_winPosX > screenW - 80.0f || g_winPosY > screenH - 80.0f)
     {
@@ -527,7 +499,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         resizeHover);
     if (s_resizingEdge != 0)
     {
-        railW = (railCollapsed ? 44.0f : 192.0f) * uiScale;
+        railW = ModuriNav::RailWidth * uiScale;
         colW = baseColW * colFactor * uiScale;
         rightAreaOffX = padX + railW + splitGap * 2.0f;
         rightAreaW = colW * 2.0f + colGap;
@@ -540,7 +512,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     if (lmbClicked && inTitleBar && s_resizingEdge == 0)
     {
-        g_dragging = true;
+        g_dragging = false;
         g_dragOffX = mouseX - g_winPosX;
         g_dragOffY = mouseY - g_winPosY;
     }
@@ -550,8 +522,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         g_winPosX = mouseX - g_dragOffX;
         g_winPosY = mouseY - g_dragOffY;
     }
-    g_winPosX = std::clamp(g_winPosX, 4.0f, (std::max)(4.0f, screenW - winW - 4.0f));
-    g_winPosY = std::clamp(g_winPosY, 4.0f, (std::max)(4.0f, screenH - winH - 4.0f));
+    g_winPosX = 0.f;
+    g_winPosY = (std::max)(0.f,(std::min)(38.f*uiScale,screenH-winH));
 
     const float winX = g_winPosX;
     const float winY = g_winPosY;
@@ -559,22 +531,22 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const bool uiDown = lmbDown && !g_dragging && (s_resizingEdge == 0);
 
     // Window shadow & Dark OLED background (no background dimming)
-    DrawUtils::DrawRoundedRect(pDevice, winX + 4.0f * uiScale, winY + 6.0f * uiScale, winW, winH, 6.0f * uiScale, COL_SHADOW);
-    DrawUtils::DrawRoundedRect(pDevice, winX, winY, winW, winH, 6.0f * uiScale, COL_WIN_BG);
-    DrawUtils::DrawRoundedBorder(pDevice, winX, winY, winW, winH, 6.0f * uiScale, 1.0f * uiScale, COL_BORDER);
+    ModuriNav::Background(pDevice,winW,uiScale);
+
+
 
     // Top 2px purple accent bar
-    DrawUtils::DrawFilledBox(pDevice, winX + 4.0f * uiScale, winY, winW - 8.0f * uiScale, 2.0f * uiScale, COL_PURPLE);
+
 
     // Header Title
     RECT rcTitle = {
-        static_cast<LONG>(winX + 16.0f * uiScale),
+        static_cast<LONG>(winX + 326.0f * uiScale),
         static_cast<LONG>(winY),
         static_cast<LONG>(winX + winW - closeAreaW),
         static_cast<LONG>(winY + titleH)
     };
     if (g_pTitleFont)
-        g_pTitleFont->DrawTextA(nullptr, "Settings - Borderless & Windowed", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+        ModuriNav::Text(g_pTitleFont,nullptr, "Settings - Borderless & Windowed", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
     // Close (X) button
     const float closeAreaX = winX + winW - closeAreaW;
@@ -588,7 +560,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     }
 
     // Dividers
-    DrawUtils::DrawFilledBox(pDevice, winX + 1.0f, winY + titleH, winW - 2.0f, 1.0f, COL_BORDER);
+
     const float sepX = winX + padX + railW + splitGap;
     DrawUtils::DrawFilledBox(pDevice, sepX, winY + titleH + 1.0f, 1.0f, winH - titleH - 2.0f, COL_BORDER);
 
@@ -605,11 +577,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     if (g_pSmallFont)
     {
-        RECT rcCol1Cap = { static_cast<LONG>(col1X + 2.0f * uiScale), static_cast<LONG>(secLabelY), static_cast<LONG>(col1X + colW), static_cast<LONG>(secLabelY + 18.0f * uiScale) };
-        g_pSmallFont->DrawTextA(nullptr, "DISPLAY MODE", -1, &rcCol1Cap, DT_LEFT | DT_VCENTER | DT_SINGLELINE, COL_MUTED);
 
-        RECT rcCol2Cap = { static_cast<LONG>(col2X + 2.0f * uiScale), static_cast<LONG>(secLabelY), static_cast<LONG>(col2X + colW), static_cast<LONG>(secLabelY + 18.0f * uiScale) };
-        g_pSmallFont->DrawTextA(nullptr, "STATUS", -1, &rcCol2Cap, DT_LEFT | DT_VCENTER | DT_SINGLELINE, COL_MUTED);
     }
 
     const char* hoveredRailTip = (!g_dragging && s_resizingEdge == 0 && railBtnHovered)
@@ -634,17 +602,21 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // =========================================================================
     // 2. Column 1: Display Mode, Windowed Size, Monitor & Hotkey
     // =========================================================================
-    float c1y = rowsTopY;
+    const float pageWidth = colW * 2.f + colGap;
+        const float pageTop = rowsTopY + 22.f * uiScale;
+        if (!ModuriNav::SettingsRows::tabs(pDevice, g_pSmallFont, col1X, secLabelY, pageWidth,
+            "DISPLAY MODE", "STATUS", mouseX, mouseY, uiClicked, uiScale)) {
+        float c1y = pageTop;
 
     if (g_pSmallFont)
     {
         RECT warning = {
             static_cast<LONG>(col1X + 2.0f * uiScale),
             static_cast<LONG>(c1y + 3.0f * uiScale),
-            static_cast<LONG>(col1X + colW),
+            static_cast<LONG>(col1X + pageWidth),
             static_cast<LONG>(c1y + btnH)
         };
-        g_pSmallFont->DrawTextA(nullptr, "Mods can crash in Fullscreen.\nBorderless is more stable.", -1,
+        ModuriNav::Text(g_pSmallFont,nullptr, "Mods can crash in Fullscreen.\nBorderless is more stable.", -1,
                                &warning, DT_LEFT | DT_TOP | DT_WORDBREAK, COL_AMBER);
     }
     c1y += btnH + gap;
@@ -652,7 +624,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // Display mode selector
     {
         const float pillGap = 6.0f * uiScale;
-        const float pillW = (colW - pillGap * 2.0f) / 3.0f;
+        const float pillW = (pageWidth - pillGap * 2.0f) / 3.0f;
         const int curMode = Config::GetMode();
         struct ModeOpt { int val; const char* label; };
         const ModeOpt opts[3] = {
@@ -686,7 +658,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     {
         const bool isWindowedMode = (Config::GetMode() == 2);
         const float pillGap = 6.0f * uiScale;
-        const float pillW = (colW - pillGap * 2.0f) / 3.0f;
+        const float pillW = (pageWidth - pillGap * 2.0f) / 3.0f;
         const int curPreset = Config::GetWindowedPreset();
         const char* sizeLabels[3] = { "1600x900", "1920x1080", "2560x1440" };
         for (int s = 0; s < 3; ++s)
@@ -711,8 +683,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         const int monCount = Borderless::GetMonitorCount();
         const int curMon   = std::clamp(Config::GetMonitorIndex(), 0, monCount - 1);
         std::string monLbl = "Display: " + Borderless::GetMonitorLabel(curMon);
-        std::string fitMon = TruncateTextToWidth(g_pFont, monLbl, colW - 24.0f * uiScale);
-        if (DrawSnowyButton(pDevice, g_pFont, fitMon.c_str(), col1X, c1y, colW, btnH,
+        std::string fitMon = TruncateTextToWidth(g_pFont, monLbl, pageWidth - 24.0f * uiScale);
+        if (DrawSnowyButton(pDevice, g_pFont, fitMon.c_str(), col1X, c1y, pageWidth, btnH,
                             mouseX, mouseY, uiDown, uiClicked, uiScale, isOff))
         {
             if (monCount > 1)
@@ -736,7 +708,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // 3. Column 2: Status / Restart Notice Card
     //    (UnlockFps & Alt+Enter stay enabled by default via Borderless.ini)
     // =========================================================================
-    float c2y = rowsTopY;
+    } else {
+        float c2y = pageTop;
 
     // Status / Restart Notice Card
     {
@@ -749,10 +722,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         const DWORD cardBor = restartReq ? D3DCOLOR_ARGB(195, 245, 158, 11) : COL_BORDER;
         const DWORD hdrCol  = restartReq ? COL_AMBER : COL_GREEN;
 
-        DrawUtils::DrawRoundedRect(pDevice, col2X, cardY, colW, cardH, 4.0f * uiScale, cardBg);
-        DrawUtils::DrawRoundedBorder(pDevice, col2X, cardY, colW, cardH, 4.0f * uiScale, 1.0f * uiScale, cardBor);
+        ModuriNav::SettingsRows::line(pDevice,col1X,cardY,pageWidth,cardH);
 
-        DrawUtils::DrawRoundedRect(pDevice, col2X + 14.0f * uiScale, cardY + 16.0f * uiScale,
+        DrawUtils::DrawRoundedRect(pDevice, col1X + 14.0f * uiScale, cardY + 16.0f * uiScale,
                                    10.0f * uiScale, 10.0f * uiScale, 5.0f * uiScale, hdrCol);
 
         int deskW = 1920, deskH = 1080;
@@ -778,20 +750,21 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
         if (g_pFont)
         {
-            RECT rcH = { static_cast<LONG>(col2X + 32.0f * uiScale), static_cast<LONG>(cardY + 9.0f * uiScale), static_cast<LONG>(col2X + colW - 12.0f * uiScale), static_cast<LONG>(cardY + 33.0f * uiScale) };
-            g_pFont->DrawTextA(nullptr, hdrBuf, -1, &rcH, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, hdrCol);
+            RECT rcH = { static_cast<LONG>(col1X + 32.0f * uiScale), static_cast<LONG>(cardY + 9.0f * uiScale), static_cast<LONG>(col1X + pageWidth - 12.0f * uiScale), static_cast<LONG>(cardY + 33.0f * uiScale) };
+            ModuriNav::Text(g_pFont,nullptr, hdrBuf, -1, &rcH, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, hdrCol);
         }
         if (g_pSmallFont)
         {
-            RECT rcB = { static_cast<LONG>(col2X + 14.0f * uiScale), static_cast<LONG>(cardY + 36.0f * uiScale), static_cast<LONG>(col2X + colW - 14.0f * uiScale), static_cast<LONG>(cardY + cardH - 6.0f * uiScale) };
-            g_pSmallFont->DrawTextA(nullptr, bodyBuf, -1, &rcB, DT_LEFT | DT_TOP | DT_WORDBREAK, COL_TEXT2);
+            RECT rcB = { static_cast<LONG>(col1X + 14.0f * uiScale), static_cast<LONG>(cardY + 36.0f * uiScale), static_cast<LONG>(col1X + pageWidth - 14.0f * uiScale), static_cast<LONG>(cardY + cardH - 6.0f * uiScale) };
+            ModuriNav::Text(g_pSmallFont,nullptr, bodyBuf, -1, &rcB, DT_LEFT | DT_TOP | DT_WORDBREAK, COL_TEXT2);
         }
     }
 
     // =========================================================================
     // 4. Bottom Action Row (Reset to Defaults & Close) + Footer
     // =========================================================================
-    const float actionY = rowsTopY + static_cast<float>(maxRows) * (btnH + gap);
+    }
+        const float actionY = pageTop + static_cast<float>(maxRows) * (btnH + gap);
     if (DrawSnowyButton(pDevice, g_pFont, "Reset to Defaults", col1X, actionY, colW, btnH,
                         mouseX, mouseY, uiDown, uiClicked, uiScale))
     {
@@ -815,7 +788,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float footY = winY + winH - 28.0f * uiScale;
     RECT rcFoot = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * uiScale) };
     if (g_pSmallFont)
-        g_pSmallFont->DrawTextA(nullptr, "Auto-saved to .ini | /borderless  /mods", -1, &rcFoot, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+        ModuriNav::Text(g_pSmallFont,nullptr, "Auto-saved to .ini | /borderless  /mods", -1, &rcFoot, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
     ModuriNav::DrawResizeGripAndTooltip(pDevice, g_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * uiScale, hoveredRailTipCy, uiScale);
 
@@ -826,7 +799,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     {
         RECT rcCalc = { 0, 0, 0, 0 };
         if (g_pSmallFont)
-            g_pSmallFont->DrawTextA(nullptr, g_toastText.c_str(), -1, &rcCalc, DT_CALCRECT | DT_SINGLELINE, 0);
+            ModuriNav::Text(g_pSmallFont,nullptr, g_toastText.c_str(), -1, &rcCalc, DT_CALCRECT | DT_SINGLELINE, 0);
 
         const float textW = static_cast<float>(rcCalc.right - rcCalc.left);
         const float minW  = 120.0f * uiScale;
@@ -840,7 +813,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
         RECT rcToast = { static_cast<LONG>(toastX), static_cast<LONG>(toastY), static_cast<LONG>(toastX + toastW), static_cast<LONG>(toastY + toastH) };
         if (g_pSmallFont)
-            g_pSmallFont->DrawTextA(nullptr, g_toastText.c_str(), -1, &rcToast, DT_CENTER | DT_VCENTER | DT_SINGLELINE, COL_TEXT);
+            ModuriNav::Text(g_pSmallFont,nullptr, g_toastText.c_str(), -1, &rcToast, DT_CENTER | DT_VCENTER | DT_SINGLELINE, COL_TEXT);
     }
 
     // Custom Vector Cursor on Top

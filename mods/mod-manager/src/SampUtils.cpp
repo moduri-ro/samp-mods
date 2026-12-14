@@ -204,19 +204,8 @@ bool SampUtils::RegisterChatCommand(const char* cmdName, void(__cdecl* pFunc)(co
     }
 }
 
-bool SampUtils::AddChatMessage(const char* message, DWORD color)
+static void ChatOffsets(SampVersion ver,uintptr_t& chatPtrOffset,uintptr_t& addMessageOffset)
 {
-    if (!message || message[0] == '\0')
-        return false;
-
-    HMODULE hSamp = GetModuleHandleA("samp.dll");
-    if (!hSamp)
-        return false;
-
-    const SampVersion ver = GetSampVersion();
-    uintptr_t chatPtrOffset = 0;
-    uintptr_t addMessageOffset = 0;
-
     switch (ver)
     {
     case SampVersion::R1:
@@ -246,7 +235,45 @@ bool SampUtils::AddChatMessage(const char* message, DWORD color)
     default:
         break;
     }
+}
 
+// Keep the F7 display mode scoped to this chat instance, including reconnects.
+void SampUtils::SetMenuChatHidden(bool hidden)
+{
+    struct ChatHeader { int pageSize; const char* lastMessage; int mode; };
+    static ChatHeader* owner=nullptr;
+    static int saved=0;
+    if (!hidden && !owner) return;
+    auto module=GetModuleHandleA("samp.dll");
+    uintptr_t offset=0,unused=0;
+    if (module) ChatOffsets(GetSampVersion(),offset,unused);
+    if (!offset) {owner=nullptr;return;}
+    __try {
+        auto chat=*reinterpret_cast<ChatHeader**>(uintptr_t(module)+offset);
+        if (owner!=chat) owner=nullptr;
+        if (!chat || chat->pageSize<1 || chat->pageSize>100 || chat->mode<0 || chat->mode>2) return;
+        if (hidden) {
+            if (!owner || chat->mode!=0) saved=chat->mode;
+            owner=chat;
+            if (chat->mode) chat->mode=0;
+        } else {
+            if (owner && chat->mode==0) chat->mode=saved;
+            owner=nullptr;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {owner=nullptr;}
+}
+
+bool SampUtils::AddChatMessage(const char* message, DWORD color)
+{
+    if (!message || message[0] == '\0')
+        return false;
+
+    HMODULE hSamp = GetModuleHandleA("samp.dll");
+    if (!hSamp)
+        return false;
+
+    uintptr_t chatPtrOffset=0, addMessageOffset=0;
+    ChatOffsets(GetSampVersion(),chatPtrOffset,addMessageOffset);
     if (chatPtrOffset && addMessageOffset)
     {
         __try
@@ -343,6 +370,7 @@ void SampUtils::ToggleCursor(bool bShow)
         else
         {
             SetCursorMode(*ppGame, 0, true);
+            while (ShowCursor(FALSE) >= 0);
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)

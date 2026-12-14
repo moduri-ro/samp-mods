@@ -98,7 +98,7 @@ private:
     LPDIRECT3DDEVICE9     m_pd3dDevice;
     IDirect3DStateBlock9* m_pStateBlock;
     // Game transforms saved in BeginRadarZone and re-issued via SetTransform in
-    // EndRadarZone (see comment there: SA-MP mirrors SetTransform for nametags).
+    // EndRadarZone (SA-MP's device proxy caches SetTransform for nametags).
     D3DMATRIX             m_savedWorld{};
     D3DMATRIX             m_savedView{};
     D3DMATRIX             m_savedProj{};

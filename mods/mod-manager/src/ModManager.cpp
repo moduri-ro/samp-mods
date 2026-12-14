@@ -36,13 +36,6 @@ namespace
         else
             reinterpret_cast<void(__cdecl*)()>(0x0058D490)();
 
-        if (SettingsMenu::ShouldSuppressEscPause())
-        {
-            *reinterpret_cast<uint8_t*>(0x00BA67A4 + 0x5C) = 0; // FrontEndMenuManager.m_bMenuActive
-            *reinterpret_cast<uint8_t*>(0x00B7CB49) = 0;        // CTimer::m_UserPause
-            *reinterpret_cast<int16_t*>(0x00B72CA0) = 0;        // CPad ESC key
-        }
-
         SettingsMenu::RecordFpsFrame();
         SettingsMenu::Render();
     }

@@ -14,5 +14,4 @@ Replaces SA-MP Addon's generic vehicle texture patch as a lightweight, clean sta
 5. **Clean Fallback**: If `vehicle2.txd` is not installed, the game uses standard `models\generic\vehicle.txd` with zero side effects.
 
 ## Build
-Run `build.bat` (Visual Studio 2022 `x86` / Win32 build tools, zero external SDK dependencies).
-And see [moduri.ro/stopuri](https://moduri.ro/stopuri/) for pre-compiled releases.
+Run `build.bat` or deploy via `tools\deploy.ps1 -Mod vehicle2 -TargetDir "<target_dir>"`.

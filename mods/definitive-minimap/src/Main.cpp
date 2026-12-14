@@ -48,12 +48,16 @@ public:
             SettingsMenu::OnResetDevice();
         };
 
-        plugin::Events::drawAfterFadeEvent += []() {
+        plugin::Events::drawAfterFadeEvent += [this]() {
+            if (SettingsMenu::IsOpen() && Config::GetEnabled() && !FrontEndMenuManager.m_bMenuActive)
+            {
+                if (s_lastRadarFrame != CTimer::m_FrameCounter)
+                    DrawRadar_Detour();
+            }
             SettingsMenu::Render();
         };
 
         plugin::Events::gameProcessEvent += []() {
-            SettingsMenu::Process();
         };
     }
 
@@ -66,6 +70,7 @@ public:
 
 private:
     static DefinitiveMinimapPlugin* s_self;
+    static inline uint32_t s_lastRadarFrame = 0xFFFFFFFFu;
     safetyhook::InlineHook m_radarHook;
     Radar m_radar;
     bool m_initFailed = false;
@@ -111,6 +116,10 @@ private:
     {
         if (!s_self)
             return;
+
+        if (s_self->s_lastRadarFrame == CTimer::m_FrameCounter)
+            return;
+        s_self->s_lastRadarFrame = CTimer::m_FrameCounter;
 
         // When disabled, fall back seamlessly to GTA SA's stock radar
         if (!Config::GetEnabled())

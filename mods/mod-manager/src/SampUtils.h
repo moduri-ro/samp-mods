@@ -21,6 +21,7 @@ public:
     static bool IsInputActive();
 
     static bool RegisterChatCommand(const char* cmdName, void(__cdecl* pFunc)(const char*));
+    static void SetMenuChatHidden(bool hidden);
     static bool AddChatMessage(const char* message, DWORD color = 0xFFFFFFFF);
     static void ToggleCursor(bool bShow);
     static void FreezeGameControls(bool freeze);

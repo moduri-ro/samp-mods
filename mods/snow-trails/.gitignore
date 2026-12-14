@@ -1,0 +1,5 @@
+/backups/
+/obj/
+/bin/
+*.cache
+*.height
