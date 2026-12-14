@@ -2,7 +2,7 @@
 #include "Config.h"
 #include "EnhancedGrass.h"
 #include "SampUtils.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include "ModuriNav.h"
 #include "MenuIcons.h"
 
@@ -59,6 +59,21 @@ namespace
     float g_dragOffX = 0.0f;
     float g_dragOffY = 0.0f;
     int g_activeSlider = 0;
+
+    struct DropdownItem
+    {
+        std::string label;
+        bool hasSwatch = false;
+        DWORD swatchColor = 0;
+    };
+    struct ActiveDropdownInfo
+    {
+        int id = 0;
+        float x = 0.0f, y = 0.0f, w = 0.0f;
+        int selectedIdx = 0;
+        std::vector<DropdownItem> items;
+    };
+    ActiveDropdownInfo g_activeDropdown;
 
     std::string g_toastText = "";
     DWORD g_toastTick = 0;
@@ -215,30 +230,49 @@ namespace
         return true;
     }
 
-    static bool DrawColorToneOption(IDirect3DDevice9* pDevice, ID3DXFont* pFont, const char* label,
-                                    DWORD swatchColor, bool selected,
-                                    float x, float y, float w, float h,
-                                    float mouseX, float mouseY, bool lmbDown, bool lmbClicked)
+    static bool DrawSnowyDropdown(IDirect3DDevice9* pDevice, ID3DXFont* pFont, const char* curText,
+                                  float x, float y, float w, float h, bool isOpen,
+                                  float mouseX, float mouseY, bool lmbDown, bool uiClicked,
+                                  bool hasSwatch = false, DWORD swatchCol = 0)
     {
         const bool hovered = (mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h);
-        const DWORD bg = selected ? COL_DD_SEL
-            : (hovered ? (lmbDown ? COL_BTN_ACT : COL_BTN_H) : COL_BTN);
-        const DWORD bor = selected ? COL_ACCENT : (hovered ? D3DCOLOR_ARGB(255, 52, 54, 74) : COL_BORDER);
-        const float rad = 3.0f * g_uiScale;
+        ModuriNav::SettingsRows::line(pDevice, x, y, w, h, hovered || isOpen);
 
-        ModuriNav::SettingsRows::line(pDevice,x,y,w,h,hovered);
+        float textLeft = x + 14.0f * g_uiScale;
+        if (hasSwatch)
+        {
+            const float sw = 16.0f * g_uiScale;
+            const float sx = x + 12.0f * g_uiScale;
+            const float sy = y + (h - sw) * 0.5f;
+            DrawRoundedRect(pDevice, sx, sy, sw, sw, 2.0f * g_uiScale, (swatchCol & 0x00FFFFFF) | 0xFF000000);
+            DrawRoundedBorder(pDevice, sx, sy, sw, sw, 2.0f * g_uiScale, 1.0f * g_uiScale, D3DCOLOR_ARGB(180, 0, 0, 0));
+            textLeft = x + 38.0f * g_uiScale;
+        }
 
-        const float sw = 12.0f * g_uiScale;
-        const float sx = x + 12.0f * g_uiScale;
-        const float sy = y + (h - sw) * 0.5f;
-        DrawRoundedRect(pDevice, sx, sy, sw, sw, 3.0f * g_uiScale, swatchColor);
-        DrawRoundedBorder(pDevice, sx, sy, sw, sw, 3.0f * g_uiScale, 1.0f * g_uiScale, D3DCOLOR_ARGB(140, 255, 255, 255));
+        RECT rc = { static_cast<LONG>(textLeft), static_cast<LONG>(y), static_cast<LONG>(x + w - 30.0f * g_uiScale), static_cast<LONG>(y + h) };
+        if (pFont && curText)
+            ModuriNav::Text(pFont, nullptr, curText, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
-        RECT rc = { static_cast<LONG>(sx + sw + 10.0f * g_uiScale), static_cast<LONG>(y), static_cast<LONG>(x + w - 10.0f * g_uiScale), static_cast<LONG>(y + h) };
-        if (pFont && label)
-            ModuriNav::Text(pFont,nullptr, label, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, selected ? COL_TEXT : COL_DD_UNSEL);
-
-        return (hovered && lmbClicked);
+        const float triCx = x + w - 18.0f * g_uiScale;
+        const float triCy = y + h * 0.5f;
+        MenuVertex2D tri[3];
+        if (isOpen)
+        {
+            tri[0] = { triCx,                     triCy - 4.5f * g_uiScale, 0.0f, 1.0f, COL_TEXT };
+            tri[1] = { triCx + 5.5f * g_uiScale,  triCy + 4.5f * g_uiScale, 0.0f, 1.0f, COL_TEXT };
+            tri[2] = { triCx - 5.5f * g_uiScale,  triCy + 4.5f * g_uiScale, 0.0f, 1.0f, COL_TEXT };
+        }
+        else
+        {
+            tri[0] = { triCx - 5.5f * g_uiScale,  triCy - 4.0f * g_uiScale, 0.0f, 1.0f, COL_TEXT };
+            tri[1] = { triCx + 5.5f * g_uiScale,  triCy - 4.0f * g_uiScale, 0.0f, 1.0f, COL_TEXT };
+            tri[2] = { triCx,                     triCy + 5.0f * g_uiScale, 0.0f, 1.0f, COL_TEXT };
+        }
+        pDevice->SetTexture(0, nullptr);
+        pDevice->SetFVF(FVF_MENU2D);
+        pDevice->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri, sizeof(MenuVertex2D));
+        (void)lmbDown;
+        return (hovered && uiClicked);
     }
 
     static void __cdecl CmdGrass(const char* params)
@@ -342,6 +376,7 @@ void SettingsMenu::Close()
         s_isOpen = false;
         g_dragging = false;
         g_activeSlider = 0;
+        g_activeDropdown.id = 0;
         SampUtils::ToggleCursor(false);
         ModuriNav::NotifyMenuClosed();
         while (ShowCursor(FALSE) >= 0);
@@ -685,7 +720,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float titleH = 48.0f * g_uiScale;
 
     const int col1Rows = 4;
-    const int col2Rows = 4;
+    const int col2Rows = 3;
     const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Grass, (std::max)(col1Rows, col2Rows));
     const float winH =  22.f * g_uiScale + titleH + 30.0f * g_uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * g_uiScale;
 
@@ -695,9 +730,10 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         g_winPosY = (screenH - winH) * 0.5f;
     }
 
+    const bool popupOpen = (g_activeDropdown.id != 0);
     bool resizeHover = false;
     ModuriNav::UpdateWindowResize(
-        mouseX, mouseY, lmbClicked, lmbDown, lmbReleased, false,
+        mouseX, mouseY, lmbClicked, lmbDown, lmbReleased, popupOpen,
         padX, splitGap, colGap, baseColW, titleH, g_uiScale,
         g_winPosX, g_winPosY, winW, winH,
         railCollapsed, colFactor,
@@ -710,12 +746,13 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         rightAreaOffX = padX + railW + splitGap * 2.0f;
         rightAreaW = colW * 2.0f + colGap;
         winW = rightAreaOffX + rightAreaW + padX;
+        g_activeDropdown.id = 0;
     }
 
     const float closeAreaW = 42.0f * g_uiScale;
     const bool inTitleBar = (mouseX >= g_winPosX && mouseX <= g_winPosX + winW - closeAreaW &&
                              mouseY >= g_winPosY && mouseY <= g_winPosY + titleH);
-    if (lmbClicked && inTitleBar && g_activeSlider == 0 && s_resizingEdge == 0)
+    if (lmbClicked && inTitleBar && !popupOpen && g_activeSlider == 0 && s_resizingEdge == 0)
     {
         g_dragging = false;
         g_dragOffX = mouseX - g_winPosX;
@@ -735,8 +772,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     const float winX = g_winPosX;
     const float winY = g_winPosY;
-    const bool uiClicked = lmbClicked && !g_dragging && (g_activeSlider == 0) && (s_resizingEdge == 0);
-    const bool uiDown = lmbDown && !g_dragging && (s_resizingEdge == 0);
+    const int initialDropdownId = g_activeDropdown.id;
+    const bool uiClicked = lmbClicked && !popupOpen && !g_dragging && (g_activeSlider == 0) && (s_resizingEdge == 0);
+    const bool uiDown = lmbDown && !popupOpen && !g_dragging && (s_resizingEdge == 0);
 
     // Window container
     ModuriNav::Background(pDevice,winW,g_uiScale);
@@ -801,11 +839,17 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         return;
     }
 
-    // 2. Column 1: Grass & Distance (3 rows)
+    // 2. Tab 1: Grass & Density (4 rows)
     const float pageWidth = colW * 2.f + colGap;
         const float pageTop = rowsTopY + 22.f * g_uiScale;
-        if (!ModuriNav::SettingsRows::tabs(pDevice, s_pSmallFont, col1X, secLabelY, pageWidth,
-            "GRASS & DENSITY", "WIND & INTERACTION", mouseX, mouseY, uiClicked, g_uiScale)) {
+        const bool prevTabSecond = ModuriNav::SettingsRows::second;
+        const bool activeTabSecond = ModuriNav::SettingsRows::tabs(
+            pDevice, s_pSmallFont, col1X, secLabelY, pageWidth,
+            "GRASS & DENSITY", "WIND & INTERACTION", mouseX, mouseY, uiClicked, g_uiScale);
+        if (activeTabSecond != prevTabSecond)
+            g_activeDropdown.id = 0;
+
+        if (!activeTabSecond) {
         float c1y = pageTop;
 
     if (DrawSnowyToggle(pDevice, s_pFont, "3D Grass", Config::IsEnabled(), col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked))
@@ -829,14 +873,37 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         c1y += btnH + gap;
     }
 
-    if (DrawColorToneOption(pDevice, s_pFont, "Color: Fresh Green", D3DCOLOR_ARGB(255, 86, 134, 42), Config::GetColorTone() == 0,
-                            col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked))
     {
-        Config::SetColorTone(0);
-        ShowToast("Saved");
+        static const char* const kColorNames[2] = { "Color: Fresh Green", "Color: Warm Olive" };
+        static const DWORD kColorSwatches[2] = {
+            D3DCOLOR_ARGB(255, 86, 134, 42),
+            D3DCOLOR_ARGB(255, 134, 124, 62)
+        };
+        const int curTone = (Config::GetColorTone() != 0) ? 1 : 0;
+        if (DrawSnowyDropdown(pDevice, s_pFont, kColorNames[curTone], col1X, c1y, pageWidth, btnH,
+                              g_activeDropdown.id == 1, mouseX, mouseY, uiDown, uiClicked,
+                              true, kColorSwatches[curTone]))
+        {
+            if (g_activeDropdown.id == 1)
+            {
+                g_activeDropdown.id = 0;
+            }
+            else
+            {
+                g_activeDropdown.id = 1;
+                g_activeDropdown.x = col1X;
+                g_activeDropdown.y = c1y + btnH + 2.0f * g_uiScale;
+                g_activeDropdown.w = pageWidth;
+                g_activeDropdown.selectedIdx = curTone;
+                g_activeDropdown.items = {
+                    { kColorNames[0], true, kColorSwatches[0] },
+                    { kColorNames[1], true, kColorSwatches[1] }
+                };
+            }
+        }
     }
 
-    // 3. Column 2: Style & Motion (4 rows)
+    // 3. Tab 2: Wind & Interaction (3 rows)
     } else {
         float c2y = pageTop;
 
@@ -859,14 +926,6 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         Config::SetTrample(!Config::GetTrample());
         ShowToast("Saved");
     }
-    c2y += btnH + gap;
-
-    if (DrawColorToneOption(pDevice, s_pFont, "Color: Warm Olive", D3DCOLOR_ARGB(255, 134, 124, 62), Config::GetColorTone() == 1,
-                            col1X, c2y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked))
-    {
-        Config::SetColorTone(1);
-        ShowToast("Saved");
-    }
 
     // 4. Bottom Action Row (Reset & Close side by side) + Footer
     }
@@ -875,6 +934,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     {
         Config::ResetToDefaults();
         g_activeSlider = 0;
+        g_activeDropdown.id = 0;
         ShowToast("Reset!");
     }
 
@@ -891,6 +951,82 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         ModuriNav::Text(s_pSmallFont,nullptr, "Auto-saved to .ini | /modgrass  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
     ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * g_uiScale, hoveredRailTipCy, g_uiScale);
+
+    // Floating Dropdown Popup
+    if (g_activeDropdown.id != 0 && !g_activeDropdown.items.empty())
+    {
+        const float itemH = 42.0f * g_uiScale;
+        const float popupH = static_cast<float>(g_activeDropdown.items.size()) * itemH + 4.0f * g_uiScale;
+        float popupY = g_activeDropdown.y;
+        if (popupY + popupH > screenH - 10.0f)
+            popupY = g_activeDropdown.y - btnH - 4.0f * g_uiScale - popupH;
+
+        DrawRoundedRect(pDevice, g_activeDropdown.x + 2.0f * g_uiScale, popupY + 3.0f * g_uiScale, g_activeDropdown.w, popupH, 3.0f * g_uiScale, COL_SHADOW);
+        DrawRoundedRect(pDevice, g_activeDropdown.x, popupY, g_activeDropdown.w, popupH, 3.0f * g_uiScale, COL_BTN);
+        DrawRoundedBorder(pDevice, g_activeDropdown.x, popupY, g_activeDropdown.w, popupH, 3.0f * g_uiScale, 1.0f * g_uiScale, COL_ACCENT);
+
+        bool clickedItem = false;
+        for (size_t k = 0; k < g_activeDropdown.items.size(); ++k)
+        {
+            const float iy = popupY + 2.0f * g_uiScale + static_cast<float>(k) * itemH;
+            const bool itemHov = (mouseX >= g_activeDropdown.x + 2.0f * g_uiScale && mouseX <= g_activeDropdown.x + g_activeDropdown.w - 2.0f * g_uiScale &&
+                                  mouseY >= iy && mouseY <= iy + itemH);
+            const bool isSelected = (static_cast<int>(k) == g_activeDropdown.selectedIdx);
+
+            const float rowX = g_activeDropdown.x + 4.0f * g_uiScale;
+            const float rowW = g_activeDropdown.w - 8.0f * g_uiScale;
+            const float rowY = iy + 1.5f * g_uiScale;
+            const float rowH = itemH - 3.0f * g_uiScale;
+
+            if (isSelected)
+            {
+                DrawRoundedRect(pDevice, rowX, rowY, rowW, rowH, 3.0f * g_uiScale, itemHov ? COL_DD_SEL_H : COL_DD_SEL);
+                DrawRoundedRect(pDevice, rowX + 3.0f * g_uiScale, iy + 7.0f * g_uiScale, 3.0f * g_uiScale, itemH - 14.0f * g_uiScale, 1.5f * g_uiScale, COL_ACCENT);
+            }
+            else if (itemHov)
+            {
+                DrawRoundedRect(pDevice, rowX, rowY, rowW, rowH, 3.0f * g_uiScale, COL_BTN_H);
+            }
+
+            const auto& di = g_activeDropdown.items[k];
+            float itemTxtX = g_activeDropdown.x + 16.0f * g_uiScale;
+            if (di.hasSwatch)
+            {
+                DrawRoundedRect(pDevice, g_activeDropdown.x + 15.0f * g_uiScale, iy + (itemH - 16.0f * g_uiScale) * 0.5f, 16.0f * g_uiScale, 16.0f * g_uiScale, 2.0f * g_uiScale, (di.swatchColor & 0x00FFFFFF) | 0xFF000000);
+                itemTxtX = g_activeDropdown.x + 39.0f * g_uiScale;
+            }
+
+            RECT rcItem = {
+                static_cast<LONG>(itemTxtX),
+                static_cast<LONG>(iy),
+                static_cast<LONG>(g_activeDropdown.x + g_activeDropdown.w - 34.0f * g_uiScale),
+                static_cast<LONG>(iy + itemH)
+            };
+            if (s_pFont)
+                ModuriNav::Text(s_pFont, nullptr, di.label.c_str(), -1, &rcItem, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, (isSelected || itemHov) ? COL_TEXT : COL_DD_UNSEL);
+
+            if (isSelected)
+                MenuIcons::DrawIconCheck(pDevice, g_activeDropdown.x + g_activeDropdown.w - 20.0f * g_uiScale, iy + itemH * 0.5f, COL_ACCENT, g_uiScale);
+
+            if (itemHov && lmbClicked)
+            {
+                g_activeDropdown.id = 0;
+                clickedItem = true;
+                Config::SetColorTone(static_cast<int>(k));
+                ShowToast("Saved");
+                break;
+            }
+        }
+
+        const bool dropdownJustOpened = (g_activeDropdown.id != 0 && g_activeDropdown.id != initialDropdownId);
+        if (lmbClicked && !clickedItem && !dropdownJustOpened)
+        {
+            const bool insidePopup = (mouseX >= g_activeDropdown.x && mouseX <= g_activeDropdown.x + g_activeDropdown.w &&
+                                      mouseY >= popupY && mouseY <= popupY + popupH);
+            if (!insidePopup)
+                g_activeDropdown.id = 0;
+        }
+    }
 
     // Toast notification
     const DWORD nowTick = GetTickCount();

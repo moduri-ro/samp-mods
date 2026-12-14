@@ -23,5 +23,6 @@ void PresentIdleFrame();
 // Drops the device PresentIdleFrame() would use, when the window it presents
 // to is being destroyed.
 void ReleaseIdleDevice();
+void CheckLiveDevice();
 
 }  // namespace bm

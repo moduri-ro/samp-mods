@@ -6,7 +6,7 @@
 #include "Borderless.h"
 #include "Config.h"
 #include "SettingsMenu.h"
-#include "../../../shared/ModuriD3D9ResetHook.h"
+#include "../../tools/shared/ModuriD3D9ResetHook.h"
 
 #include "MinHook.h"
 #include "core/hook.h"
@@ -71,6 +71,7 @@ namespace
         }
 
         SettingsMenu::Render();
+        bm::CheckLiveDevice();
     }
 
     bool HookCallRel32(void* callSite, void* newTarget, void** outOrigTarget)

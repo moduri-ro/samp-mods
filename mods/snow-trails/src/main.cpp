@@ -31,6 +31,7 @@
 #include <array>
 #include <vector>
 #include <memory>
+#include <map>
 #include <utility>
 #include "../../enhanced-grass/src/SampUtils.h"
 
@@ -45,6 +46,16 @@ float elevationLimit(float x,float y) {
 struct Surface {
     int w,h;
     std::vector<unsigned char> cells;
+    // Conservative 4 m occupancy for sparse texture outlines.
+    std::vector<unsigned char> occupied;
+    bool intersects(float x,float y) const {
+        int stride=(w+15)/16;
+        int x0=std::max(0,int(std::floor(x*4))),y0=std::max(0,int(std::floor(y*4)));
+        int x1=std::min(w-1,int(std::ceil((x+8)*4))+2),y1=std::min(h-1,int(std::ceil((y+8)*4))+2);
+        for (int j=y0/16;j<=y1/16;++j) for (int i=x0/16;i<=x1/16;++i)
+            if (occupied[j*stride+i]) return true;
+        return false;
+    }
     float inset(float x,float y) const {
         x=x*4+1; y=y*4+1;
         if (!(x>=1 && y>=1 && x<w-1 && y<h-1)) return 0;
@@ -59,6 +70,18 @@ struct Zone {
     float liftCm=0;
     float slopeX=0,slopeY=0;
     float referenceAt(float px,float py) const {
+        // LV central reservation climbs in the first 125 m, then levels out.
+        // Interpolating a long manual bank between its ends put the survey
+        // below the pavement and caused whole 8 m sections to be rejected.
+        if (rectangle==1 && std::abs(x-2057.45f)<4.f && rx<8.f && ry>150.f &&
+            y-ry>=850.f && y-ry<880.f && y+ry>1100.f && y+ry<1400.f &&
+            z>8.f && z<10.f && std::abs(px-x)<=rx+5.f) {
+            // Surveyed road heights plus the standing-origin offset.
+            static constexpr float levels[]={5.852f,6.217f,6.831f,7.65f,8.412f,8.992f,9.370f,9.622f,9.672f};
+            float t=std::clamp((py-868.f)/16.f,0.f,8.f);
+            int i=std::min(int(t),7);
+            return 1.f+levels[i]+(levels[i+1]-levels[i])*(t-i);
+        }
         return z+slopeX*std::clamp(px-x,-rx,rx)+slopeY*std::clamp(py-y,-ry,ry);
     }
     unsigned shape=0;
@@ -81,6 +104,10 @@ struct Survey {
     unsigned checksum;
 };
 struct Tile {
+    struct LipSample {
+        int key;
+        float z,fallback,depth,lift,coverage,sx,sy;
+    };
     int x,y;
     unsigned dirty, refreshed;
     bool touched;
@@ -91,13 +118,33 @@ struct Tile {
     std::vector<RwIm3DVertex> vertices;
     std::vector<RwImVertexIndex> indices;
     bool legacyLV=false;
+    bool roadPreview=false;
+    bool detailedEdges=false;
+    bool coarse=false;
+    unsigned revision=0;
+    bool visible=false;
     bool checked=false;
+    bool usable=false;
+    unsigned attempts=0;
     unsigned retry=0;
     std::unique_ptr<Survey> survey;
     std::shared_ptr<TerrainBuffers> gpu;
+    std::unique_ptr<LipSample[]> lips;
 };
 std::vector<Zone> zones;
 std::vector<Tile> tiles;
+constexpr float FineRadius=48.f,CoarseRadius=60.f;
+// Group static ground by 32 m world squares. Never keep pointers across scans.
+struct GroundBatch {
+    std::array<unsigned,16> revisions{};
+    std::array<Tile*,16> members{};
+    std::shared_ptr<TerrainBuffers> gpu;
+    unsigned vertices=0,indices=0,seen=0;
+};
+std::map<std::pair<int,int>,GroundBatch> groundBatches;
+// Direct lookup for contact patches. The active window spans <192 tiles.
+int tileSlots[192][192]{};
+int& tileSlot(int x,int y) { return tileSlots[(x/8%192+192)%192][(y/8%192+192)%192]; }
 struct SnowFigure {
     CVector base;
     float fx,fy;
@@ -108,7 +155,7 @@ struct SnowFigure {
 std::vector<SnowFigure> figures;
 bool rescan=true,haveLV=false;
 std::string iniPath;
-constexpr int MaxZones=64;
+constexpr int MaxZones=256;
 constexpr int CacheSize = 256;
 struct Ground {
     int x, y;
@@ -136,17 +183,38 @@ static_assert(sizeof(Mark)==8);
 Ground ground[CacheSize][CacheSize]{};
 constexpr unsigned PageLimit=3456;
 Mark tracks[PageLimit][1024]{};
-struct TrackPage { int x,y; unsigned written; unsigned short next; };
+struct TrackPage { int x,y; unsigned written; unsigned short next; unsigned localTime=0; };
 TrackPage pages[PageLimit]{};
 static_assert(sizeof(tracks)+sizeof(pages)<=28u*1024*1024);
 unsigned short pageMap[512][512]{};
 unsigned pageCount=0,lifetime;
 float focusX=0,focusY=0;
+// Lives outside the resident mesh list so a return trip retains ownership.
+struct LocalTrail { int x,y; unsigned time; };
+LocalTrail localTrails[128][128]{};
+LocalTrail remoteTrails[128][128]{};
+constexpr float RemoteCarRange=100.f, RemoteFootRange=80.f;
+bool localStamp=false;
+LocalTrail& localTrail(int x,int y) { return localTrails[(x>>3)&127][(y>>3)&127]; }
+bool playerTrail(int x,int y,unsigned now) {
+    const auto& t=localTrail(x,y);
+    return t.time && t.x==x && t.y==y && now-t.time<lifetime;
+}
+bool useCoarse(const Tile& t,float distance2,unsigned now) {
+    const float radius=t.coarse ? FineRadius : CoarseRadius;
+    if (distance2<=radius*radius || playerTrail(t.x,t.y,now)) return false;
+    // Include wheel offsets and the tile half diagonal, then keep a buffer
+    // on departure so only tiles with live marks pay for distant detail.
+    const float limit=RemoteCarRange+(t.coarse ? 10.f : 26.f);
+    if (distance2>limit*limit) return true;
+    const auto& mark=remoteTrails[(t.x>>3)&127][(t.y>>3)&127];
+    return !mark.time || mark.x!=t.x || mark.y!=t.y || now-mark.time>=lifetime;
+}
 
 // Reuse expired storage first. Under pressure keep nearby turns intact.
 unsigned recyclePage(unsigned now) {
     unsigned best=0;
-    float highest=-1.f;
+    float highest=-4.f;
     for (unsigned i=0;i<PageLimit;++i) {
         const auto& page=pages[i];
         unsigned age=now-page.written;
@@ -155,6 +223,7 @@ unsigned recyclePage(unsigned now) {
         // Age dominates beyond the immediate view. A lap should not erase
         // its far end just because the player turned around.
         float score=float(age)/lifetime + (dx*dx+dy*dy>=32.f*32.f ? .25f : 0.f);
+        if (page.localTime && now-page.localTime<lifetime) score-=2.f;
         if (score>highest) { best=i; highest=score; }
     }
     return best;
@@ -189,7 +258,10 @@ Mark& trackAt(int x,int y,unsigned now) {
         pages[id]={px,py,now,head};
         head=slot;
     }
-    if constexpr (write) pages[slot-1].written=now;
+    if constexpr (write) {
+        pages[slot-1].written=now;
+        if (localStamp) pages[slot-1].localTime=now;
+    }
     return tracks[slot-1][(x&31)*32+(y&31)];
 }
 
@@ -202,7 +274,10 @@ double elapsedMs(Clock::time_point start) {
     return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
 }
 struct Stats {
-    unsigned frames, builds, probes, tris, calls;
+    double walkMs,nearCarMs,farCarMs,farMeshMs;
+    unsigned farMarks,farBuilds,deferred;
+    unsigned fresh, refill, detail, other;
+    unsigned frames, builds, probes, tris, calls, batched, groups;
     double update, submit, worstUpdate, worstSubmit, buildMs;
 } perf{};
 bool active;
@@ -215,7 +290,11 @@ int shadowMaskMode=0;
 int filteredPeds=0, maskStatus=0;
 IDirect3DVertexShader9* snowVS=nullptr;
 IDirect3DPixelShader9* snowPS=nullptr;
+IDirect3DPixelShader9* plainPS=nullptr;
 void releaseSnowShader() {
+    groundBatches.clear();
+    if (plainPS) plainPS->Release();
+    plainPS=nullptr;
     for (auto& tile:tiles) tile.gpu.reset();
     for (auto& f:figures) f.mesh.gpu.reset();
     if (snowVS) snowVS->Release();
@@ -305,6 +384,10 @@ bool buildSurface(Zone& z,const std::string& data) {
         d[i]=static_cast<unsigned char>(std::min<int>(d[i],1+std::min(d[i-1],d[i-w])));
     for (int i=w*(h-1)-1;i>w;--i) if (d[i])
         d[i]=static_cast<unsigned char>(std::min<int>(d[i],1+std::min(d[i+1],d[i+w])));
+    int stride=(w+15)/16;
+    m->occupied.resize(stride*((h+15)/16));
+    for (int y=0;y<h;++y) for (int x=0;x<w;++x)
+        if (d[y*w+x]>2) m->occupied[(y/16)*stride+x/16]=1;
     z.surface=m;
     return true;
 }
@@ -410,7 +493,14 @@ float strength(const Mark& m, unsigned now) {
 void touch(float x,float y,float ex,float ey,unsigned now,bool foot=false) {
     ++stamps;
     unsigned ageNow=now;
-    for (auto& tile:tiles) {
+    for (int tx=int(std::ceil((x-ex)/8))*8-8;tx<=x+ex;tx+=8)
+    for (int ty=int(std::ceil((y-ey)/8))*8-8;ty<=y+ey;ty+=8) {
+        if (localStamp) localTrail(tx,ty)={tx,ty,now};
+        else remoteTrails[(tx>>3)&127][(ty>>3)&127]={tx,ty,now};
+        int id=tileSlot(tx,ty);
+        if (!id || size_t(id)>tiles.size()) continue;
+        auto& tile=tiles[id-1];
+        if (tile.x!=tx || tile.y!=ty) continue;
         if (std::abs(tile.x+4.f-x)<=4.f+ex && std::abs(tile.y+4.f-y)<=4.f+ey) {
             tile.dirty=now;
             tile.touched=true;
@@ -465,8 +555,7 @@ void stampBullet(float x,float y,float z,unsigned now) {
     }
 }
 
-float compression(int x, int y, float z, unsigned now,unsigned& oldest) {
-    const auto& m=trackAt<false>(x,y,now);
+float compression(const Mark& m,float z,unsigned now,unsigned& oldest) {
     if (std::abs(m.height()-z)>=.5f) return 0.f;
     unsigned age=now-m.time;
     if (!m.time || age>=lifetime) return 0.f;
@@ -791,7 +880,7 @@ void updateWalkers(CPlayerPed* player,const CVector& origin,unsigned now) {
             !ped->bIsVisible || ped->bInVehicle || ped->m_fHealth<=0 || ped->m_nAreaCode) continue;
         const auto& pos=ped->GetPosition();
         float dx=origin.x-pos.x,dy=origin.y-pos.y;
-        if (dx*dx+dy*dy>100.f*100.f || snowDepth(pos.x,pos.y,pos.z,1.f)<=0) continue;
+        if (dx*dx+dy*dy>RemoteFootRange*RemoteFootRange || snowDepth(pos.x,pos.y,pos.z,1.f)<=0) continue;
         auto& state=walkers[i];
         int handle=pool->GetRef(ped);
         if (state.handle!=handle) {
@@ -808,28 +897,41 @@ void updateCars(CVehicle* localCar,const CVector& origin,unsigned now) {
     auto* pool=CPools::ms_pVehiclePool;
     if (!otherTracks || !pool || pool->m_nSize<=0) return;
     vehicles.resize(pool->m_nSize);
-    static int cursor=0;
-    int budget=6;
-    for (int n=0;n<pool->m_nSize && budget>0;++n) {
-        int i=cursor%pool->m_nSize;
-        cursor=i+1;
-        auto* car=pool->GetAt(i);
-        if (!car || car==localCar || !car->m_matrix || !car->m_pRwObject ||
-            car->m_nAreaCode || !roadVehicle(car->m_nVehicleSubClass)) continue;
-        auto p=car->GetPosition();
-        float dx=p.x-origin.x,dy=p.y-origin.y;
-        if (dx*dx+dy*dy>32.f*32.f) continue;
-        bool nearby=false;
-        for (auto& z:zones)
-            if (std::abs(p.x-z.x)<z.rx*1.14f+4 && std::abs(p.y-z.y)<z.ry*1.14f+4 &&
-                std::abs(p.z-z.referenceAt(p.x,p.y))<3) { nearby=true; break; }
-        if (!nearby) continue;
-        auto& state=vehicles[i];
-        int handle=pool->GetRef(car);
-        if (handle!=state.handle) { state=Walker{}; state.handle=handle; }
-        imprint(state,car,car,p,now,true);
-        --budget;
-    }
+    // Keep nearby vehicles on the original schedule even in busy traffic.
+    static int cursors[2]{};
+    auto visit=[&](int& cursor,int budget,bool distant) {
+        for (int n=0;n<pool->m_nSize && budget>0;++n) {
+            int i=cursor%pool->m_nSize;
+            cursor=i+1;
+            auto* car=pool->GetAt(i);
+            if (!car || car==localCar || !car->m_matrix || !car->m_pRwObject ||
+                car->m_nAreaCode || !roadVehicle(car->m_nVehicleSubClass)) continue;
+            auto p=car->GetPosition();
+            float dx=p.x-origin.x,dy=p.y-origin.y;
+            float d2=dx*dx+dy*dy;
+            if (d2>RemoteCarRange*RemoteCarRange || (d2>44.f*44.f)!=distant) continue;
+            bool nearby=false;
+            for (auto& z:zones)
+                if (std::abs(p.x-z.x)<z.rx*1.14f+4 && std::abs(p.y-z.y)<z.ry*1.14f+4 &&
+                    std::abs(p.z-z.referenceAt(p.x,p.y))<3) { nearby=true; break; }
+            if (!nearby) continue;
+            auto& state=vehicles[i];
+            int handle=pool->GetRef(car);
+            if (handle!=state.handle) { state=Walker{}; state.handle=handle; }
+            unsigned before=stamps;
+            imprint(state,car,car,p,now,true);
+            remoteStamps+=stamps-before;
+            --budget;
+        }
+    };
+    auto start=Clock::now();
+    visit(cursors[0],6,false);
+    perf.nearCarMs+=elapsedMs(start);
+    unsigned before=stamps;
+    start=Clock::now();
+    visit(cursors[1],4,true);
+    perf.farCarMs+=elapsedMs(start);
+    perf.farMarks+=stamps-before;
 }
 
 float blend(float a,float b,float t) { return a+(b-a)*t; }
@@ -847,11 +949,28 @@ void report() {
             double frames=std::max(1u,perf.frames);
             size_t bytes=0;
             for (const auto& t:tiles) bytes+=t.vertices.capacity()*sizeof(RwIm3DVertex)+t.indices.capacity()*sizeof(RwImVertexIndex);
-            fprintf(file,"zones=%u tiles=%u meshKB=%u ",unsigned(zones.size()),unsigned(tiles.size()),unsigned(bytes/1024));
+            unsigned pending=0,nearPending=0,partial=0,coarse=0,empty=0,roadLod=0;
+            for (const auto& t:tiles) {
+                if (t.roadPreview) ++roadLod;
+                if (t.coarse) ++coarse;
+                if (t.refreshed && t.indices.empty()) ++empty;
+                if (t.usable && !t.checked) ++partial;
+                if (t.refreshed) continue;
+                ++pending;
+                if (std::hypot(t.x+4-focusX,t.y+4-focusY)<48.f) ++nearPending;
+            }
+            fprintf(file,"zones=%u tiles=%u meshKB=%u pending=%u nearPending=%u partial=%u ",
+                    unsigned(zones.size()),unsigned(tiles.size()),unsigned(bytes/1024),pending,nearPending,partial);
+            fprintf(file,"coarse=%u empty=%u roadLod=%u xy=%.1f,%.1f ",coarse,empty,roadLod,focusX,focusY);
+            fprintf(file,"groupedAvg=%.1f groupsAvg=%.1f ",perf.batched/frames,perf.groups/frames);
             fprintf(file,"filteredPeds=%d maskPass=%d api=%d world=%d lighting=%d sun=%.3f mask=%d common=%d ",filteredPeds,maskStatus,shaders.api,shaders.mode,shaders.ready,shaders.sun,shaders.mask,shaders.common);
             fprintf(file,"frames=%u cells=%u submittedTrisAvg=%.0f callsAvg=%.1f builds=%u probes=%u buildMsTotal=%.2f updateMsAvg=%.3f updateMsMax=%.3f submitMsAvg=%.3f submitMsMax=%.3f ",
                 perf.frames,activeCells,perf.tris/frames,perf.calls/frames,perf.builds,perf.probes,perf.buildMs,
                 perf.update/frames,perf.worstUpdate,perf.submit/frames,perf.worstSubmit);
+            fprintf(file,"fresh=%u refill=%u detail=%u other=%u ",perf.fresh,perf.refill,perf.detail,perf.other);
+            fprintf(file,"walkMsAvg=%.4f nearCarMsAvg=%.4f farCarMsAvg=%.4f farMarks=%u farBuilds=%u farMeshMsAvg=%.4f deferredTileFrames=%u ",
+                    perf.walkMs/frames,perf.nearCarMs/frames,perf.farCarMs/frames,perf.farMarks,
+                    perf.farBuilds,perf.farMeshMs/frames,perf.deferred);
             perf={};
             fprintf(file,"ms=%u enabled=%d area=%d pedArea=%d triangles=%d callbacks=%u transforms=%u draws=%u stamps=%u remoteStamps=%u\n",
                 CTimer::m_snTimeInMilliseconds,active,CGame::currArea,player ? int(player->m_nAreaCode) : -1,
@@ -937,7 +1056,71 @@ void drawSelection() {
     CFont::PrintString(left+112*s,top+82*s,hint ? hint : "Ready - /snowbank end 70");
 }
 
+bool showingPreview();
+static unsigned guideUntil=0;
 void drawBankEditor() {
+    if (guideUntil && int(guideUntil-GetTickCount())>0) {
+        static const char* rows[][2]={
+            {"add  /  add preview","Lock a green outline under you"},
+            {"add 30","Save locked or current texture at 30 cm"},
+            {"30","Cover current texture directly"},
+            {"start  /  end 20","Mark opposite corners for a 20 cm patch"},
+            {"10 20 30","Oval 10 x 20 m, 30 cm deep"},
+            {"pick","Inspect model, texture and nearby banks"},
+            {"pos","Print coordinates and log to SnowTrails.log"},
+            {"edit [id]","Adjust nearest bank or selected ID"},
+            {"edge 3 north","Move edge to you (north, south, east, west)"},
+            {"cancel","Clear selection or discard edit"},
+            {"undo  /  remove","Delete last bank / delete nearest bank"},
+            {"cleartracks","Erase tracks on nearest bank"},
+            {"shadows off | on | ps","Disable / 3D / Proper Shaders shadows"},
+            {"perf","Run 20 second test, repeat to stop"},
+            {"help","Toggle this guide"}
+        };
+        float w=float(RsGlobal.maximumWidth),h=float(RsGlobal.maximumHeight);
+        float k=std::min(w/1280.f,h/800.f),x=w-610*k,y=h*.5f-238*k;
+        CSprite2d::DrawRect(CRect(x,y,x+586*k,y+476*k),CRGBA(11,11,18,236));
+        CSprite2d::DrawRect(CRect(x,y,x+3*k,y+476*k),CRGBA(255,97,110,255));
+        CFont::SetFontStyle(1);
+        CFont::SetOrientation(ALIGN_LEFT);
+        CFont::SetBackground(false,false);
+        CFont::SetProportional(true);
+        CFont::SetEdge(0);
+        CFont::SetWrapx(w);
+        CFont::SetScale(.27f*k,.64f*k);
+        CFont::SetColor(CRGBA(255,120,130,255));
+        CFont::PrintString(x+18*k,y+10*k,"/snowbank    Append a command below    /snowbank to close");
+        if (auto* ped=FindPlayerPed()) {
+            auto pos=ped->GetPosition();
+            char info[112];
+            snprintf(info,sizeof info,"X %.2f    Y %.2f    Z %.2f       Banks %u / %u",pos.x,pos.y,pos.z,unsigned(zones.size()),unsigned(MaxZones));
+            CFont::SetColor(CRGBA(255,255,255,255));
+            CFont::PrintString(x+18*k,y+38*k,info);
+        }
+        float top=y+74*k;
+        for (auto& row:rows) {
+            CFont::SetColor(CRGBA(245,245,255,255));
+            CFont::PrintString(x+18*k,top,row[0]);
+            CFont::SetColor(CRGBA(192,195,212,255));
+            CFont::PrintString(x+202*k,top,row[1]);
+            top+=26*k;
+        }
+    } else guideUntil=0;
+    if (showingPreview() && active && !CGame::currArea) {
+        float w=float(RsGlobal.maximumWidth),h=float(RsGlobal.maximumHeight);
+        float s=std::min(w/1280.f,h/800.f),x=w*.5f-238*s,y=h-88*s;
+        CSprite2d::DrawRect(CRect(x,y,x+476*s,y+35*s),CRGBA(11,11,18,225));
+        CSprite2d::DrawRect(CRect(x,y,x+3*s,y+35*s),CRGBA(16,230,164,255));
+        CFont::SetFontStyle(1);
+        CFont::SetOrientation(ALIGN_LEFT);
+        CFont::SetBackground(false,false);
+        CFont::SetProportional(true);
+        CFont::SetEdge(0);
+        CFont::SetWrapx(w);
+        CFont::SetScale(.26f*s,.62f*s);
+        CFont::SetColor(CRGBA(232,232,240,255));
+        CFont::PrintString(x+12*s,y+7*s,"Locked    /snowbank add 30  -  Save    /snowbank cancel  -  Clear");
+    }
     if (selecting && editor.index<0) drawSelection();
     if (editor.index<0) return;
     HWND window=GetForegroundWindow();
@@ -1057,11 +1240,10 @@ bool removeBank(int index) {
     section.push_back('\0');
     if (!WritePrivateProfileSectionA("Zones",section.c_str(),iniPath.c_str())) return false;
     auto shape=zones[index].shape;
+    invalidateBank(zones[index]);
     zones.erase(zones.begin()+index);
     discardUnusedSurface(shape);
-    tiles.clear();
     rescan=true;
-    count=0;
     return true;
 }
 
@@ -1072,12 +1254,28 @@ unsigned short eastHeights[200][31]{};
 bool haveNorth=false,haveEast=false;
 unsigned short bridgeHeights[171][41]{};
 bool haveBridge=false;
+unsigned short highway[80][920]{};
+bool haveHighway=false;
+unsigned short ramps[361][320]{};
+bool haveRamps=false;
+float highwayHeight(int x,int y,float ref) {
+    if (!haveHighway || x<3635 || x>4554) return 0;
+    float z=y>=1647 && y<=1726 ? highway[y-1647][x-3635]*.001f : 0;
+    if (!z && haveRamps && x>=4235 && y>=1506 && y<=1866)
+        z=ramps[y-1506][x-4235]*.001f;
+    return z>=4.8f && z<=11.f && ref>=z-2.f && ref<=z+5.f ? z : 0;
+}
 bool bridgeSample(int x,int y) {
     return haveBridge && x>=3310 && x<=3350 && y>=-410 && y<=-240;
 }
 void loadBase() {
     auto dir=iniPath.substr(0,iniPath.find_last_of("\\/")+1);
     cachePath=dir+"SnowTrails-v1.cache";
+    if (auto* f=fopen((dir+"LV-highway.height").c_str(),"rb")) {
+        haveHighway=fread(highway,1,sizeof highway,f)==sizeof highway;
+        haveRamps=haveHighway && fread(ramps,1,sizeof ramps,f)==sizeof ramps;
+        fclose(f);
+    }
     if (auto* bridge=fopen((dir+"RC-12898.height").c_str(),"rb")) {
         haveBridge=fread(bridgeHeights,1,sizeof bridgeHeights,bridge)==sizeof bridgeHeights;
         fclose(bridge);
@@ -1098,6 +1296,7 @@ void loadBase() {
 // the wall, so use the adjoining pavement plane instead of the wall cap.
 bool lvWallSpan(float x) { return x>=1837.105f && x<=2017.405f; }
 float terrainHeight(int x,int y,float reference) {
+    if (float z=highwayHeight(x,y,reference)) return z;
     if (bridgeSample(x,y)) {
         float z=bridgeHeights[y+410][x-3310]*.001f;
         if (z>=33 && z<=41 && std::abs(reference-z)<5) return z;
@@ -1119,6 +1318,13 @@ float terrainHeight(int x,int y,float reference) {
     return z>=5 && z<=13 && reference>=z-1 && reference<=z+6 ? z : 0;
 }
 bool coveredTile(int x,int y,float ref) {
+    // The highway mesh supplies the full drawable grid. The outer halo is
+    // optional here because verified road cells bypass the obstacle test.
+    if (haveHighway && x>=1816 && x<=2272 && y>=824 && y<=856) {
+        for (int j=0;j<=16;++j) for (int i=0;i<=16;++i)
+            if (!highwayHeight(x*2+i,y*2+j,ref)) return false;
+        return true;
+    }
     if (!(haveBridge && x>=1656 && x<=1664 && y>=-204 && y<=-129) &&
         !(haveLV && x>=1816 && x<=2130 && y>=793 && y<=815) &&
         !(haveNorth && x>=1819 && x<=2009 && y>=865 && y<=872)) return false;
@@ -1126,7 +1332,7 @@ bool coveredTile(int x,int y,float ref) {
         if (!terrainHeight(x*2+i,y*2+j,ref)) return false;
     return true;
 }
-struct Pick { RpAtomic* atomic=nullptr; CVector point; float error=.45f; RpMaterial* mat=nullptr; int model=-1,surface=-1; };
+struct Pick { RpAtomic* atomic=nullptr; CVector point; float error=.45f; RpMaterial* mat=nullptr; int model=-1,surface=-1,triangle=-1; };
 RpAtomic* inspectAtomic(RpAtomic* a,void* context) {
     auto& q=*static_cast<Pick*>(context);
     auto* g=a->geometry;
@@ -1148,7 +1354,7 @@ RpAtomic* inspectAtomic(RpAtomic* a,void* context) {
         float u=(dx*cy-dy*cx)/det,v=(dy*bx-dx*by)/det;
         if (u<0 || v<0 || u+v>1) continue;
         float err=std::abs(p.z+u*(b.z-p.z)+v*(c.z-p.z)-q.point.z);
-        if (err<q.error) { q.atomic=a; q.error=err; q.mat=g->matList.materials[t.matIndex]; }
+        if (err<q.error) { q.atomic=a; q.triangle=i; q.error=err; q.mat=g->matList.materials[t.matIndex]; }
     }
     return a;
 }
@@ -1217,12 +1423,50 @@ bool fitSurfaceChunk(const std::vector<SurfaceTri>& tris, int cm, Zone& z, std::
     return z.shape && buildSurface(z, data);
 }
 
-bool selectSurfaces(const Pick& q, int cm, std::vector<std::pair<Zone, std::string>>& out) {
+// GTA roads reuse materials across detached lanes. Weld UV seams by
+// position, but never cross a point contact or jump onto a bridge above.
+bool connectedSurface(std::vector<SurfaceTri>& tris,int seed) {
+    if (seed<0 || size_t(seed)>=tris.size()) return false;
+    using Point=std::array<int,3>;
+    auto key=[](const RwV3d& p) {
+        return Point{int(std::round(p.x*100)),int(std::round(p.y*100)),int(std::round(p.z*100))};
+    };
+    std::map<std::pair<Point,Point>,int> edges;
+    std::vector<int> parent(tris.size());
+    auto root=[&](int i) {
+        while (parent[i]!=i) { parent[i]=parent[parent[i]]; i=parent[i]; }
+        return i;
+    };
+    for (int i=0;i<int(tris.size());++i) {
+        parent[i]=i;
+        for (int j=0;j<3;++j) {
+            auto a=key(tris[i][j]),b=key(tris[i][(j+1)%3]);
+            if (a==b) continue;
+            if (b<a) std::swap(a,b);
+            auto e=edges.emplace(std::make_pair(a,b),i);
+            if (!e.second) parent[root(i)]=root(e.first->second);
+        }
+    }
+    int group=root(seed),n=0;
+    for (int i=0;i<int(tris.size());++i) if (root(i)==group) tris[n++]=tris[i];
+    tris.resize(n);
+    return n>0;
+}
+struct PatchSelection {
+    Zone first;
+    std::string second;
+    std::vector<SurfaceTri> faces;
+};
+using Selection=std::vector<PatchSelection>;
+Selection preview;
+bool showingPreview() { return !preview.empty(); }
+bool selectSurfaces(const Pick& q, int cm, Selection& out) {
     out.clear();
     if (!q.atomic || !q.mat || !q.mat->texture) return false;
     auto* g = q.atomic->geometry;
     std::vector<RwV3d> v(g->numVertices);
     std::vector<SurfaceTri> tris;
+    int seed=-1;
     RwV3dTransformPoints(v.data(), g->morphTarget->verts, g->numVertices, RwFrameGetLTM(RpAtomicGetFrame(q.atomic)));
     float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
     for (int i = 0; i < g->numTriangles; ++i) {
@@ -1234,8 +1478,12 @@ bool selectSurfaces(const Pick& q, int cm, std::vector<std::pair<Zone, std::stri
         auto a = v[t.vertIndex[0]], b = v[t.vertIndex[1]], c = v[t.vertIndex[2]];
         float x=b.x-a.x, y=b.y-a.y, h=b.z-a.z, u=c.x-a.x, w=c.y-a.y, k=c.z-a.z;
         if (std::abs(x*w - y*u) < .001f + 1.25f*std::hypot(h*w - y*k, x*k - h*u)) continue;
+        if (i==q.triangle) seed=int(tris.size());
         tris.push_back({a, b, c});
-        for (const auto& p : tris.back()) {
+    }
+    if (!connectedSurface(tris,seed)) return false;
+    for (const auto& tri:tris) {
+        for (const auto& p : tri) {
             minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
             minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
         }
@@ -1245,7 +1493,7 @@ bool selectSurfaces(const Pick& q, int cm, std::vector<std::pair<Zone, std::stri
     Zone single{}; std::string singleData; float sx = 0, sy = 0;
     if (fitSurfaceChunk(tris, cm, single, singleData, sx, sy) &&
         single.surface->inset(q.point.x - sx, q.point.y - sy) > 0) {
-        out.push_back({single, std::move(singleData)});
+        out.push_back({single, std::move(singleData),std::move(tris)});
         return true;
     }
 
@@ -1265,14 +1513,14 @@ bool selectSurfaces(const Pick& q, int cm, std::vector<std::pair<Zone, std::stri
                     buckets[idx].push_back(tri);
             }
         }
-        std::vector<std::pair<Zone, std::string>> cand;
+        Selection cand;
         bool ok = true, containsPlayer = false;
         for (const auto& b : buckets) {
             if (b.empty()) continue;
             Zone cz{}; std::string cdata; float cx = 0, cy = 0;
             if (!fitSurfaceChunk(b, cm, cz, cdata, cx, cy)) { ok = false; break; }
             if (cz.surface->inset(q.point.x - cx, q.point.y - cy) > 0) containsPlayer = true;
-            cand.push_back({cz, std::move(cdata)});
+            cand.push_back({cz, std::move(cdata),b});
         }
         if (ok && !cand.empty() && containsPlayer) {
             out = std::move(cand);
@@ -1280,6 +1528,42 @@ bool selectSurfaces(const Pick& q, int cm, std::vector<std::pair<Zone, std::stri
         }
     }
     return false;
+}
+// Own world-space copies only. The source atomic can stream out while inspecting.
+void drawTexturePreview() {
+    if (preview.empty() || !active || CGame::currArea) return;
+    const RwRenderState states[]={rwRENDERSTATETEXTURERASTER,rwRENDERSTATEZTESTENABLE,
+        rwRENDERSTATEZWRITEENABLE,rwRENDERSTATEVERTEXALPHAENABLE,rwRENDERSTATESRCBLEND,
+        rwRENDERSTATEDESTBLEND,rwRENDERSTATECULLMODE,rwRENDERSTATEALPHATESTFUNCTIONREF};
+    const int values[]={0,1,0,1,rwBLENDSRCALPHA,rwBLENDINVSRCALPHA,rwCULLMODECULLNONE,0};
+    void* saved[8]{};
+    for (int i=0;i<8;i++) {
+        RwRenderStateGet(states[i],&saved[i]);
+        RwRenderStateSet(states[i],reinterpret_cast<void*>(values[i]));
+    }
+    static RwIm3DVertex verts[256*3];
+    static RwImVertexIndex lines[256*6];
+    for (auto& patch:preview) {
+        unsigned n=0;
+        for (auto& tri:patch.faces) for (auto& p:tri) {
+            auto* v=&verts[n];
+            RwIm3DVertexSetPos(v,p.x,p.y,p.z+.09f);
+            RwIm3DVertexSetRGBA(v,16,230,164,108);
+            lines[n*2]=RwImVertexIndex(n);
+            lines[n*2+1]=RwImVertexIndex(n%3==2 ? n-2 : n+1);
+            ++n;
+        }
+        if (n && RwIm3DTransform(verts,n,nullptr,rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderPrimitive(rwPRIMTYPETRILIST);
+            RwIm3DEnd();
+        }
+        for (unsigned i=0;i<n;++i) { RwIm3DVertexSetRGBA(&verts[i],140,255,215,245); }
+        if (n && RwIm3DTransform(verts,n,nullptr,rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderIndexedPrimitive(rwPRIMTYPELINELIST,lines,2*n);
+            RwIm3DEnd();
+        }
+    }
+    for (int i=7;i>=0;--i) RwRenderStateSet(states[i],saved[i]);
 }
 float snowWarmth() {
     const auto& sky=CTimeCycle::m_CurrentColours;
@@ -1316,25 +1600,56 @@ long surveyOffset(const Survey& s) {
     unsigned key=unsigned(s.x/8)*73856093u ^ unsigned(s.y/8)*19349663u ^ unsigned(s.level)*83492791u;
     return long((key%8192)*sizeof(Survey));
 }
-bool loadSurvey(Survey& s) {
-    auto* f=fopen(cachePath.c_str(),"rb");
+// Keep recent heights independently of the visible meshes and disk collisions.
+// Four entries per bucket, about 3.5 MiB even on read-only installations.
+struct RecentSurveys {
+    Survey entries[4]{};
+    unsigned next=0;
+    Survey* find(const Survey& key) {
+        for (auto& s:entries)
+            if (s.x==key.x && s.y==key.y && s.level==key.level && s.checksum) return &s;
+        return nullptr;
+    }
+    void remember(const Survey& s) {
+        auto* slot=find(s);
+        if (!slot) slot=&entries[next++%4];
+        *slot=s;
+    }
+};
+RecentSurveys& recent(const Survey& s) {
+    static RecentSurveys buckets[1024];
+    return buckets[(surveyOffset(s)/sizeof(Survey))%1024];
+}
+struct SurveyReader {
+    FILE* file=nullptr;
+    bool opened=false;
+    ~SurveyReader() { if (file) fclose(file); }
+};
+bool loadSurvey(Survey& s,SurveyReader& reader) {
+    if (auto* hit=recent(s).find(s)) { s=*hit; return true; }
+    if (!reader.opened) {
+        reader.file=fopen(cachePath.c_str(),"rb");
+        reader.opened=true;
+    }
+    auto* f=reader.file;
     if (!f) return false;
     Survey hit{};
     bool ok=!fseek(f,surveyOffset(s),SEEK_SET) && fread(&hit,sizeof hit,1,f)==1;
-    fclose(f);
     if (!ok || hit.x!=s.x || hit.y!=s.y || hit.level!=s.level || hit.checksum!=surveyHash(hit)) return false;
     s=hit;
+    recent(s).remember(s);
     return true;
 }
 void saveSurvey(Survey& s) {
+    s.checksum=surveyHash(s);
+    recent(s).remember(s);
     auto* f=fopen(cachePath.c_str(),"r+b");
     if (!f && errno==ENOENT) f=fopen(cachePath.c_str(),"w+b");
     if (!f) return; // A read-only installation can still cache in memory.
-    s.checksum=surveyHash(s);
     if (!fseek(f,surveyOffset(s),SEEK_SET)) fwrite(&s,sizeof s,1,f);
     fclose(f);
 }
-bool prepareSurvey(Tile& t,float ref,float range,unsigned now,int& reads) {
+bool prepareSurvey(Tile& t,float ref,float range,unsigned now,int& reads,SurveyReader& reader) {
     if (t.legacyLV) return true;
     int level=int(std::round(ref*4));
     if (!t.survey || t.survey->level!=level) {
@@ -1343,8 +1658,15 @@ bool prepareSurvey(Tile& t,float ref,float range,unsigned now,int& reads) {
         t.survey=std::make_unique<Survey>();
         auto& s=*t.survey;
         s.x=t.x; s.y=t.y; s.level=level;
-        t.checked=loadSurvey(s);
-        if (!t.checked && ((haveLV && t.x>=1808 && t.x<=2139 && t.y>=784 && t.y<=824) ||
+        t.attempts=0;
+        t.usable=loadSurvey(s,reader);
+        t.checked=t.usable;
+        if (t.usable) {
+            for (const auto& row:s.h) for (auto v:row) if (!v) t.checked=false;
+        }
+        if (!t.usable && ((haveRamps && t.x>=2112 && t.x<=2272 && t.y>=752 && t.y<=928) ||
+            (haveHighway && t.x>=1808 && t.x<=2272 && t.y>=816 && t.y<=856) ||
+            (haveLV && t.x>=1808 && t.x<=2139 && t.y>=784 && t.y<=824) ||
             (haveEast && t.x>=2004 && t.x<=2029 && t.y>=855 && t.y<=964) ||
             (haveNorth && t.x>=1808 && t.x<=2019 && t.y>=856 && t.y<=882))) {
             for (int j=0;j<21;++j) for (int i=0;i<21;++i) {
@@ -1352,11 +1674,12 @@ bool prepareSurvey(Tile& t,float ref,float range,unsigned now,int& reads) {
                 if (z>0 && z-level*.25f>-5.99f && z-level*.25f<=2.f)
                     s.h[j][i]=static_cast<unsigned short>(6000+int(std::round((z-level*.25f)*1000.f)));
             }
-            t.retry=now;
-        } else t.retry=0;
+            for (const auto& row:s.h) for (auto v:row) if (v) t.usable=true;
+        }
+        t.retry=0;
         t.refreshed=0;
     }
-    if (!t.checked && range<120.f && (!t.retry || int(now-t.retry)>=0) && probeBudget>=441) {
+    if (!t.checked && range<(t.usable?88.f:120.f) && (!t.retry || int(now-t.retry)>=0) && probeBudget>=441) {
         auto& s=*t.survey;
         int valid=0,added=0;
         for (int j=0;j<21;j++) for (int i=0;i<21;i++) {
@@ -1373,16 +1696,81 @@ bool prepareSurvey(Tile& t,float ref,float range,unsigned now,int& reads) {
             }
             if (v) ++valid;
         }
-        t.checked = (valid==441) || (valid>0 && range<95.f);
-        if (t.checked) saveSurvey(s);
-        t.retry=t.checked ? 0 : (now + (range<65.f ? 250 : 600));
+        t.usable=valid>0;
+        t.checked=valid==441;
+        if (added && (t.checked || range<88.f)) saveSurvey(s);
+        // Missing collision can be temporary. Back off over real voids.
+        t.retry=t.checked ? 0 : now+(900u<<std::min(t.attempts++,4u));
         if (added) t.refreshed=0;
         if (!valid) return false;
     }
-    if (!t.checked && !t.retry) return false;
-    return true;
+    return t.usable;
 }
+struct SnowBenchmark {
+    int phase=0;
+    Clock::time_point start{};
+    unsigned frames=0;
+    double ms[4]{};
+    double updates=0,meshes=0,farMeshes=0,farCars=0,nearCars=0;
+    unsigned marks=0;
+    void advance(const Stats& before) {
+        if (!phase) return;
+        double elapsed=elapsedMs(start);
+        if (elapsed<750) return;
+        if (!frames) {
+            updates=meshes=farMeshes=farCars=nearCars=0;
+            marks=0;
+        }
+        ++frames;
+        updates+=perf.update-before.update;
+        meshes+=perf.buildMs-before.buildMs;
+        farMeshes+=perf.farMeshMs-before.farMeshMs;
+        farCars+=perf.farCarMs-before.farCarMs;
+        nearCars+=perf.nearCarMs-before.nearCarMs;
+        marks+=perf.farMarks-before.farMarks;
+        if (elapsed<4750) return;
+        ms[phase-1]=(elapsed-750)/frames;
+        if (auto* f=fopen(logPath.c_str(),"a")) {
+            fprintf(f,"perfPhase=%d xy=%.1f,%.1f frames=%u frameMs=%.3f updateMs=%.4f meshMs=%.4f meshBeyond44mMs=%.4f nearCarMs=%.4f farCarMs=%.4f farMarks=%u\n",
+                phase,focusX,focusY,frames,ms[phase-1],updates/frames,meshes/frames,
+                farMeshes/frames,nearCars/frames,farCars/frames,marks);
+            fclose(f);
+        }
+        frames=0;
+        start=Clock::now();
+        if (++phase<=4) return;
+        phase=0;
+        char line[144];
+        snprintf(line,sizeof line,"SnowTrails frame ms | normal %.2f | simple shader %.2f | no snow draw %.2f | no draw or rebuild %.2f",ms[0],ms[1],ms[2],ms[3]);
+        SampUtils::AddChatMessage(line);
+        if (auto* f=fopen(logPath.c_str(),"a")) { fprintf(f,"%s\n",line); fclose(f); }
+    }
+} bench;
 void snowbank(const char* args) {
+    if (!args || !*args || !_stricmp(args,"help")) {
+        guideUntil=guideUntil?0:GetTickCount()+45000;
+        return;
+    }
+    guideUntil=0;
+    if (!_stricmp(args,"pos")) {
+        if (auto* ped=FindPlayerPed()) {
+            auto p=ped->GetPosition();
+            char line[128];
+            snprintf(line,sizeof line,"Snow position X %.3f Y %.3f Z %.3f | area %d",p.x,p.y,p.z,int(CGame::currArea));
+            SampUtils::AddChatMessage(line);
+            if (auto* file=fopen(logPath.c_str(),"a")) { fprintf(file,"%s\n",line); fclose(file); }
+        }
+        return;
+    }
+    if (args && !_stricmp(args,"perf")) {
+        if (bench.phase) { bench.phase=0; SampUtils::AddChatMessage("Snow test cancelled."); return; }
+        if (!active || !count) { SampUtils::AddChatMessage("Stand near visible 3D snow first."); return; }
+        SampUtils::AddChatMessage("Stay still for 20s. Snow hides during the last two phases. Repeat /snowbank perf to cancel.");
+        bench.phase=1;
+        bench.frames=0;
+        bench.start=Clock::now();
+        return;
+    }
     auto* player=FindPlayerPed();
     if (!player || !active || CGame::currArea || player->m_nAreaCode) {
         SampUtils::AddChatMessage("Enable winter mode and stand outside first.");
@@ -1396,6 +1784,11 @@ void snowbank(const char* args) {
         if (args && !_stricmp(args,"cancel")) finishEdit(false);
         return;
     }
+    bool previewOnly=args && (!_stricmp(args,"add") || !_stricmp(args,"add preview"));
+    int requestedDepth=0;
+    char trailing=0;
+    bool addDepth=args && !_strnicmp(args,"add ",4) && sscanf(args+4,"%4d %c",&requestedDepth,&trailing)==1;
+    if (!addDepth && (!args || _stricmp(args,"pick"))) preview.clear();
     if (args && !_strnicmp(args,"shadows",7)) {
         const char* p=args+7;
         while (*p==' ') ++p;
@@ -1417,8 +1810,8 @@ void snowbank(const char* args) {
         auto p=player->GetPosition();
         char status[128];
         unsigned ready=0;
-        for (auto& t:tiles) if (t.legacyLV || t.checked) ++ready;
-        snprintf(status,sizeof(status),"SnowTrails | %u/%u sections cached | surrounding samples at 10 m",ready,unsigned(tiles.size()));
+        for (auto& t:tiles) if (t.legacyLV || t.usable) ++ready;
+        snprintf(status,sizeof(status),"SnowTrails | %u/%d banks | %u/%u sections surveyed | samples at 10 m",unsigned(zones.size()),MaxZones,ready,unsigned(tiles.size()));
         SampUtils::AddChatMessage(status);
         const char* labels[]={"Here","East","West","North","South"};
         for (int i=0;i<5;i++) {
@@ -1568,10 +1961,21 @@ void snowbank(const char* args) {
         auto p=player->GetPosition();
         bool box=args && sscanf(args,"end %4d %c",&cm,&extra)==1;
         Zone z{};
-        std::vector<std::pair<Zone, std::string>> surfacePatches;
-        bool surface=args && (sscanf(args,"%4d %c",&cm,&extra)==1 || sscanf(args,"add %4d %c",&cm,&extra)==1);
+        Selection surfacePatches;
+        bool surface=previewOnly || addDepth || (args && sscanf(args,"%4d %c",&cm,&extra)==1);
         if (surface) {
-            if (cm<1 || cm>120 || !selectSurfaces(inspectGround(p),cm,surfacePatches)) {
+            if (previewOnly) cm=30;
+            if (addDepth) cm=requestedDepth;
+            if (cm<1 || cm>120) {
+                SampUtils::AddChatMessage("Use /snowbank add 1-120 (depth in cm).");
+                return;
+            }
+            Pick hit{};
+            if (addDepth && !preview.empty()) {
+                surfacePatches=std::move(preview);
+                preview.clear();
+                for (auto& item:surfacePatches) item.first.depthCm=float(cm);
+            } else if (!selectSurfaces(hit=inspectGround(p),cm,surfacePatches)) {
                 SampUtils::AddChatMessage("Use 1-120 cm on a loaded ground texture. Large, steep or complex surfaces need /snowbank start.");
                 return;
             }
@@ -1581,12 +1985,24 @@ void snowbank(const char* args) {
                     return true;
                 return false;
             }), surfacePatches.end());
-            if (surfacePatches.empty()) {
-                SampUtils::AddChatMessage("Texture already covered. Use /snowbank remove first.");
+            if (surfacePatches.empty() || (hit.atomic && std::none_of(surfacePatches.begin(),surfacePatches.end(),[&](const auto& item) {
+                const auto& bank=item.first;
+                return bank.surface->inset(hit.point.x-bank.x+bank.rx,hit.point.y-bank.y+bank.ry)>0.f;
+            }))) {
+                SampUtils::AddChatMessage("Texture already covered here. Use /snowbank start for a gap.");
                 return;
             }
             if (zones.size() + surfacePatches.size() > MaxZones) {
-                SampUtils::AddChatMessage("SnowTrails: 64 patches saved. Use /snowbank undo.");
+                SampUtils::AddChatMessage("SnowTrails: not enough slots for this selection (256 maximum).");
+                return;
+            }
+            if (previewOnly) {
+                selecting=false;
+                preview=std::move(surfacePatches);
+                char msg[144];
+                snprintf(msg,sizeof msg,"Locked green preview | model %d | %.32s | %u section(s)",hit.model,hit.mat->texture->name,unsigned(preview.size()));
+                SampUtils::AddChatMessage(msg);
+                SampUtils::AddChatMessage("/snowbank add 30 saves here. Use /snowbank add to repick or /snowbank cancel to clear.");
                 return;
             }
             for (const auto& item : surfacePatches) {
@@ -1614,7 +2030,6 @@ void snowbank(const char* args) {
                 snprintf(message,sizeof(message),"SnowTrails: saved %u texture sections, %d cm deep.",unsigned(surfacePatches.size()),cm);
             SampUtils::AddChatMessage(message);
             rescan=true;
-            count=0;
             return;
         } else if (box) {
             if (!selecting) {
@@ -1647,7 +2062,7 @@ void snowbank(const char* args) {
             z={p.x,p.y,p.z,width*.5f,length*.5f,float(cm)};
         }
         if (zones.size()>=MaxZones) {
-            SampUtils::AddChatMessage("SnowTrails: 64 patches saved. Use /snowbank undo.");
+            SampUtils::AddChatMessage("SnowTrails: 256 patches saved. Use /snowbank undo.");
             return;
         }
 
@@ -1674,7 +2089,6 @@ void snowbank(const char* args) {
         }
     }
     rescan=true;
-    count=0;
 }
 
 // Fixed world coordinates keep the grain stable as tiles change detail.
@@ -1692,20 +2106,32 @@ float powder(float x,float y) {
                  blend(grain(i,j+1),grain(i+1,j+1),u),v);
 }
 
-float snowDepth(float x,float y,float z,float fallback,float* lift,float* coverage) {
+float depthFor(float x,float y,float z,float fallback,float* lift,float* coverage,
+               const Zone* const* local,size_t n) {
     if (coverage) *coverage=0;
     if (lift) *lift=0;
     float bestTop=-1.f;
     float best=0;
-    for (const auto& area:zones) {
+    // Bank edges stop either side of the LV divider. Keep a shallow cap
+    // only where both long strips exist, including breaks in the divider.
+    bool median=haveHighway && z>4.f && x>=1817.5f && x<=2277.f && y>=841.f && y<=845.f &&
+        std::abs(z-highwayHeight(int(std::round(x*2)),int(std::round(y*2)),z))<1.1f;
+    float south=0,northEdge=0;
+    for (size_t i=0;i<n;++i) {
+        const auto& area=local ? *local[i] : zones[i];
+        if (median && area.rectangle==1 && area.rx>100 && area.ry<3 &&
+            std::abs(x-area.x)<area.rx && std::abs(area.referenceAt(x,y)-z)<5) {
+            if (area.y<842 && area.y+area.ry>=841.75f) south=area.y+area.ry;
+            if (area.y>844 && area.y-area.ry<=844.f) northEdge=area.y-area.ry;
+        }
+        float dx=(x-area.x)/area.rx, dy=(y-area.y)/area.ry;
+        float r=dx*dx+dy*dy;
+        if (area.rectangle ? (std::abs(dx)>=1 || std::abs(dy)>=1) : r>1.3f) continue;
         float ref=area.referenceAt(x,y);
         if (std::abs(z-ref)>4.f) {
             float measured=terrainHeight(int(std::round(x*2)),int(std::round(y*2)),ref);
             if (!measured || std::abs(z-measured)>.45f) continue;
         }
-        float dx=(x-area.x)/area.rx, dy=(y-area.y)/area.ry;
-        float r=dx*dx+dy*dy;
-        if (area.rectangle ? (std::abs(dx)>=1 || std::abs(dy)>=1) : r>1.3f) continue;
         float edge=.30f*powder(x*.48f,y*.48f)+.065f*powder(x*1.7f,y*1.7f);
         // Round the lip over a wider band on deep banks.
         float radius=std::min(area.rx,area.ry);
@@ -1737,7 +2163,19 @@ float snowDepth(float x,float y,float z,float fallback,float* lift,float* covera
             if (coverage) *coverage=raw*std::max(1.f,.04f/depth);
         }
     }
+    if (south && northEdge && northEdge>south && northEdge-south<=2.25f) {
+        float cap=.10f*saturate(std::min(y-south+.85f,northEdge-y+.85f)*2.f);
+        if (cap>0 && cap>bestTop) {
+            if (lift) *lift=0;
+            if (coverage) *coverage=cap;
+            return cap;
+        }
+    }
     return best;
+}
+
+float snowDepth(float x,float y,float z,float fallback,float* lift,float* coverage) {
+    return depthFor(x,y,z,fallback,lift,coverage,nullptr,zones.size());
 }
 
 // Store just one curve per loaded bank. It never evicts live contacts from the track ring.
@@ -1787,7 +2225,39 @@ struct PathCell {
 struct Inscription {
     static constexpr int X=32253,Y=12270;
     float mask[65][129]{};
-    Inscription() {
+    static constexpr int CreditX=1259*16,CreditY=775*16+8;
+    bool credit;
+    explicit Inscription(bool second=false):credit(second) {
+        if (credit) {
+            // Five-column glyphs sampled once into the deformation mask.
+            static const char alphabet[]="MadebyTi(mour.)";
+            static const unsigned char glyph[][7]={
+                {17,27,21,21,17,17,17},{0,0,14,1,15,17,15},{1,1,15,17,17,17,15},
+                {0,0,14,17,31,16,14},{16,16,30,17,17,17,30},{0,17,17,17,15,1,14},
+                {31,4,4,4,4,4,4},{4,0,12,4,4,4,14},{2,4,8,8,8,4,2},
+                {0,0,26,21,21,21,21},{0,0,14,17,17,17,14},{0,0,17,17,17,17,15},
+                {0,0,22,25,16,16,16},{0,0,0,0,0,0,4},{8,4,2,2,2,4,8}
+            };
+            auto line=[&](const char* str,int top) {
+                float start=64.f-4.f*float(strlen(str))+1.3f;
+                for (;*str;++str,start+=8.f) {
+                    auto* letter=strchr(alphabet,*str);
+                    if (!letter) continue;
+                    for (int j=0;j<7;++j) for (int i=0;i<5;++i) {
+                        if (!(glyph[letter-alphabet][j] & (16>>i))) continue;
+                        float x=start+i*1.35f;
+                        for (int a=int(x)-1;a<=int(x)+2;++a) for (int b=-1;b<=1;++b) {
+                            if (a<0 || a>=129) continue;
+                            auto& v=mask[top-2*j+b][a];
+                            v=std::max(v,.62f*saturate(1.35f-(x-a)*(x-a)-.75f*b*b));
+                        }
+                    }
+                }
+            };
+            line("Made by",49);
+            line("Tibi (moduri.ro)",28);
+            return;
+        }
         struct Point { float x,y; };
         auto stroke=[&](std::initializer_list<Point> line) {
             auto a=*line.begin();
@@ -1825,12 +2295,43 @@ struct Inscription {
         loop(4.55f);
     }
     float at(int x,int y) const {
-        x+=64-X; y+=32-Y;
+        x+=64-(credit?CreditX:X); y+=32-(credit?CreditY:Y);
         return x>=0 && x<129 && y>=0 && y<65 ? mask[y][x] : 0.f;
     }
 };
 
-void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
+// The original interchange retains its measured height grid. Farther north
+// the saved outlines themselves supply a temporary, collision-free road LOD.
+bool keepEdges(const Tile& tile,float range2) {
+    float reach=tile.detailedEdges?96.f:80.f;
+    return range2<=reach*reach;
+}
+bool stripRoad(int x,int y) {
+    return x>=1792 && x<=2552 && y>=864 && y<=2536;
+}
+// South Strip rises nearly four metres, then levels out. A single
+// texture plane can intersect the pavement well before the overpass.
+float stripGrade(float x,float y) {
+    if (x<2036 || x>2079 || y<864 || y>1704) return 0;
+    static constexpr float road[]={5.75f,5.93f,6.11f,6.37f,6.68f,7.004f,7.438f,7.872f,
+        8.247f,8.577f,8.895f,9.089f,9.282f,9.44f,9.56f,9.672f};
+    float t=std::min(15.f,(y-864.f)/8.f);
+    int i=std::min(14,int(t));
+    return blend(road[i],road[i+1],t-i)+.02f+((x>=2054 && x<=2059)?.14f:0.f);
+}
+bool bakedRoad(int x,int y) {
+    return haveHighway && x>=1776 && x<=2272 && y>=752 && y<=928;
+}
+void rebuild(Tile& tile,float reference,unsigned now,float light,bool large,bool distantRoad=false) {
+    // Include the halo used for normal calculations, preserving bank order.
+    const Zone* nearby[MaxZones];
+    size_t nearbyCount=0;
+    for (const auto& z:zones)
+        if (std::abs(tile.x+4-z.x)<=z.rx*1.141f+5 && std::abs(tile.y+4-z.y)<=z.ry*1.141f+5)
+            nearby[nearbyCount++]=&z;
+    auto depthAt=[&](float x,float y,float z,float fallback,float* lift=nullptr,float* coverage=nullptr) {
+        return depthFor(x,y,z,fallback,lift,coverage,nearby,nearbyCount);
+    };
     bool lifted=std::any_of(zones.begin(),zones.end(),[&](const Zone& z) {
         return z.liftCm!=0 && std::abs(tile.x+4.f-z.x)<z.rx*1.14f+5 &&
                std::abs(tile.y+4.f-z.y)<z.ry*1.14f+5;
@@ -1843,14 +2344,74 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
     tile.nextChange=ageNow+lifetime;
     float dxFocus=tile.x+4.f-focusX,dyFocus=tile.y+4.f-focusY;
     float range2=dxFocus*dxFocus+dyFocus*dyFocus;
+    tile.coarse=useCoarse(tile,range2,now);
+    if (tile.coarse || !tile.refreshed) tile.lips.reset();
+    static unsigned revision=0;
+    tile.revision=++revision;
+    tile.roadPreview=distantRoad;
+    tile.detailedEdges=keepEdges(tile,range2);
+    if (distantRoad) {
+        tile.coarse=true;
+        tile.lips.reset();
+        tile.vertices.resize(81);
+        tile.indices.clear();
+        float warmth=snowWarmth();
+        float shade=light*saturate(.54f+.44f*snowSunZ())*snowAlbedo(light,0,0);
+        for (int j=0;j<=8;++j) for (int i=0;i<=8;++i) {
+            float x=float(tile.x+i),y=float(tile.y+j);
+            float z=reference-1.f,best=1e9f;
+            for (size_t n=0;n<nearbyCount;++n) {
+                const auto& b=*nearby[n];
+                float dist=std::max(0.f,std::abs(x-b.x)-b.rx)+std::max(0.f,std::abs(y-b.y)-b.ry);
+                // Texture fits store a 1.5 m probe offset. Rectangle corners
+                // store the standing player's origin, about 1 m above ground.
+                if (b.surface && b.surface->inset(x-b.x+b.rx,y-b.y+b.ry)<=0) dist+=3;
+                if (!b.surface) dist+=.25f;
+                if (dist<best) { best=dist; z=b.referenceAt(x,y)-(b.surface?1.5f:1.f); }
+            }
+            if (float grade=stripGrade(x,y)) z=grade;
+            else if (float measured=terrainHeight(int(x*2),int(y*2),reference)) z=measured;
+            float lift=0,coverage=0,depth=depthAt(x,y,z,road,&lift,&coverage);
+            auto* v=&tile.vertices[j*9+i];
+            RwIm3DVertexSetPos(v,x,y,z+depth+lift);
+            v->u=depth;
+            v->v=coverage;
+            tintSnow(v,warmth,shade,0);
+        }
+        for (int j=0;j<8;++j) for (int i=0;i<8;++i) {
+            int k=j*9+i;
+            const auto& v=tile.vertices;
+            if (v[k].v+v[k+1].v+v[k+9].v+v[k+10].v<=0) continue;
+            for (int a:{k,k+1,k+9,k+1,k+10,k+9}) tile.indices.push_back(RwImVertexIndex(a));
+        }
+        tile.refreshed=now;
+        ++perf.builds;
+        perf.buildMs+=elapsedMs(started);
+        return;
+    }
     unsigned cadence=range2<24*24 ? 400u : range2<60*60 ? 1000u : 2000u;
-    cadence=std::min(cadence,std::max(32u,lifetime/80));
+    cadence=std::min(cadence,std::max(32u,lifetime/(range2>60*60 ? 24 : 80)));
     auto schedule=[&](unsigned elapsed) {
         if (elapsed>=lifetime) return;
-        unsigned delay=elapsed<lifetime/2 ? lifetime/2-elapsed : std::min(cadence,lifetime-elapsed);
+        // A tile contains many contact times. Group starts and ends of
+        // smooth refills instead of rebuilding for each nearly flat sample.
+        // New wheel and foot contacts still use their separate 50 ms path.
+        unsigned delay=elapsed<lifetime/2 ? std::max(cadence,lifetime/2-elapsed) : cadence;
         tile.nextChange=now+std::min(tile.nextChange-now,delay);
     };
     unsigned oldest=0;
+    // Resolve each 2 m page once, including the halo for normal sampling.
+    // No stamp or eviction runs during rebuild. Never retain these pointers.
+    const Mark* blocks[6][6]{};
+    int blockX=(tile.x>>1)-1,blockY=(tile.y>>1)-1;
+    if (!tile.coarse && pageCount) {
+        for (int j=0;j<6;++j) for (int i=0;i<6;++i) {
+            int x=blockX+i,y=blockY+j;
+            auto slot=pageMap[x&511][y&511];
+            while (slot && (pages[slot-1].x!=x || pages[slot-1].y!=y)) slot=pages[slot-1].next;
+            if (slot) blocks[j][i]=tracks[slot-1];
+        }
+    }
     const Stain* spots[32];
     int spotCount=0;
     for (const auto& s:stains)
@@ -1860,7 +2421,7 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
     const Zone* paths[MaxZones];
     int pathCount=0;
     for (const auto& z:zones)
-        if (z.path && ageNow-z.pathTime<lifetime && std::abs(z.referenceAt(tile.x+4.f,tile.y+4.f)-reference)<4 &&
+        if (range2<=60*60 && !tile.coarse && z.path && ageNow-z.pathTime<lifetime && std::abs(z.referenceAt(tile.x+4.f,tile.y+4.f)-reference)<4 &&
             std::abs(tile.x+4-z.x)<z.rx*1.14f+5 && std::abs(tile.y+4-z.y)<z.ry*1.14f+5)
             paths[pathCount++]=&z;
     const auto& sun=CTimeCycle::m_VectorToSun[CTimeCycle::m_CurrentStoredValue & 15];
@@ -1885,6 +2446,7 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
         grid[j][i]=terrainAt(i,j);
     for (int j=1;j<16;++j) for (int i=1;i<16;++i) {
         auto& center=grid[j][i];
+        if (highwayHeight(tile.x*2+i,tile.y*2+j,reference)) continue;
         const Ground& left=grid[j][i-1];
         const Ground& right=grid[j][i+1];
         const Ground& front=grid[j-1][i];
@@ -1915,6 +2477,13 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
         }
         float top=std::max({a.z,b.z,c.z,d.z});
         float bottom=std::min({a.z,b.z,c.z,d.z});
+        // The LV median rises ~57 cm per half metre. Collision-only samples
+        // cannot distinguish this continuous concrete slope from a wall.
+        if (highwayHeight(a.x,a.y,reference) && highwayHeight(b.x,b.y,reference) &&
+            highwayHeight(c.x,c.y,reference) && highwayHeight(d.x,d.y,reference)) {
+            solid[y+1][x+1]=top-bottom<=1.05f;
+            continue;
+        }
         // A broad bank can cross a crown higher than the two surveyed corners.
         // Accept a raised patch only if it continues into adjacent terrain.
         float cellRef=slopeZone ? slopeZone->referenceAt(tile.x+(x+.5f)*.5f,tile.y+(y+.5f)*.5f) : reference;
@@ -1936,6 +2505,12 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
         solid[y+1][x+1]=top-bottom<=(slopeZone ? .85f : .38f) && terrain;
     }
     struct Patch { int start,sub; bool edge; };
+    bool scratchReady=false;
+    float depths[17][17]{};
+    for (int j=0;j<=16;++j) for (int i=0;i<=16;++i) {
+        const auto& g=grid[j][i];
+        if (g.valid) depths[j][i]=depthAt(tile.x+i*.5f,tile.y+j*.5f,g.z,g.depth);
+    }
     Patch patches[16][16]{};
     for (int y=0;y<16;++y) for (int x=0;x<16;++x) {
         int gx=tile.x*2+x, gy=tile.y*2+y;
@@ -1946,8 +2521,14 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
         if (!solid[y+1][x+1]) continue;
         unsigned& contact=tile.lastContact[y][x];
         // Tile meshes can be evicted while their tracks are still alive.
-        if (!tile.refreshed && !contact && pageCount) {
-            for (int i=0;i<=Detail;++i) for (int j=0;j<=Detail;++j) {
+        if (!tile.coarse && !tile.refreshed && !contact && pageCount) {
+            // Most ground has never been touched. Skip empty 2 m page buckets.
+            int px=gx>>2,py=gy>>2;
+            bool occupied=pageMap[px&511][py&511] ||
+                ((gx&3)==3 && pageMap[(px+1)&511][py&511]) ||
+                ((gy&3)==3 && pageMap[px&511][(py+1)&511]) ||
+                ((gx&3)==3 && (gy&3)==3 && pageMap[(px+1)&511][(py+1)&511]);
+            if (occupied) for (int i=0;i<=Detail;++i) for (int j=0;j<=Detail;++j) {
                 int wx=gx*Detail+i,wy=gy*Detail+j;
                 const auto& m=trackAt<false>(wx,wy,now);
                 if (m.foot() && now-m.time<lifetime) tile.lastFoot[y][x]=m.time;
@@ -1957,12 +2538,9 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
             if (contact) tile.touched=true;
         }
         unsigned age=ageNow-contact;
-        bool marked=contact && age<lifetime;
+        bool marked=!tile.coarse && contact && age<lifetime;
 
-        float fa=snowDepth(gx*.5f,gy*.5f,a.z,a.depth);
-        float fb=snowDepth((gx+1)*.5f,gy*.5f,b.z,b.depth);
-        float fc=snowDepth(gx*.5f,(gy+1)*.5f,c.z,c.depth);
-        float fd=snowDepth((gx+1)*.5f,(gy+1)*.5f,d.z,d.depth);
+        float fa=depths[y][x],fb=depths[y][x+1],fc=depths[y+1][x],fd=depths[y+1][x+1];
         if (fa+fb+fc+fd==0.f) continue;
         // End the last row inside the wall rather than stretching its edge
         // down to the first uncovered sample on the other side.
@@ -1996,6 +2574,12 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
             writing=&signature;
             sub=Detail;
         }
+        if (std::abs(gx*Detail+4-Inscription::CreditX)<69 &&
+            std::abs(gy*Detail+4-Inscription::CreditY)<24 && std::abs(a.z-9.81f)<1.f) {
+            static const Inscription credit(true);
+            writing=&credit;
+            sub=Detail;
+        }
         unsigned spotMask=0;
         for (int n=0;n<spotCount;++n) {
             auto& s=*spots[n];
@@ -2011,7 +2595,15 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
             if (!marked) ++tile.cells;
             sub=std::max(sub,4);
         }
-        if (edge) sub=std::max(sub,2);
+        // Mid-range ruts still follow the same pressure field. Keep the
+        // boundary samples shared with the adjacent higher-detail tile.
+        if (range2>28.f*28.f && x>0 && x<15 && y>0 && y<15 && !writing && !spotMask)
+            sub=std::min(sub,foot ? 4 : 2);
+        // Distant cells keep the measured half-metre lattice. The skirts
+        // below close the boundary against a more detailed neighbour.
+        // A bank seam is permanent scenery. Switching the track LOD must
+        // not change its profile or how the light catches it.
+        if (edge && (tile.detailedEdges || !tile.coarse)) sub=std::max(sub,2);
         // Adjacent tiles rebuild independently. Keep their deformed borders at a
         // common resolution even when their distance or track ages differ.
         if (sub>1 && (x==0 || x==15 || y==0 || y==15)) sub=std::max(sub,4);
@@ -2027,9 +2619,40 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
 
             float fallback=blend(blend(a.depth,b.depth,u),blend(c.depth,d.depth,u),v);
             float lift=0,coverage=fa;
-            float depth=(edge || lifted) ? snowDepth(px,py,z,fallback,&lift,&coverage) : fa;
+            float depth;
+            // Only bank shape is static. Sample track pressure and lighting
+            // afresh even on a cache hit. Collisions simply replace a sample.
+            Tile::LipSample* lip=nullptr;
+            if (edge) {
+                // Reuse scratch space for one-off coarse builds. Only the
+                // frequently deformed tiles retain a cache across frames.
+                static Tile::LipSample scratch[1024];
+                if (tile.coarse && !scratchReady) {
+                    scratchReady=true;
+                    std::fill_n(scratch,1024,Tile::LipSample{});
+                }
+                if (!tile.coarse && !tile.lips) tile.lips=std::make_unique<Tile::LipSample[]>(1024);
+                constexpr int span=16*Detail;
+                int key=1+(wy-tile.y*2*Detail)*(span+1)+(wx-tile.x*2*Detail);
+                lip=&(tile.coarse?scratch:tile.lips.get())[(unsigned(key)*2654435761u)>>22];
+                if (lip->key!=key || lip->z!=z || lip->fallback!=fallback) {
+                    constexpr float step=.12f;
+                    lip->key=key;
+                    lip->z=z;
+                    lip->fallback=fallback;
+                    lip->depth=depthAt(px,py,z,fallback,&lip->lift,&lip->coverage);
+                    lip->sx=(depthAt(px+step,py,z,fallback)-depthAt(px-step,py,z,fallback))/(2*step);
+                    lip->sy=(depthAt(px,py+step,z,fallback)-depthAt(px,py-step,z,fallback))/(2*step);
+                }
+                depth=lip->depth;
+                lift=lip->lift;
+                coverage=lip->coverage;
+            } else if (tile.coarse && sub==1 && !lifted) {
+                coverage=depth=depths[y+j][x+i];
+            } else depth=(edge || lifted) ? depthAt(px,py,z,fallback,&lift,&coverage) : fa;
             auto pressureAt=[&](int i,int j) {
-                float live=compression(i,j,z,now,oldest);
+                const auto* block=blocks[(j>>5)-blockY][(i>>5)-blockX];
+                float live=block ? compression(block[(i&31)*32+(j&31)],z,now,oldest) : 0.f;
                 if (writing) live=std::max(live,writing->at(i,j));
                 return path.zone ? std::max(live,path.pressure(i*Pitch,j*Pitch,depth)) : live;
             };
@@ -2038,11 +2661,7 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
             float height=depth-sink*pressure+lift-.004f*saturate(1.f-depth/.008f);
             float sx=2.f*blend(fb-fa,fd-fc,v);
             float sy=2.f*blend(fc-fa,fd-fb,u);
-            if (edge) {
-                constexpr float step=.12f;
-                sx=(snowDepth(px+step,py,z,fallback)-snowDepth(px-step,py,z,fallback))/(2*step);
-                sy=(snowDepth(px,py+step,z,fallback)-snowDepth(px,py-step,z,fallback))/(2*step);
-            }
+            if (lip) { sx=lip->sx; sy=lip->sy; }
             if (marked || path.zone || writing) {
                 sx-=sink*(pressureAt(wx+1,wy)-pressureAt(wx-1,wy))/(2*Pitch);
                 sy-=sink*(pressureAt(wx,wy+1)-pressureAt(wx,wy-1))/(2*Pitch);
@@ -2095,12 +2714,54 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
         if (x==0 || !solid[y+1][x]) closeEdge(start,side,a.z,c.z);
         if (x==15 || !solid[y+1][x+2]) closeEdge(start+sub,side,b.z,d.z);
     }
+    // Replace planar interiors with fans, keeping every perimeter sample.
+    // This leaves the same seams against the next tile and all banks/holes.
+    bool merged[16][16]{};
+    if (tile.coarse && !lifted && !spotCount) {
+        auto flatCell=[&](int x,int y) {
+            const auto& p=patches[y][x];
+            return !merged[y][x] && p.sub==1 && !p.edge && depths[y][x]>.04f;
+        };
+        for (int y=0;y<15;++y) for (int x=0;x<15;++x) {
+            if (!flatCell(x,y)) continue;
+            float z=grid[y][x].z;
+            float dx=grid[y][x+1].z-z,dy=grid[y+1][x].z-z;
+            auto fits=[&](int i,int j) {
+                return std::abs(grid[y+j][x+i].z-(z+i*dx+j*dy))<.015f;
+            };
+            int width=16-x,w=0,h=0,saved=0;
+            for (int j=0;y+j<16 && width>=2;++j) {
+                if (!fits(0,j+1)) break;
+                int i=0;
+                while (i<width && flatCell(x+i,y+j) && fits(i+1,j+1) && (j || fits(i+1,0))) ++i;
+                width=i;
+                int gain=width*(j+1)-width-(j+1);
+                if (gain>saved) { w=width; h=j+1; saved=gain; }
+            }
+            if (!saved) continue;
+            int centre=patches[y+h/2][x+w/2].start;
+            auto emit=[&](int a,int b) {
+                for (int i:{centre,a,b}) tile.indices.push_back(RwImVertexIndex(i));
+            };
+            for (int i=x;i<x+w;++i) {
+                int bottom=patches[y][i].start,top=patches[y+h-1][i].start;
+                emit(bottom,bottom+1);
+                emit(top+3,top+2);
+            }
+            for (int j=y;j<y+h;++j) {
+                int left=patches[j][x].start,right=patches[j][x+w-1].start;
+                emit(left+2,left);
+                emit(right+1,right+3);
+                std::fill_n(&merged[j][x],w,true);
+            }
+        }
+    }
     // Both resolutions are known now. Collapse extra boundary samples onto
     // the coarse grid so no T-junction opens when the surface is displaced.
     for (int y=0;y<16;++y) for (int x=0;x<16;++x) {
         const auto& patch=patches[y][x];
         int sub=patch.sub;
-        if (!sub) continue;
+        if (!sub || merged[y][x]) continue;
         auto stride=[&](int nx,int ny) {
             int other=(nx<0 || nx>=16 || ny<0 || ny>=16) ? 4 : patches[ny][nx].sub;
             return other && other<sub ? sub/other : 1;
@@ -2129,6 +2790,39 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large) {
                 a=b; c=d;
             }
         }
+    }
+    if (tile.coarse && !tile.indices.empty()) {
+        // Pack surviving vertices before upload. Skirts and lips keep their
+        // separate shading even where their XY matches a surface vertex.
+        static std::vector<RwImVertexIndex> remap;
+        remap.assign(tile.vertices.size(),0);
+        for (auto i:tile.indices) remap[i]=1;
+        // Adjacent patches emit their own corners. Share only byte-identical
+        // surface vertices, leaving distinct lighting and skirt vertices alone.
+        int corner[17][17]{};
+        for (int y=0;y<16;++y) for (int x=0;x<16;++x) {
+            const auto& p=patches[y][x];
+            if (p.sub!=1) continue;
+            for (int k=0;k<4;++k) {
+                int i=p.start+k;
+                if (!remap[i]) continue;
+                int& first=corner[y+(k>>1)][x+(k&1)];
+                if (!first) first=i+1;
+                else if (memcmp(&tile.vertices[i],&tile.vertices[first-1],sizeof(RwIm3DVertex))==0)
+                    remap[i]=RwImVertexIndex(first+1);
+            }
+        }
+        unsigned used=0;
+        for (size_t i=0;i<remap.size();++i) if (remap[i]) {
+            if (remap[i]>1) {
+                remap[i]=remap[remap[i]-2];
+                continue;
+            }
+            remap[i]=RwImVertexIndex(used);
+            tile.vertices[used++]=tile.vertices[i];
+        }
+        for (auto& i:tile.indices) i=remap[i];
+        tile.vertices.resize(used);
     }
     // A new crossing updates lastContact but older samples in that cell
     // must continue to fill, including samples shared with adjacent tiles.
@@ -2381,13 +3075,14 @@ void update() {
     }
     auto* player=FindPlayerPed();
     if (!active || !player || CGame::currArea || player->m_nAreaCode) {
+        preview.clear();
         if (!tiles.empty()) { tiles.clear(); rescan=true; }
         if (editor.index>=0) finishEdit(false);
         count=0;
         return;
     }
-    if (now-lastUpdate<32) return;
-    lastUpdate=now;
+    const bool tick=rescan || now-lastUpdate>=32;
+    if (tick) lastUpdate=now;
     count=0;
     auto* car=FindPlayerVehicle();
     CEntity* actor=car ? static_cast<CEntity*>(car) : static_cast<CEntity*>(player);
@@ -2397,11 +3092,11 @@ void update() {
     focusX=p.x; focusY=p.y;
     static unsigned lastScan;
     static CVector lastCenter{0,0,0};
-    if (rescan || !lastScan || now-lastScan>500 || std::hypot(p.x-lastCenter.x,p.y-lastCenter.y)>5.f) {
+    if (tick && (rescan || !lastScan || now-lastScan>500 || std::hypot(p.x-lastCenter.x,p.y-lastCenter.y)>5.f)) {
         rescan=false;
         lastScan=now;
         lastCenter=p;
-        struct Candidate { int x,y; float d; bool lv; };
+        struct Candidate { int x,y; float d,rank; bool lv; };
         static std::vector<Candidate> candidates;
         candidates.clear();
         // Window width is below 192 grid squares at the maximum radius.
@@ -2428,22 +3123,42 @@ void update() {
                     }
                     int& id=slot(x,y);
                     if (id) continue;
+                    if (zone.surface && !zone.surface->intersects(x-zone.x+zone.rx,y-zone.y+zone.ry)) continue;
                     bool lv=coveredTile(x,y,zone.referenceAt(x+4.f,y+4.f));
-                    candidates.push_back({x,y,d,lv});
+                    int old=tileSlot(x,y);
+                    bool kept=old && size_t(old)<=tiles.size() && tiles[old-1].x==x && tiles[old-1].y==y;
+                    candidates.push_back({x,y,d,std::sqrt(d)-(kept?16.f:0.f),lv});
                     id=int(candidates.size());
                 }
         }
+        // Keep a lightweight continuation of the highway beyond the resident
+        // circle. Never displace a nearby tile to admit a distant one.
         constexpr size_t limit=768;
         auto nearer=[](const Candidate& a,const Candidate& b){return a.d<b.d;};
         if (candidates.size()>limit) {
-            std::nth_element(candidates.begin(),candidates.begin()+limit,candidates.end(),nearer);
-            candidates.resize(limit);
+            std::nth_element(candidates.begin(),candidates.begin()+limit,candidates.end(),
+                [](const Candidate& a,const Candidate& b){return a.rank<b.rank;});
+            auto end=std::remove_if(candidates.begin()+limit,candidates.end(),[](const Candidate& c) {
+                if (c.d>510.f*510.f) return true;
+                // Include both shoulders and the on/off ramps in the highway window.
+                return !bakedRoad(c.x,c.y) && !stripRoad(c.x,c.y);
+            });
+            candidates.erase(end,candidates.end());
+            // Bound additional road meshes independently of placement count.
+            if (candidates.size()>2048) {
+                std::nth_element(candidates.begin()+limit,candidates.begin()+2048,candidates.end(),
+                    [](const Candidate& a,const Candidate& b) {
+                        bool oldA=bakedRoad(a.x,a.y),oldB=bakedRoad(b.x,b.y);
+                        return oldA!=oldB ? oldA : a.rank<b.rank;
+                    });
+                candidates.resize(2048);
+            }
         }
         std::sort(candidates.begin(),candidates.end(),nearer);
         memset(slots,0,sizeof slots);
         for (size_t i=0;i<tiles.size();++i) slot(tiles[i].x,tiles[i].y)=int(i+1);
         static std::vector<Tile> next;
-        next.reserve(limit);
+        next.reserve(std::max(limit,candidates.size()));
         for (const auto& c:candidates) {
             int id=slot(c.x,c.y);
             if (id && tiles[id-1].x==c.x && tiles[id-1].y==c.y && tiles[id-1].legacyLV==c.lv)
@@ -2455,37 +3170,90 @@ void update() {
         }
         tiles.swap(next);
         next.clear();
+        memset(tileSlots,0,sizeof tileSlots);
+        for (size_t i=0;i<tiles.size();++i) tileSlot(tiles[i].x,tiles[i].y)=int(i+1);
     }
     float hour=float(CClock::ms_nGameClockHours)+CClock::ms_nGameClockMinutes/60.f;
     float light=blend(.34f,1.f,saturate(std::min(hour-5.f,21.f-hour)/3.f));
-    updateSnowmen(p,light,now);
+    if (tick) updateSnowmen(p,light,now);
+    else for (const auto& f:figures) count+=int(f.mesh.indices.size());
     if (tiles.empty()) return;
-    activeCells=0;
-    for (const auto& t:tiles) activeCells+=t.cells;
-    probeBudget=1350;
-    if (car || snowDepth(p.x,p.y,p.z,1.f)>0 || snowDepth(p.x,p.y,p.z-.95f,1.f)>0) imprint(local,actor,car,p,now);
-    else local.lastActor=nullptr;
-    updateWalkers(player,p,now);
-    updateCars(car,p,now);
+    if (tick) {
+        activeCells=0;
+        for (const auto& t:tiles) activeCells+=t.cells;
+        probeBudget=1350;
+        localStamp=true;
+        if (car || snowDepth(p.x,p.y,p.z,1.f)>0 || snowDepth(p.x,p.y,p.z-.95f,1.f)>0) imprint(local,actor,car,p,now);
+        else local.lastActor=nullptr;
+        localStamp=false;
+        auto walkStart=Clock::now();
+        updateWalkers(player,p,now);
+        perf.walkMs+=elapsedMs(walkStart);
+        updateCars(car,p,now);
+    }
 
-    // Reserve a refill slot for the most overdue tile so sustained turns
-    // near the player cannot starve the rest of the bank.
+    // Keep recording the same live traffic in both hidden benchmark phases.
+    if (bench.phase==4) {
+        for (const auto& t:tiles) count+=int(t.indices.size());
+        return;
+    }
+
+    // Leave contact timestamps intact. Only defer existing meshes well
+    // outside the view, with a larger sphere than drawing uses for turns.
+    auto* view=RwCameraGetCurrentCamera();
+    auto defer=[&](const Tile& t) {
+        if (!view || !t.refreshed || now-t.refreshed>=1000u) return false;
+        float dx=t.x+4.f-p.x,dy=t.y+4.f-p.y;
+        if (dx*dx+dy*dy<24.f*24.f) return false;
+        RwSphere bounds{{t.x+4.f,t.y+4.f,t.reference-1.f},18.f};
+        return RwCameraFrustumTestSphere(view,&bounds)==rwSPHEREOUTSIDE;
+    };
+
+    // Limit timed refills to the oldest ready mesh each frame.
     Tile* overdue=nullptr;
     for (auto& t:tiles)
-        if (t.touched && int(now-t.nextChange)>=0 &&
-            (!overdue || int(t.nextChange-overdue->nextChange)<0)) overdue=&t;
-    int relightBudget=1,reads=32,buildBudget=2,cachedBuildBudget=24,fadeBudget=1,contactBudget=2,totalBudget=2;
+        if (t.refreshed && t.touched && int(now-t.nextChange)>=0 &&
+            (!overdue || int(t.nextChange-overdue->nextChange)<0) && !defer(t)) overdue=&t;
+    // Stream on render frames independently of the 32 ms physics sampling tick.
+    // One expensive mesh can overrun the slice. Never start another after it.
+    auto streamStart=Clock::now();
+    int reads=8, builds=6, roadBuilds=16;
+    SurveyReader reader;
+    probeBudget=441;
     for (auto& tile:tiles) {
-        if (totalBudget<=0 && cachedBuildBudget<=0 && !tile.checked && tile.refreshed) continue;
+        count+=int(tile.indices.size());
+        if (!builds && !roadBuilds) continue;
+        float dxFocus=tile.x+4.f-p.x,dyFocus=tile.y+4.f-p.y;
+        float range2=dxFocus*dxFocus+dyFocus*dyFocus;
+        bool coarse=useCoarse(tile,range2,now);
+        // Try the on-disk survey earlier. A cold miss keeps the preview
+        // until collision is within reach, without extending raycast range.
+        float roadRange=(tile.survey && !tile.usable)?112.f:
+            (tile.roadPreview || !tile.usable)?176.f:200.f;
+        bool distantRoad=coarse && range2>roadRange*roadRange && stripRoad(tile.x,tile.y) &&
+            (!bakedRoad(tile.x,tile.y) || (tile.x>=2024 && tile.x<=2104)) && !tile.legacyLV;
+        if (!(distantRoad ? roadBuilds : builds)) continue;
+        bool changeDetail=tile.refreshed && (tile.coarse!=coarse || tile.roadPreview!=distantRoad ||
+            (coarse && tile.detailedEdges!=keepEdges(tile,range2)));
         auto distance=[&](const Zone& zone) {
             float dx=std::abs(zone.x-tile.x-4.f),dy=std::abs(zone.y-tile.y-4.f);
             return std::max(0.f,dx-zone.rx)+std::max(0.f,dy-zone.ry)+.001f*(dx+dy);
         };
         bool contact=int(tile.dirty-tile.refreshed)>0 && (!tile.refreshed || int(now-tile.refreshed)>=50);
-        bool fading=(fadeBudget>0 || (&tile==overdue && totalBudget>0)) && tile.touched && int(now-tile.nextChange)>=0;
-        bool relight=std::abs(light-tile.brightness)>.035f && relightBudget>0;
-        bool retry=!tile.legacyLV && !tile.checked && (!tile.retry || int(now-tile.retry)>=0);
-        if (!tile.refreshed || (contact && contactBudget>0) || fading || relight || retry) {
+        bool fading=&tile==overdue;
+        bool relight=tile.refreshed && std::abs(light-tile.brightness)>.035f;
+        bool retry=!distantRoad && !tile.legacyLV && !tile.checked && probeBudget>=441 && (!tile.retry || int(now-tile.retry)>=0);
+        if ((contact || changeDetail) && !retry && !relight && defer(tile)) {
+            ++perf.deferred;
+            continue;
+        }
+        if (!tile.refreshed || changeDetail || contact || fading || relight || retry) {
+            float range=std::sqrt(range2);
+            if (!distantRoad && tile.survey && !tile.usable && tile.retry && int(now-tile.retry)<0) continue;
+            if (!distantRoad && tile.survey && !tile.usable && (range>=120.f || probeBudget<441)) continue;
+            if (tile.refreshed && !changeDetail && !contact && !fading && !relight && range>=88.f) continue;
+            if (!distantRoad && !tile.survey && !tile.legacyLV && !reads) continue;
+            if (elapsedMs(streamStart)>=1.35) { builds=roadBuilds=0; continue; }
             if (zones.empty()) break;
             auto closest=std::min_element(zones.begin(),zones.end(),
                 [&](const Zone& a,const Zone& b){return distance(a)<distance(b);});
@@ -2498,28 +3266,35 @@ void update() {
                 if (h-reference<=3.5f) high=std::max(high,h);
             }
             reference=std::max(reference,high-.6f);
-            float range=std::hypot(tile.x+4.f-p.x,tile.y+4.f-p.y);
-            const bool readySurvey = prepareSurvey(tile,reference,range,now,reads);
-            const bool fastCachedBuild = readySurvey && !tile.refreshed && (tile.checked || tile.legacyLV) && cachedBuildBudget>0;
-            const bool normalBuild = readySurvey && totalBudget>0 &&
-                ((contact && contactBudget>0) || fading || (buildBudget>0 && (!tile.refreshed || relight)));
-            if (fastCachedBuild || normalBuild) {
-                if (fastCachedBuild && !contact && !fading && !relight) {
-                    --cachedBuildBudget;
-                } else {
-                    if (contact && contactBudget>0) --contactBudget;
-                    else if (fading && !contact && &tile!=overdue) --fadeBudget;
-                    else if (tile.refreshed && relight) --relightBudget;
-                    else --buildBudget;
-                    --totalBudget;
-                }
+            bool readySurvey = distantRoad || prepareSurvey(tile,reference,range,now,reads,reader);
+            if (!readySurvey && coarse && range>112.f && tile.survey && !tile.usable &&
+                stripRoad(tile.x,tile.y) && (!bakedRoad(tile.x,tile.y) || (tile.x>=2024 && tile.x<=2104)) &&
+                roadBuilds && !tile.refreshed) {
+                distantRoad=true;
+                readySurvey=true;
+            }
+            if (readySurvey && (!tile.refreshed || changeDetail || contact || fading || relight)) {
+                if (distantRoad) --roadBuilds;
+                else --builds;
+                if (!tile.refreshed) ++perf.other;
+                else if (contact) ++perf.fresh;
+                else if (changeDetail) ++perf.detail;
+                else if (fading) ++perf.refill;
+                else ++perf.other;
+                count-=int(tile.indices.size());
                 tile.touched=false;
                 tile.brightness=light;
-                rebuild(tile,reference,now,light,std::max(closest->rx,closest->ry)>40.f);
+                if (changeDetail && tile.coarse) tile.refreshed=0; // recover unexpired marks from their pages
+                double beforeMs=perf.buildMs;
+                rebuild(tile,reference,now,light,std::max(closest->rx,closest->ry)>40.f,distantRoad);
+                if (range2>44.f*44.f) {
+                    ++perf.farBuilds;
+                    perf.farMeshMs+=perf.buildMs-beforeMs;
+                }
                 tile.touched=tile.touched || tile.cells!=0;
+                count+=int(tile.indices.size());
             }
         }
-        count+=int(tile.indices.size());
     }
 }
 
@@ -2667,14 +3442,26 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
                 snow.rgb*=1+grain*(.038+.10*saturate(1-height*5)+.07*lip)*detail-.025*lip;
                 if (psParams.w > 0.5 && psParams.w < 1.5) {
                     float sh = 0.0;
-                    [unroll] for (int b = 0; b < 12; ++b) {
-                        if (psBonesA[b].w > 0.0) sh = max(sh, evalBoneSeg(wPos, psBonesA[b], psBonesB[b], psSun.xyz));
+                    float2 dp=wPos.xy-psBonesA[0].xy;
+                    [branch] if (psBonesA[0].w>0 && dot(dp,dp)<100) {
+                        [unroll] for (int b = 0; b < 12; ++b) {
+                            if (psBonesA[b].w > 0.0) sh = max(sh, evalBoneSeg(wPos, psBonesA[b], psBonesB[b], psSun.xyz));
+                        }
                     }
+                    // Bound the shadow ray by caster height before evaluating
+                    // the soft silhouette or the three oriented box slabs.
+                    float reach=length(psSun.xy)/max(psSun.z,.06);
                     [unroll] for (int i = 0; i < 6; ++i) {
-                        if (psPeds[i].w > 0.0) sh = max(sh, evalPedShadow(wPos, psPeds[i], psSun.xyz));
+                        float2 d=psPeds[i].xy-wPos.xy;
+                        float r=1.2+reach*max(0,psPeds[i].z+.9-wPos.z);
+                        [branch] if (psPeds[i].w > 0.0 && dot(d,d)<=r*r)
+                            sh = max(sh, evalPedShadow(wPos, psPeds[i], psSun.xyz));
                     }
                     [unroll] for (int j = 0; j < 6; ++j) {
-                        if (psCarsPos[j].w > 0.0) sh = max(sh, evalCarShadow(wPos, psCarsPos[j], psCarsAxis[j], psCarsZ[j], psSun.xyz));
+                        float2 d=psCarsPos[j].xy-wPos.xy;
+                        float r=psCarsPos[j].z+psCarsPos[j].w+1+reach*max(0,psCarsZ[j].y-wPos.z);
+                        [branch] if (psCarsPos[j].w > 0.0 && dot(d,d)<=r*r)
+                            sh = max(sh, evalCarShadow(wPos, psCarsPos[j], psCarsAxis[j], psCarsZ[j], psSun.xyz));
                     }
                     snow.rgb *= lerp(1.0, 1.0 - psParams.z, saturate(sh));
                 } else if (psParams.w > 1.5) {
@@ -2685,9 +3472,21 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
                 return float4(snow.rgb,alpha);
             }
         )";
+        const char* plainSource=R"(
+            float4 main(float4 snow:COLOR0,float3 surface:TEXCOORD0):COLOR0 {
+                float a=smoothstep(.002,.036,surface.y)*surface.z;
+                clip(a-.035);
+                return float4(snow.rgb,a);
+            }
+        )";
         auto dll=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         auto compile=dll ? reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(dll,"D3DCompile")) : nullptr;
         ID3DBlob* bytes=nullptr;
+        if (compile && SUCCEEDED(compile(plainSource,strlen(plainSource),nullptr,nullptr,nullptr,"main","ps_3_0",0,0,&bytes,nullptr))) {
+            dev->CreatePixelShader(static_cast<DWORD*>(bytes->GetBufferPointer()),&plainPS);
+        }
+        if (bytes) bytes->Release();
+        bytes=nullptr;
         if (compile && SUCCEEDED(compile(source,strlen(source),nullptr,nullptr,nullptr,"main","ps_3_0",0,0,&bytes,nullptr))) {
             dev->CreatePixelShader(static_cast<DWORD*>(bytes->GetBufferPointer()),&snowPS);
         }
@@ -2877,6 +3676,11 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
     }
     return true;
 }
+bool drawBuffers(IDirect3DDevice9* dev,const TerrainBuffers& b,UINT vertices,UINT indices) {
+    return SUCCEEDED(dev->SetStreamSource(0,b.vb,0,sizeof(RwIm3DVertex))) &&
+           SUCCEEDED(dev->SetIndices(b.ib)) &&
+           SUCCEEDED(dev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,vertices,0,indices/3));
+}
 // Upload a section once per revision. Managed buffers also survive a device reset.
 bool drawSurveyed(IDirect3DDevice9* dev,Tile& t) {
     if (!t.gpu) {
@@ -2892,9 +3696,59 @@ bool drawSurveyed(IDirect3DDevice9* dev,Tile& t) {
         if (FAILED(b->ib->Unlock())) return false;
         t.gpu=b;
     }
-    return SUCCEEDED(dev->SetStreamSource(0,t.gpu->vb,0,sizeof(RwIm3DVertex))) &&
-           SUCCEEDED(dev->SetIndices(t.gpu->ib)) &&
-           SUCCEEDED(dev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,UINT(t.vertices.size()),0,UINT(t.indices.size()/3)));
+    return drawBuffers(dev,*t.gpu,UINT(t.vertices.size()),UINT(t.indices.size()));
+}
+void drawDistant(IDirect3DDevice9* dev) {
+    if (plainPS && (shadowMaskMode!=2 || bench.phase==2)) dev->SetPixelShader(plainPS);
+    int uploads=2;
+    for (auto it=groundBatches.begin();it!=groundBatches.end();) {
+        auto& b=it->second;
+        if (b.seen!=callbacks) { it=groundBatches.erase(it); continue; }
+        ++it;
+        std::array<unsigned,16> revisions{};
+        unsigned visible=0,n=0,nv=0,ni=0;
+        for (size_t j=0;j<b.members.size();++j) if (auto* t=b.members[j]) {
+            revisions[j]=t->revision;
+            ++n;
+            visible+=t->visible;
+            nv+=unsigned(t->vertices.size());
+            ni+=unsigned(t->indices.size());
+        }
+        if (revisions!=b.revisions) b.gpu.reset();
+        bool submitted=false;
+        // Avoid drawing an entire square for a sliver at the screen edge.
+        if (visible>=2 && visible*2>=n && nv<=65535) {
+            if (b.gpu) submitted=drawBuffers(dev,*b.gpu,b.vertices,b.indices);
+            else if (uploads>0) {
+                --uploads;
+                static Tile scratch{};
+                scratch.vertices.clear();
+                scratch.indices.clear();
+                scratch.vertices.reserve(nv);
+                scratch.indices.reserve(ni);
+                for (auto* t:b.members) if (t) {
+                    unsigned base=unsigned(scratch.vertices.size());
+                    scratch.vertices.insert(scratch.vertices.end(),t->vertices.begin(),t->vertices.end());
+                    for (auto i:t->indices) scratch.indices.push_back(RwImVertexIndex(base+i));
+                }
+                submitted=drawSurveyed(dev,scratch);
+                b.gpu=std::move(scratch.gpu);
+                b.vertices=nv; b.indices=ni; b.revisions=revisions;
+            }
+        }
+        if (submitted) {
+            ++perf.calls; ++attempts; ++draws;
+            perf.batched+=visible; ++perf.groups;
+            perf.tris+=ni/3;
+        } else for (auto* t:b.members) if (t && t->visible) {
+            ++perf.calls; ++attempts;
+            perf.tris+=unsigned(t->indices.size()/3);
+            if (drawSurveyed(dev,*t) || SUCCEEDED(dev->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST,
+                0,UINT(t->vertices.size()),UINT(t->indices.size()/3),t->indices.data(),
+                D3DFMT_INDEX16,t->vertices.data(),sizeof(RwIm3DVertex)))) ++draws;
+        }
+        b.members.fill(nullptr);
+    }
 }
 void render() {
     static unsigned lastFrame = ~0u;
@@ -2904,13 +3758,19 @@ void render() {
     ++callbacks;
     report();
     ++perf.frames;
+    const Stats beforeUpdate=perf;
     auto started=Clock::now();
     update();
     double cost=elapsedMs(started);
     perf.update+=cost;
     perf.worstUpdate=std::max(perf.worstUpdate,cost);
     started=Clock::now();
-    if (!count) return;
+    if (bench.phase) {
+        if (!count || !active) bench.phase=0;
+        else bench.advance(beforeUpdate);
+    }
+    if (!count) { groundBatches.clear(); return; }
+    if (bench.phase>=3) return;
     const RwRenderState states[]={rwRENDERSTATETEXTURERASTER,rwRENDERSTATEZTESTENABLE,
         rwRENDERSTATEZWRITEENABLE,rwRENDERSTATEVERTEXALPHAENABLE,rwRENDERSTATESRCBLEND,
         rwRENDERSTATEDESTBLEND,rwRENDERSTATECULLMODE,rwRENDERSTATEFOGENABLE};
@@ -2926,15 +3786,34 @@ void render() {
     auto* dev=static_cast<IDirect3DDevice9*>(RwD3D9GetCurrentD3DDevice());
     IDirect3DStateBlock9* restore=nullptr;
     bool masked=beginSnowShader(dev,restore);
+    if (bench.phase && (!masked || !plainPS)) {
+        bench.phase=0;
+        SampUtils::AddChatMessage("Snow test cancelled. Shader comparison unavailable.");
+    }
+    if (masked && bench.phase==2 && plainPS) dev->SetPixelShader(plainPS);
+    auto* camera=RwCameraGetCurrentCamera();
+    // Collect before submitting so a failed draw can still use the RW fallback.
+    if (masked) for (auto& t:tiles) if (t.coarse && !t.indices.empty()) {
+        int x=t.x>>5,y=t.y>>5;
+        auto& b=groundBatches[{x,y}];
+        b.seen=callbacks;
+        b.members[((t.y>>3)&3)*4+((t.x>>3)&3)]=&t;
+        RwSphere bounds{{t.x+4.f,t.y+4.f,t.reference-1.f},7.5f};
+        t.visible=!camera || RwCameraFrustumTestSphere(camera,&bounds)!=rwSPHEREOUTSIDE;
+    }
+    if (masked) {
+        drawDistant(dev);
+        if (bench.phase!=2) dev->SetPixelShader(snowPS);
+    }
+    const bool distantSubmitted=masked;
     for (size_t i=0;i<tiles.size()+figures.size();++i) {
         auto& tile=i<tiles.size()?tiles[i]:figures[i-tiles.size()].mesh;
-        if (tile.indices.empty()) continue;
+        if (tile.indices.empty() || (distantSubmitted && tile.coarse)) continue;
         if (i>=tiles.size()) {
             auto& base=figures[i-tiles.size()].base;
             if (std::hypot(base.x-focusX,base.y-focusY)>90) continue;
         }
         RwSphere bounds{{tile.x+4.f,tile.y+4.f,tile.reference-1.f},7.5f};
-        auto* camera=RwCameraGetCurrentCamera();
         if (camera && RwCameraFrustumTestSphere(camera,&bounds)==rwSPHEREOUTSIDE) continue;
         ++perf.calls;
         perf.tris+=unsigned(tile.indices.size()/3);
@@ -2980,6 +3859,7 @@ struct SnowTrails {
         plugin::Events::renderSceneEvent += render;
         plugin::Events::renderEffectsEvent += render;
         plugin::Events::renderEffectsEvent += drawStreams;
+        plugin::Events::renderEffectsEvent += drawTexturePreview;
     }
 } snowTrails;
 }

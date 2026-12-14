@@ -4,7 +4,11 @@ Enable winter mode and stand outdoors on the surface you want to cover.
 
 ## Follow a texture
 
-Stand on the LV highway and check `/snowbank pick`. On model 8518, look for `hiwaymidlle_256` under **Here**. Type `/snowbank 10` or `/snowbank add 10` for 10 cm. This selects matching ground triangles on that one rendered mesh, including both strips. Repeat on the next road piece if needed. Other objects sharing the texture stay unchanged.
+Stand on the road and type `/snowbank add` or `/snowbank add preview`. The green overlay locks onto the connected texture under your feet. Walk around to inspect it. The overlay shows the selected triangles before edge taper and terrain sampling. It does not show final snow depth.
+
+- Use `/snowbank add 30` to save the locked selection at 30 cm, even after moving. With no preview it saves immediately underfoot.
+- Repeat `/snowbank add` to pick again, or use `/snowbank cancel` to discard. The short form `/snowbank 30` always picks at your current position.
+- Check `/snowbank pick` for the model and texture. Matching strips that share no full 3D edge now need separate placements. Existing saved outlines are unchanged.
 
 Use `/snowbank undo` for the latest placement or stand inside a strip and use `/snowbank remove`. To change depth, remove and place again. The outline stays locked to the map. The mask uses a 25 cm grid with tapered edges. Use rectangles for steep or stacked roads, meshes over 256 matching triangles or areas exceeding the size limits.
 
@@ -40,19 +44,26 @@ For the north LV embankment, run `node snow-trails/bake-lv.cjs --north` from the
 
 The plugin draws separate 3D snow following GTA's static collision surface. It leaves ground textures, models, collision and server data unchanged. A rectangle can cover multiple materials. Bridges, steep slopes and stacked surfaces may need separate smaller banks.
 
-- `SnowTrails.ini` stores up to 64 placements. Back this up.
-- `SnowTrails-v1.cache` stores complete 8 × 8 m terrain sections beside the plugin. Each uses half-metre sampling with a border for continuity. New surveys run within 150 m, with a limited probe budget. Missing samples are retried. Cache slots can be reused. If terrain mods change, close GTA and delete just this generated cache to resurvey. If disk writes fail, measurements last only in memory.
+- `SnowTrails.ini` stores up to 256 placements. Back this up.
+- `SnowTrails-v1.cache` stores local 8 × 8 m surveys. Empty sections are probed within 120 m and partial sections within 88 m. The full pack excludes this file. Keep the shipped height grids, including `LV-highway.height` for the original interchange.
+- Use `/snowbank pick` to check the bank count. Rectangles from `/snowbank start` work in the new LV road corridor too. The distant mesh follows saved outlines and approximates elevations from placement planes until surveyed ground takes over. Check bridges and changes of grade in game. No manual bake is required for this preview.
 - `LV-grid.height` provides optional half-metre terrain samples for the LV strip and its northern slope. Snow uses those samples only inside their measured area. Missing points use GTA collision sampling. New banks need no manual bake.
 - Tracks and stains stay in memory separately from terrain measurements. With `TrackSeconds=120`, marks hold for 60 seconds and gradually fill over the next 60 seconds, even if nobody makes new tracks. The same half-and-half timing applies to other durations. A fresh crossing can renew the samples it touches.
 - Unloading a mesh leaves its marks in memory. The timer continues while you are away. Under heavy traffic the 3,456 track pages (2 × 2 m each) can fill up. Expired pages are reused first. Older pages are then preferred, with extra protection within 32 m. Nearby sections update more often during refill. To check retention, return to a track within 60 seconds at the default setting. Then stop at a crossing and watch the old ruts refill.
 
 ## Performance limits
 
-The cache file is capped at 7,372,800 bytes. The renderer keeps up to 424 nearest sections across all banks within `CacheDistance` (default 750 m, range 100–750 m). GTA's own visibility limits also apply. A very large area can exceed the section budget, so the entire area may not be visible at once. GPU buffers are reused until a section changes or unloads. Memory and rendering cost vary with visible geometry and contact density.
+The cache file is capped at 7,372,800 bytes. The renderer reserves the first 768 sections for nearby areas within `CacheDistance` (default 750 m, range 100–750 m). Extra LV road sections qualify within 510 m, up to 2,048 total. Overlapping banks share tiles. GTA visibility, streaming time and the tile budget can still limit coverage.
 
-## Sharing a map
+## Full Essential R2 and standalone SnowTrails packaging
 
-The full Essential R2 build currently excludes the entire SnowTrails folder while it is in development. When enabling it, include SnowTrails.asi, SnowTrails.ini, LV-grid.height, LV-8469.height and RC-12898.height. The two LV files supply precomputed terrain for specific areas. LV.height is retired. Keep SnowTrails-v1.cache out of Git and archives. Its checksums detect damage but cannot identify a different map installation. After terrain replacements, close GTA and delete just that cache to resurvey.
+Use `tools/build-essential-7z.ps1` for the full game. It requires the six files below and rejects the local cache and obsolete grid. For standalone distribution, copy only these six SnowTrails runtime files from the installed mod directory into a clean staging folder.
+
+- `SnowTrails.asi`
+- The latest installed `SnowTrails.ini`, including both `[Zones]` and `[Surfaces]`. The source default INI may lack your latest placements.
+- `LV-grid.height`, `LV-8469.height`, `LV-highway.height` and `RC-12898.height`
+
+Exclude `SnowTrails-v1.cache`, retired `LV.height`, logs, backups and old builds from both packages. Each client updates the same local survey cache as it visits new terrain. There is no separate cache to ship per bank. New placements in the LV corridor generate distant meshes in memory from the INI. After terrain replacements, close GTA and delete only the local survey cache to resurvey.
 
 ## Snowmen
 
@@ -67,3 +78,6 @@ Up to four more can appear on randomly selected banks at least 8 m across both w
 Distribute the same bank definitions to each installation. Each client builds its own terrain cache using the local map. Leave generated cache files out of releases. Nearby players can leave tracks on each client, but tracks are local and can differ between clients.
 
 The handwritten credit is a fixed indentation at X 2015.8325, Y 766.8953 near ground Z 10.12. It appears only where a bank covers that spot. The plugin does not intercept `/save`.
+
+### Locating a rendering issue
+Use `/snowbank` or `/snowbank help` for the live XYZ, bank count and command guide. Repeat to close or wait 45 seconds. Use `/snowbank pos` to print XYZ and area in chat and append them to SnowTrails.log. Copy the line before restarting the game, since the log resets on startup.

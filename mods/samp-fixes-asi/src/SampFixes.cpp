@@ -1390,7 +1390,52 @@ static HRESULT __cdecl SafeRwD3D9Reset()
                 origPP.Flags, origPP.FullScreen_RefreshRateInHz, origPP.PresentationInterval);
         }
     }
+    // RenderWare recovery only. Startup mode changes must keep their original
+    // path. Borderless owns the actual window mode and the menu resources.
+    if (reinterpret_cast<uintptr_t>(retAddr)==0x007F9710)
+    {
+        using Recover = BOOL (WINAPI*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*, HRESULT*);
+        HMODULE borderless = GetModuleHandleA("Borderless.asi");
+        auto recover = borderless ? reinterpret_cast<Recover>(
+            GetProcAddress(borderless, "Moduri_RecoverWindowedDevice")) : nullptr;
+        if (recover)
+        {
+            HRESULT result = E_FAIL;
+            D3DPRESENT_PARAMETERS local = *pp;
+            BOOL handled = recover(dev, &local, &result);
+            static DWORD lastFailure = 0;
+            DWORD now = GetTickCount();
+            if (!lastFailure || now-lastFailure>=2000 || (handled && SUCCEEDED(result)))
+            {
+                LogAlways("[SampFixes] Window recovery handled=%d result=%08X device=%p\n",
+                    int(handled), unsigned(result), dev);
+                lastFailure = handled && SUCCEEDED(result) ? 0 : now;
+            }
+            if (handled) return result;
+        }
+    }
     HRESULT hr = dev->Reset(pp);
+    // Let the first startup Reset complete through the entire shader chain.
+    // RW's fullscreen toggle at 7F99E5 compares exactly ONE vs IMMEDIATE.
+    // DEFAULT leaves timing to Borderless and avoids a second teardown.
+    if (SUCCEEDED(hr) && reinterpret_cast<uintptr_t>(retAddr)==0x007F9A16 &&
+        origPP.PresentationInterval==D3DPRESENT_INTERVAL_ONE && !origPP.Windowed)
+    {
+        static bool checkedStartup=false;
+        if (!checkedStartup)
+        {
+            checkedStartup=true;
+            using IsImmediate=BOOL (WINAPI*)(HWND);
+            HMODULE mod=GetModuleHandleA("Borderless.asi");
+            auto immediate=mod ? reinterpret_cast<IsImmediate>(
+                GetProcAddress(mod,"Moduri_IsImmediateWindow")) : nullptr;
+            if (immediate && immediate(origPP.hDeviceWindow))
+            {
+                pp->PresentationInterval=D3DPRESENT_INTERVAL_DEFAULT;
+                LogAlways("[SampFixes] Startup interval delegated to Borderless after first reset.\n");
+            }
+        }
+    }
     Log("[SampFixes] SafeRwD3D9Reset caller=%p hr=0x%08X win=%d %ux%u fmt=%d swp=%d\n",
         retAddr, static_cast<unsigned>(hr), pp->Windowed ? 1 : 0,
         pp->BackBufferWidth, pp->BackBufferHeight,

@@ -32,6 +32,17 @@ using ResetFn = HRESULT (WINAPI*)(IDirect3DDevice9* self,
 Direct3DCreate9Fn g_originalDirect3DCreate9 = nullptr;
 CreateDeviceFn g_originalCreateDevice = nullptr;
 ResetFn g_originalReset = nullptr;
+using CreateDepthStencilSurfaceFn = HRESULT (WINAPI*)(
+    IDirect3DDevice9* self, UINT width, UINT height, D3DFORMAT format,
+    D3DMULTISAMPLE_TYPE multiSample, DWORD multiSampleQuality, BOOL discard,
+    IDirect3DSurface9** surface, HANDLE* sharedHandle);
+CreateDepthStencilSurfaceFn g_originalProxyDepth = nullptr;
+volatile LONG g_proxyActive = 0;
+bool g_menuLost = false;
+bool g_shaderProxy = false;
+volatile LONG g_driverCalls = 0;
+DWORD g_creationThread = 0;
+bool g_triedNativeRecovery = false;
 
 LONG g_createDeviceHookState = 0;
 bool g_haveForwardedReset = false;
@@ -121,6 +132,52 @@ void SanitizeMsaaIfNeeded(const D3DPRESENT_PARAMETERS* current,
 HRESULT WINAPI HookedReset(IDirect3DDevice9* device,
                            D3DPRESENT_PARAMETERS* params);
 
+HRESULT WINAPI HookedProxyCreateDepthStencilSurface(
+    IDirect3DDevice9* dev, UINT w, UINT h, D3DFORMAT fmt,
+    D3DMULTISAMPLE_TYPE ms, DWORD q, BOOL discard,
+    IDirect3DSurface9** out, HANDLE* shared) {
+    void* caller = _ReturnAddress();
+    HRESULT hr = g_originalProxyDepth(dev, w, h, fmt, ms, q, discard, out, shared);
+    IDirect3DSurface9* result = (SUCCEEDED(hr) && out) ? *out : nullptr;
+    // GTA SA 1.0 US raster restore: RenderWare treats aliases of its global
+    // depth buffer (0x00C97C2C) as borrowed at both raster release (0x004CB6AD)
+    // and destruction (0x004CBC5D). ProperShaders' proxy returns an owned
+    // reference even for this alias; balance that extra reference on exit.
+    if (result && caller == reinterpret_cast<void*>(0x004CCBD4) &&
+        GetModuleHandleW(nullptr) == reinterpret_cast<HMODULE>(0x400000) &&
+        !shared && !discard &&
+        dev == *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28) &&
+        !memcmp(reinterpret_cast<void*>(0x004CB6AD), "\x3B\x05\x2C\x7C\xC9\x00\x74\x1B", 8) &&
+        !memcmp(reinterpret_cast<void*>(0x004CBC5D), "\x3B\x3D\x2C\x7C\xC9\x00\x74\x24", 8)) {
+        auto global = reinterpret_cast<IDirect3DSurface9**>(0x00C97C2C);
+        if (out != global && result == *global) {
+            result->Release();
+        }
+    }
+    return hr;
+}
+
+void InstallProxyDepthHook(IDirect3DDevice9* live) {
+    if (!live || g_originalProxyDepth) {
+        return;
+    }
+    void* target = (*reinterpret_cast<void***>(live))[29];
+    HMODULE owner = nullptr;
+    HMODULE psAsi = GetModuleHandleW(L"ProperShaders.asi");
+    HMODULE psDll = GetModuleHandleW(L"ProperShaders.dll");
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(target), &owner) ||
+        (owner != psAsi && owner != psDll)) {
+        return;
+    }
+    if (InstallHook(target,
+                    reinterpret_cast<void*>(&HookedProxyCreateDepthStencilSurface),
+                    reinterpret_cast<void**>(&g_originalProxyDepth))) {
+        ApplyQueuedHooks();
+    }
+}
+
 void HookDeviceReset(IDirect3DDevice9* device) {
     if (g_originalReset || !device) {
         return;
@@ -182,6 +239,12 @@ void AfterReset(IDirect3DDevice9* device,
 
 HRESULT WINAPI HookedReset(IDirect3DDevice9* device,
                            D3DPRESENT_PARAMETERS* params) {
+    // The proxy owns the outer reset, including the menu's device lifecycle.
+    if (device == g_idleDevice && InterlockedCompareExchange(&g_proxyActive, 0, 0)) {
+        HRESULT result = g_originalReset(device, params);
+        InterlockedIncrement(&g_driverCalls);
+        return result;
+    }
     D3DPRESENT_PARAMETERS converted = {};
     ConvertMode mode = ConvertPresentParams(params, &converted);
     D3DPRESENT_PARAMETERS* effective =
@@ -262,6 +325,7 @@ HRESULT WINAPI HookedReset(IDirect3DDevice9* device,
         if (mode != ConvertNone) {
             AfterReset(device, effective, mode);
         }
+        CheckLiveDevice();
     }
 
     return result;
@@ -303,6 +367,8 @@ HRESULT WINAPI HookedCreateDevice(IDirect3D9* self,
     }
 
     if (SUCCEEDED(result) && device && *device) {
+        g_creationThread = GetCurrentThreadId();
+        g_triedNativeRecovery = false;
         RememberAppliedParams(effective);
         AfterCreateDevice(*device, effective, focusWindow, mode);
     }
@@ -356,6 +422,9 @@ void RequireNextReset() {
 }
 
 void PresentIdleFrame() {
+    // The overlay keepalive bypasses the shader proxy. Never present its
+    // underlying swap chain from the window timer during desktop switches.
+    if (g_shaderProxy || g_menuLost) return;
     if (!g_idleDevice || !g_idleWindow || !IsWindow(g_idleWindow)) {
         return;
     }
@@ -388,6 +457,129 @@ void ReleaseIdleDevice() {
     __try {
         device->Release();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+#pragma comment(linker, "/EXPORT:Moduri_IsImmediateWindow=_Moduri_IsImmediateWindow@4")
+extern "C" BOOL WINAPI Moduri_IsImmediateWindow(HWND window) {
+    CheckLiveDevice();
+    if (!window || window != g_idleWindow || !g_idleDevice ||
+        (!GetModuleHandleW(L"ProperShaders.asi") &&
+         !GetModuleHandleW(L"ProperShaders.dll"))) {
+        return FALSE;
+    }
+    IDirect3DSwapChain9* chain = nullptr;
+    if (FAILED(g_idleDevice->GetSwapChain(0, &chain)) || !chain) {
+        return FALSE;
+    }
+    D3DPRESENT_PARAMETERS actual = {};
+    HRESULT hr = chain->GetPresentParameters(&actual);
+    chain->Release();
+    return SUCCEEDED(hr) && actual.Windowed &&
+           actual.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE;
+}
+
+// Called only by SampFixes at RenderWare's lost-device recovery site.
+// Keep the live device chain intact even if another wrapper took over.
+#pragma comment(linker, "/EXPORT:Moduri_RecoverWindowedDevice=_Moduri_RecoverWindowedDevice@12")
+extern "C" BOOL WINAPI Moduri_RecoverWindowedDevice(IDirect3DDevice9* device,
+                                                      D3DPRESENT_PARAMETERS* params,
+                                                      HRESULT* status) {
+    CheckLiveDevice();
+    if (!g_shaderProxy || !g_idleDevice || !device || !params || !status ||
+        device != *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28)) {
+        return FALSE;
+    }
+    const HRESULT coop = device->TestCooperativeLevel();
+    if (coop != D3DERR_DEVICENOTRESET && !g_menuLost) {
+        return FALSE;
+    }
+    D3DPRESENT_PARAMETERS converted = {}, noMsaa = {};
+    ConvertMode mode = ConvertPresentParams(params, &converted);
+    auto* effective = mode == ConvertNone ? params : &converted;
+    SanitizeMsaaIfNeeded(effective, &noMsaa, effective);
+    if (!g_menuLost) {
+        SettingsMenu::OnLostDevice();
+        g_menuLost = true;
+        // Only before the first Reset. Subsequent failed-reset retries must
+        // not issue state changes. Never release a shader-owned reference.
+        if (GetCurrentThreadId() == g_creationThread &&
+            g_idleDevice->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
+            for (DWORD i = 0; i < 16; ++i) {
+                g_idleDevice->SetTexture(i, nullptr);
+            }
+            g_idleDevice->SetDepthStencilSurface(nullptr);
+            for (DWORD i = 1; i < 4; ++i) {
+                g_idleDevice->SetRenderTarget(i, nullptr);
+            }
+            IDirect3DSurface9* back = nullptr;
+            if (SUCCEEDED(g_idleDevice->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) && back) {
+                g_idleDevice->SetRenderTarget(0, back);
+                back->Release();
+            }
+        }
+    }
+    const BOOL windowed = effective->Windowed;
+    const D3DPRESENT_PARAMETERS requested = *effective;
+    InterlockedExchange(&g_driverCalls, 0);
+    InterlockedIncrement(&g_proxyActive);
+    HRESULT result = device->Reset(effective);
+    // The proxy has now run its lost-device cleanup. Only try the underlying
+    // windowed device once per loss, on its creation thread. Reset may mutate
+    // its arguments, so each layer gets a fresh copy. Only a successful
+    // proxy call can signal that the shader resources are ready again.
+    if (result == D3DERR_INVALIDCALL && !g_driverCalls && !g_triedNativeRecovery &&
+        windowed && g_idleDevice && g_idleWindow && IsWindow(g_idleWindow) &&
+        (!requested.hDeviceWindow || requested.hDeviceWindow == g_idleWindow) &&
+        GetCurrentThreadId() == g_creationThread && g_originalReset &&
+        g_idleDevice->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
+        g_triedNativeRecovery = true;
+        D3DPRESENT_PARAMETERS native = requested;
+        native.hDeviceWindow = g_idleWindow;
+        if (SUCCEEDED(g_originalReset(g_idleDevice, &native))) {
+            *effective = requested;
+            result = device->Reset(effective);
+        }
+    }
+    InterlockedDecrement(&g_proxyActive);
+    if (SUCCEEDED(result)) {
+        g_triedNativeRecovery = false;
+        SettingsMenu::OnResetDevice();
+        g_menuLost = false;
+        RememberAppliedParams(effective);
+        g_haveForwardedReset = true;
+        ApplyNoFrameDelay();
+        AfterReset(device, effective, mode);
+    }
+    *status = result;
+    return TRUE;
+}
+
+void CheckLiveDevice() {
+    static bool checked = false;
+    if (checked || !g_originalReset || !g_idleDevice) {
+        return;
+    }
+    auto* live = *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28);
+    if (!live || live == g_idleDevice) {
+        return;
+    }
+    void* target = (*reinterpret_cast<void***>(live))[kVtableReset];
+    HMODULE owner = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(target), &owner)) {
+        return;
+    }
+    checked = true;
+    char name[MAX_PATH] = {};
+    GetModuleFileNameA(owner, name, MAX_PATH - 1);
+    const char* base = strrchr(name, '\\');
+    base = base ? base + 1 : name;
+    bool proper = !_stricmp(base, "ProperShaders.asi") || !_stricmp(base, "ProperShaders.dll");
+    g_shaderProxy = proper;
+    if (proper) {
+        InstallProxyDepthHook(live);
     }
 }
 
