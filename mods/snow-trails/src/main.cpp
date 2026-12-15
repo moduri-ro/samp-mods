@@ -445,8 +445,10 @@ void configure() {
     if (read("RequireSnowCoverage",1)) {
         GetModuleFileNameA(nullptr, path, MAX_PATH);
         std::string root(path);
-        extras = root.substr(0,root.find_last_of("\\/")+1) +
+        std::string candidate = root.substr(0,root.find_last_of("\\/")+1) +
             "modloader\\Proper Shaders\\settings\\ProperShaders - Extras.ini";
+        if (GetFileAttributesA(candidate.c_str()) != INVALID_FILE_ATTRIBUTES)
+            extras = std::move(candidate);
     }
 }
 
