@@ -11,7 +11,7 @@
 #include <algorithm>
 #include "Config.h"
 #include "SettingsMenu.h"
-#include "../../../shared/ModuriD3D9ResetHook.h"
+#include "../../tools/shared/ModuriD3D9ResetHook.h"
 
 // ============================================================================
 // Neon.asi by moduri.ro
@@ -1054,6 +1054,57 @@ namespace
 
         return 0;
     }
+
+    bool QueryVehicleNeon(const void* pVehicle, float* outLeftRgb, float* outRightRgb, float* outIntensity)
+    {
+        if (!pVehicle || !Config::GetEnabled())
+            return false;
+
+        const uint32_t curFrame = *reinterpret_cast<const uint32_t*>(0x00B7CB4C);
+        for (int i = 0; i < g_vehNeonCount; ++i)
+        {
+            const VehicleNeonRecord& rec = g_vehNeons[i];
+            if (rec.pVehicle != pVehicle)
+                continue;
+            if ((curFrame - rec.lastFrame) > 6)
+                return false;
+
+            const bool hasLeft  = (rec.leftModel != 0)  && ((curFrame - rec.leftFrame)  <= 6);
+            const bool hasRight = (rec.rightModel != 0) && ((curFrame - rec.rightFrame) <= 6);
+            if (!hasLeft && !hasRight)
+                return false;
+
+            const int16_t leftId  = hasLeft  ? rec.leftModel  : rec.rightModel;
+            const int16_t rightId = hasRight ? rec.rightModel : rec.leftModel;
+            const RgbColor colL = GetNeonColor(leftId);
+            const RgbColor colR = GetNeonColor(rightId);
+
+            if (outLeftRgb)
+            {
+                outLeftRgb[0] = colL.r / 255.0f;
+                outLeftRgb[1] = colL.g / 255.0f;
+                outLeftRgb[2] = colL.b / 255.0f;
+            }
+            if (outRightRgb)
+            {
+                outRightRgb[0] = colR.r / 255.0f;
+                outRightRgb[1] = colR.g / 255.0f;
+                outRightRgb[2] = colR.b / 255.0f;
+            }
+            if (outIntensity)
+            {
+                *outIntensity = std::clamp(Config::GetBrightness(), 0.20f, 1.80f);
+            }
+            return true;
+        }
+        return false;
+    }
+}
+
+extern "C" __declspec(dllexport) bool __cdecl Moduri_GetVehicleNeon(
+    const void* pVehicle, float* outLeftRgb, float* outRightRgb, float* outIntensity)
+{
+    return QueryVehicleNeon(pVehicle, outLeftRgb, outRightRgb, outIntensity);
 }
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)

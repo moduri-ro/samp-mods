@@ -3331,6 +3331,8 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
             float4 psCarsZ[6]:register(c20);    // x=minZ, y=maxZ, z=centerZ, w=0
             float4 psBonesA[12]:register(c26);  // xyz=bone segment start, w=radius (>0 active)
             float4 psBonesB[12]:register(c38);  // xyz=bone segment end, w=end radius
+            float4 psCarsNeonL[6]:register(c50);// rgb=left neon, w=neon intensity (>0 active)
+            float4 psCarsNeonR[6]:register(c56);// rgb=right neon, w=headlight intensity (>0 active)
 
             float evalBoneSeg(float3 wPos, float4 a, float4 b, float3 sunDir) {
                 float topZ = max(a.z, b.z);
@@ -3469,6 +3471,33 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
                     float m=tex2D(shadowTex,uv).r;
                     snow.rgb*=lerp(1.0 - psParams.z, 1.0, saturate(m));
                 }
+                float3 carLight = 0.0;
+                [unroll] for (int k = 0; k < 6; ++k) {
+                    float hasN = psCarsNeonL[k].w;
+                    float hasH = psCarsNeonR[k].w;
+                    [branch] if (psCarsPos[k].w > 0.0 && (hasN > 0.01 || hasH > 0.01)) {
+                        float2 rel = wPos.xy - psCarsPos[k].xy;
+                        float2 lp = float2(dot(rel, psCarsAxis[k].xy), dot(rel, psCarsAxis[k].zw));
+                        [branch] if (hasN > 0.01 && abs(wPos.z - psCarsZ[k].z) < 2.2) {
+                            float lonMask = 1.0 - smoothstep(psCarsPos[k].w * 0.56, psCarsPos[k].w * 0.78, abs(lp.y));
+                            float latOut = max(0.0, abs(lp.x) - psCarsPos[k].z * 0.90);
+                            float neonFalloff = exp(-latOut * 5.2) * (1.0 - smoothstep(0.22, 0.40, latOut)) * lonMask;
+                            float sideT = saturate(lp.x / max(0.25, psCarsPos[k].z) * 0.5 + 0.5);
+                            float3 nCol = lerp(psCarsNeonL[k].rgb, psCarsNeonR[k].rgb, sideT);
+                            carLight += nCol * (neonFalloff * hasN * 0.45);
+                        }
+                        [branch] if (hasH > 0.01 && abs(wPos.z - psCarsZ[k].z) < 3.5) {
+                            float fwd = lp.y - psCarsPos[k].w * 0.65;
+                            if (fwd > 0.0 && fwd < 24.0) {
+                                float coneHalfW = psCarsPos[k].z * 1.15 + fwd * 0.46;
+                                float lat = saturate(1.0 - smoothstep(coneHalfW * 0.42, coneHalfW, abs(lp.x)));
+                                float lon = pow(1.0 - fwd / 24.0, 1.55) * smoothstep(0.0, 0.55, fwd);
+                                carLight += float3(1.0, 0.96, 0.86) * (lat * lon * hasH * 0.40);
+                            }
+                        }
+                    }
+                }
+                snow.rgb += carLight * (1.0 - 0.45 * saturate(dot(snow.rgb, float3(0.333, 0.333, 0.333))));
                 return float4(snow.rgb,alpha);
             }
         )";
@@ -3557,6 +3586,19 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
     float psCarsZ[6][4]{};
     float psBonesA[12][4]{};
     float psBonesB[12][4]{};
+    float psCarsNeonL[6][4]{};
+    float psCarsNeonR[6][4]{};
+    using GetVehNeonFn = bool(__cdecl*)(const void*, float*, float*, float*);
+    static GetVehNeonFn s_getVehNeon = nullptr;
+    static DWORD s_lastNeonProbe = 0;
+    if (!s_getVehNeon) {
+        DWORD nowTick = GetTickCount();
+        if (nowTick - s_lastNeonProbe > 2000) {
+            s_lastNeonProbe = nowTick;
+            if (HMODULE hNeon = GetModuleHandleA("Neon.asi"))
+                s_getVehNeon = reinterpret_cast<GetVehNeonFn>(GetProcAddress(hNeon, "Moduri_GetVehicleNeon"));
+        }
+    }
     if (activeMode == 1) {
         int np = 0;
         if (auto* pl = FindPlayerPed(); pl && pl->m_matrix && !pl->bInVehicle) {
@@ -3616,6 +3658,8 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
                 ++np;
             }
         }
+    }
+    {
         int nc = 0;
         if (auto* vpool = CPools::ms_pVehiclePool) {
             struct NearCar { CVehicle* v; float d2; };
@@ -3642,6 +3686,15 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
                 psCarsPos[nc][0] = vp3.x; psCarsPos[nc][1] = vp3.y; psCarsPos[nc][2] = hw; psCarsPos[nc][3] = hl;
                 psCarsAxis[nc][0] = r.x; psCarsAxis[nc][1] = r.y; psCarsAxis[nc][2] = f.x; psCarsAxis[nc][3] = f.y;
                 psCarsZ[nc][0] = zMin; psCarsZ[nc][1] = zMax; psCarsZ[nc][2] = vp3.z; psCarsZ[nc][3] = 0.f;
+
+                float lRgb[3]{}, rRgb[3]{}, neonInt = 0.f;
+                if (s_getVehNeon && s_getVehNeon(v, lRgb, rRgb, &neonInt)) {
+                    psCarsNeonL[nc][0] = lRgb[0]; psCarsNeonL[nc][1] = lRgb[1]; psCarsNeonL[nc][2] = lRgb[2]; psCarsNeonL[nc][3] = neonInt;
+                    psCarsNeonR[nc][0] = rRgb[0]; psCarsNeonR[nc][1] = rRgb[1]; psCarsNeonR[nc][2] = rRgb[2];
+                }
+                bool lightsOn = (v->m_nVehicleSubClass != VEHICLE_BMX) && (v->m_fHealth > 0.f) &&
+                                ((v->bLightsOn || v->m_nOverrideLights == 2) && v->m_nOverrideLights != 1);
+                psCarsNeonR[nc][3] = lightsOn ? 1.f : 0.f;
                 ++nc;
             }
         }
@@ -3666,6 +3719,8 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
         FAILED(dev->SetPixelShaderConstantF(20,&psCarsZ[0][0],6)) ||
         FAILED(dev->SetPixelShaderConstantF(26,&psBonesA[0][0],12)) ||
         FAILED(dev->SetPixelShaderConstantF(38,&psBonesB[0][0],12)) ||
+        FAILED(dev->SetPixelShaderConstantF(50,&psCarsNeonL[0][0],6)) ||
+        FAILED(dev->SetPixelShaderConstantF(56,&psCarsNeonR[0][0],6)) ||
         FAILED(dev->SetFVF(D3DFVF_XYZ|D3DFVF_NORMAL|D3DFVF_DIFFUSE|D3DFVF_TEX1)) ||
         FAILED(dev->SetPixelShader(snowPS))) {
         saved->Apply();
