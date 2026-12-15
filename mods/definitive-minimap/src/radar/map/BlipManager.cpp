@@ -205,10 +205,71 @@ namespace
     static RwTexture*       s_savedSprites[BlipManager::MAX_BLIP_ID + 1]{};
     static bool             s_replacedSprites[BlipManager::MAX_BLIP_ID + 1]{};
 
+    struct CachedBlipPixels
+    {
+        int w = 0;
+        int h = 0;
+        std::vector<uint32_t> bgra;
+    };
     static LPDIRECT3DDEVICE9 s_cachedBlipDevice = nullptr;
-    static LPDIRECT3DTEXTURE9 s_cachedStockTextures[BlipManager::MAX_BLIP_ID + 1] = {};
+    static CachedBlipPixels s_cachedPixels[BlipManager::MAX_BLIP_ID + 1];
     static bool s_cachedSpriteDeIcons = true;
     static bool s_cachedSpriteGta6Centre = false;
+    static bool s_cachedPixelsValid = false;
+
+    static LPDIRECT3DTEXTURE9 UploadBgraTexture(LPDIRECT3DDEVICE9 pDevice, int w, int h, const std::vector<uint32_t>& bgra)
+    {
+        if (!pDevice || w <= 0 || h <= 0 || bgra.size() != static_cast<size_t>(w) * static_cast<size_t>(h))
+            return nullptr;
+        LPDIRECT3DTEXTURE9 d3dTex = nullptr;
+        if (FAILED(pDevice->CreateTexture(static_cast<UINT>(w), static_cast<UINT>(h), 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &d3dTex, nullptr)) || !d3dTex)
+            return nullptr;
+        D3DLOCKED_RECT locked{};
+        if (SUCCEEDED(d3dTex->LockRect(0, &locked, nullptr, 0)))
+        {
+            for (int y = 0; y < h; ++y)
+                memcpy(static_cast<uint8_t*>(locked.pBits) + y * locked.Pitch,
+                       bgra.data() + static_cast<size_t>(y) * static_cast<size_t>(w),
+                       static_cast<size_t>(w) * 4);
+            d3dTex->UnlockRect(0);
+        }
+        return d3dTex;
+    }
+
+    static bool ExtractRwTextureBgra(RwTexture* rwTex, CachedBlipPixels& out)
+    {
+        if (!rwTex) return false;
+        RwRaster* raster = RwTextureGetRaster(rwTex);
+        if (!raster) return false;
+        const int w = RwRasterGetWidth(raster);
+        const int h = RwRasterGetHeight(raster);
+        if (w <= 0 || h <= 0) return false;
+        RwImage* img = RwImageCreate(w, h, 32);
+        if (!img) return false;
+        if (!RwImageAllocatePixels(img)) { RwImageDestroy(img); return false; }
+        if (!RwImageSetFromRaster(img, raster)) { RwImageFreePixels(img); RwImageDestroy(img); return false; }
+        out.w = w;
+        out.h = h;
+        out.bgra.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+        RwUInt8* src = RwImageGetPixels(img);
+        const int srcStride = RwImageGetStride(img);
+        for (int y = 0; y < h; ++y)
+        {
+            RwUInt8* row = src + y * srcStride;
+            for (int x = 0; x < w; ++x)
+            {
+                const int off = x * 4;
+                out.bgra[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+                    (static_cast<uint32_t>(row[off + 3]) << 24) |
+                    (static_cast<uint32_t>(row[off + 0]) << 16) |
+                    (static_cast<uint32_t>(row[off + 1]) << 8)  |
+                    static_cast<uint32_t>(row[off + 2]);
+            }
+        }
+        RwImageFreePixels(img);
+        RwImageDestroy(img);
+        return true;
+    }
 
     static RwTexDictionary* EnsureDeTxd()
     {
@@ -259,21 +320,23 @@ bool BlipManager::Initialize()
     if (!m_pAuxTxd)
         m_pAuxTxd = EnsureDeTxd();
 
-    // Restore D3DPOOL_MANAGED blip textures across Alt+Tab (D3D9 Reset)
-    // so we never re-lock RW rasters mid-recovery.
-    if (s_cachedBlipDevice == m_pDevice && m_pDevice)
+    // Restore fresh D3D9 textures from CPU pixel cache after Alt+Tab (D3D9 Reset)
+    // so we neither re-lock RW rasters nor retain pre-Reset texture handles.
+    const bool deIcons = RadarConfig::GetDeIcons();
+    const bool gta6Centre = RadarConfig::IsGta6Shape();
+    if (s_cachedPixelsValid && s_cachedBlipDevice == m_pDevice &&
+        s_cachedSpriteDeIcons == deIcons && s_cachedSpriteGta6Centre == gta6Centre)
     {
+        m_spriteTexDeIcons = deIcons;
+        m_spriteTexGta6Centre = gta6Centre;
         for (int i = 0; i <= MAX_BLIP_ID; ++i)
         {
-            m_stockTextures[i] = s_cachedStockTextures[i];
-            s_cachedStockTextures[i] = nullptr;
+            if (s_cachedPixels[i].w > 0 && s_cachedPixels[i].h > 0)
+                m_stockTextures[i] = UploadBgraTexture(m_pDevice, s_cachedPixels[i].w, s_cachedPixels[i].h, s_cachedPixels[i].bgra);
         }
-        m_spriteTexDeIcons = s_cachedSpriteDeIcons;
-        m_spriteTexGta6Centre = s_cachedSpriteGta6Centre;
     }
     else
     {
-        DestroySharedCache();
         EnsureStockTexturesLoaded();
     }
 
@@ -285,41 +348,22 @@ void BlipManager::DestroySharedCache()
 {
     for (int i = 0; i <= MAX_BLIP_ID; ++i)
     {
-        if (s_cachedStockTextures[i])
-        {
-            s_cachedStockTextures[i]->Release();
-            s_cachedStockTextures[i] = nullptr;
-        }
+        s_cachedPixels[i].w = 0;
+        s_cachedPixels[i].h = 0;
+        s_cachedPixels[i].bgra.clear();
     }
+    s_cachedPixelsValid = false;
     s_cachedBlipDevice = nullptr;
 }
 
 void BlipManager::Shutdown()
 {
-    if (m_pDevice)
+    for (int i = 0; i <= MAX_BLIP_ID; ++i)
     {
-        if (s_cachedBlipDevice && s_cachedBlipDevice != m_pDevice)
-            DestroySharedCache();
-        s_cachedBlipDevice = m_pDevice;
-        s_cachedSpriteDeIcons = m_spriteTexDeIcons;
-        s_cachedSpriteGta6Centre = m_spriteTexGta6Centre;
-        for (int i = 0; i <= MAX_BLIP_ID; ++i)
+        if (m_stockTextures[i])
         {
-            if (s_cachedStockTextures[i] && s_cachedStockTextures[i] != m_stockTextures[i])
-                s_cachedStockTextures[i]->Release();
-            s_cachedStockTextures[i] = m_stockTextures[i];
+            m_stockTextures[i]->Release();
             m_stockTextures[i] = nullptr;
-        }
-    }
-    else
-    {
-        for (int i = 0; i <= MAX_BLIP_ID; ++i)
-        {
-            if (m_stockTextures[i])
-            {
-                m_stockTextures[i]->Release();
-                m_stockTextures[i] = nullptr;
-            }
         }
     }
 
@@ -351,11 +395,34 @@ void BlipManager::EnsureStockTexturesLoaded()
     if (!m_pDevice || !CRadar::RadarBlipSprites)
         return;
     PushDeIcons();
+    const bool deIcons = RadarConfig::GetDeIcons();
+    s_cachedBlipDevice = m_pDevice;
+    s_cachedSpriteDeIcons = deIcons;
+    s_cachedSpriteGta6Centre = RadarConfig::IsGta6Shape();
     for (int i = 0; i <= MAX_BLIP_ID; ++i)
     {
+        if (i == RADAR_SPRITE_LIGHT || i == RADAR_SPRITE_RUNWAY)
+            continue;
         if (!m_stockTextures[i])
             GetOwnedSpriteTexture(i);
+        if (i == RADAR_SPRITE_CENTRE && s_cachedSpriteGta6Centre)
+        {
+            // Upload directly from GTA6 centre generator on restore; mark w=0 so GetOwnedSpriteTexture handles it.
+            s_cachedPixels[i].w = 0;
+            s_cachedPixels[i].h = 0;
+            s_cachedPixels[i].bgra.clear();
+            continue;
+        }
+        RwTexture* rwTex = CRadar::RadarBlipSprites ? CRadar::RadarBlipSprites[i].m_pTexture : nullptr;
+        if (!rwTex && deIcons && m_pAuxTxd)
+        {
+            char texName[16];
+            sprintf_s(texName, "%d", i);
+            rwTex = RwTexDictionaryFindNamedTexture(m_pAuxTxd, texName);
+        }
+        ExtractRwTextureBgra(rwTex, s_cachedPixels[i]);
     }
+    s_cachedPixelsValid = true;
     PopDeIcons();
 }
 
