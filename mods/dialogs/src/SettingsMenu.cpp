@@ -6,7 +6,7 @@
 #include "ModuriNav.h"
 #include "ModuriWelcome.h"
 #include "SampUtils.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include "RenderWare.h"
 #include "CPad.h"
 #include <algorithm>
@@ -550,9 +550,7 @@ void SettingsMenu::Process()
 
     SampUtils::ToggleCursor(true);
     SampUtils::FreezeGameControls(true);
-    CPad* pad = CPad::GetPad(0);
-    if (pad)
-        pad->DisablePlayerControls = 1;
+    // Rely on SA-MP SetCursorMode(2) instead of DisablePlayerControls so driving cars coast naturally.
     CPad::NewMouseControllerState.x = 0.0f;
     CPad::NewMouseControllerState.y = 0.0f;
     CPad::NewMouseControllerState.z = 0.0f;

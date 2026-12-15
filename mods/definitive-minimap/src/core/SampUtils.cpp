@@ -497,8 +497,8 @@ void SampUtils::FreezeGameControls(bool freeze)
 {
     __try
     {
-        // Pad[0] DisablePlayerControls (0xB73458 + 0x10E)
-        *reinterpret_cast<unsigned short*>(0xB73458 + 0x10E) = freeze ? 1 : 0;
+        // Rely on SA-MP SetCursorMode(2) instead of DisablePlayerControls so driving cars coast naturally.
+        (void)freeze;
 
         if (freeze)
         {

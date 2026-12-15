@@ -2,7 +2,7 @@
 #include "Config.h"
 #include "MapOverlay.h"
 #include "SampUtils.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include "ModuriNav.h"
 #include "ModuriWelcome.h"
 #include "MenuIcons.h"
@@ -32,7 +32,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // SnowyMoon HUD Mods Menu Palette (1:1 with HTML Spec)
+    // SnowyMoon / Claude Design HUD Mods Menu Palette (1:1 with HTML Spec)
     constexpr DWORD COL_BG          = D3DCOLOR_ARGB(245, 14, 15, 22);     // #0e0f16
     constexpr DWORD COL_BTN         = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509
     constexpr DWORD COL_BTN_H       = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151f
@@ -878,8 +878,7 @@ void SettingsMenu::Process()
     }
 
     SampUtils::ToggleCursor(true);
-    CPad* pad = CPad::GetPad(0);
-    if (pad) pad->DisablePlayerControls = 1;
+    // Rely on SA-MP SetCursorMode(2) instead of DisablePlayerControls so driving cars coast naturally.
     CPad::NewMouseControllerState.x = 0.0f;
     CPad::NewMouseControllerState.y = 0.0f;
     CPad::NewMouseControllerState.z = 0.0f;

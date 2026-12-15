@@ -2,7 +2,7 @@
 #include "Config.h"
 #include "CardHud.h"
 #include "SampUtils.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include "ModuriNav.h"
 #include "ModuriWelcome.h"
 #include "MenuIcons.h"
@@ -40,7 +40,7 @@ namespace
     };
     constexpr DWORD FVF_TEX2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
 
-    // Exact 1:1 SnowyMoon Compact Tokens:
+    // Exact 1:1 Claude Design / SnowyMoon Compact Tokens:
     // --bg:#0b0b12; --btn:#050509; --btn-h:#15151f; --border:#23232f;
     // --text:#e8e8f0; --muted:#9a9ab0; --thumb:#3b3b5e; --thumb-h:#4a4a78; --accent:#8b5cf6;
     constexpr DWORD COL_WIN_BG    = D3DCOLOR_ARGB(252, 14, 15, 22);     // #0B0B12 / #0E0F16 Window Bg
@@ -765,11 +765,7 @@ void SettingsMenu::Process()
         s_lastCursorSync = now;
         SampUtils::ToggleCursor(true);
     }
-    CPad* pad = CPad::GetPad(0);
-    if (pad)
-    {
-        pad->DisablePlayerControls = 1;
-    }
+    // Rely on SA-MP SetCursorMode(2) instead of DisablePlayerControls so driving cars coast naturally.
     CPad::NewMouseControllerState.x = 0.0f;
     CPad::NewMouseControllerState.y = 0.0f;
     CPad::NewMouseControllerState.z = 0.0f;

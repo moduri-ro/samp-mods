@@ -389,8 +389,7 @@ void SampUtils::FreezeGameControls(bool freeze)
 {
     __try
     {
-        // GTA SA CPad::GetPad(0)->DisablePlayerControls (0x00B73458 + 0x10A)
-        *reinterpret_cast<uint8_t*>(0x00B73458 + 0x10A) = freeze ? 1 : 0;
+        // Rely on SA-MP SetCursorMode(2) instead of DisablePlayerControls so driving cars coast naturally.
 
         // Clear CPad::NewMouseControllerState (0x00B73418)
         if (freeze)
