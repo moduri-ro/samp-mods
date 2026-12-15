@@ -26,6 +26,7 @@ public:
 
     bool Initialize();
     void Shutdown();
+    static void DestroySharedCache();
 
     LPDIRECT3DTEXTURE9 GetStockSpriteTexture(int spriteId);
     LPDIRECT3DTEXTURE9 GetOwnedSpriteTexture(int spriteId);

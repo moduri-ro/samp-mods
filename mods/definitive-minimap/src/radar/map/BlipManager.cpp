@@ -205,6 +205,11 @@ namespace
     static RwTexture*       s_savedSprites[BlipManager::MAX_BLIP_ID + 1]{};
     static bool             s_replacedSprites[BlipManager::MAX_BLIP_ID + 1]{};
 
+    static LPDIRECT3DDEVICE9 s_cachedBlipDevice = nullptr;
+    static LPDIRECT3DTEXTURE9 s_cachedStockTextures[BlipManager::MAX_BLIP_ID + 1] = {};
+    static bool s_cachedSpriteDeIcons = true;
+    static bool s_cachedSpriteGta6Centre = false;
+
     static RwTexDictionary* EnsureDeTxd()
     {
         if (!s_deTxd && !s_deTxdAttempted)
@@ -254,18 +259,67 @@ bool BlipManager::Initialize()
     if (!m_pAuxTxd)
         m_pAuxTxd = EnsureDeTxd();
 
+    // Restore D3DPOOL_MANAGED blip textures across Alt+Tab (D3D9 Reset)
+    // so we never re-lock RW rasters mid-recovery.
+    if (s_cachedBlipDevice == m_pDevice && m_pDevice)
+    {
+        for (int i = 0; i <= MAX_BLIP_ID; ++i)
+        {
+            m_stockTextures[i] = s_cachedStockTextures[i];
+            s_cachedStockTextures[i] = nullptr;
+        }
+        m_spriteTexDeIcons = s_cachedSpriteDeIcons;
+        m_spriteTexGta6Centre = s_cachedSpriteGta6Centre;
+    }
+    else
+    {
+        DestroySharedCache();
+        EnsureStockTexturesLoaded();
+    }
+
     m_bInitialized = true;
     return true;
 }
 
-void BlipManager::Shutdown()
+void BlipManager::DestroySharedCache()
 {
     for (int i = 0; i <= MAX_BLIP_ID; ++i)
     {
-        if (m_stockTextures[i])
+        if (s_cachedStockTextures[i])
         {
-            m_stockTextures[i]->Release();
+            s_cachedStockTextures[i]->Release();
+            s_cachedStockTextures[i] = nullptr;
+        }
+    }
+    s_cachedBlipDevice = nullptr;
+}
+
+void BlipManager::Shutdown()
+{
+    if (m_pDevice)
+    {
+        if (s_cachedBlipDevice && s_cachedBlipDevice != m_pDevice)
+            DestroySharedCache();
+        s_cachedBlipDevice = m_pDevice;
+        s_cachedSpriteDeIcons = m_spriteTexDeIcons;
+        s_cachedSpriteGta6Centre = m_spriteTexGta6Centre;
+        for (int i = 0; i <= MAX_BLIP_ID; ++i)
+        {
+            if (s_cachedStockTextures[i] && s_cachedStockTextures[i] != m_stockTextures[i])
+                s_cachedStockTextures[i]->Release();
+            s_cachedStockTextures[i] = m_stockTextures[i];
             m_stockTextures[i] = nullptr;
+        }
+    }
+    else
+    {
+        for (int i = 0; i <= MAX_BLIP_ID; ++i)
+        {
+            if (m_stockTextures[i])
+            {
+                m_stockTextures[i]->Release();
+                m_stockTextures[i] = nullptr;
+            }
         }
     }
 
@@ -294,6 +348,15 @@ void BlipManager::Shutdown()
 
 void BlipManager::EnsureStockTexturesLoaded()
 {
+    if (!m_pDevice || !CRadar::RadarBlipSprites)
+        return;
+    PushDeIcons();
+    for (int i = 0; i <= MAX_BLIP_ID; ++i)
+    {
+        if (!m_stockTextures[i])
+            GetOwnedSpriteTexture(i);
+    }
+    PopDeIcons();
 }
 
 LPDIRECT3DTEXTURE9 BlipManager::ConvertRwTexture(RwTexture* rwTex)

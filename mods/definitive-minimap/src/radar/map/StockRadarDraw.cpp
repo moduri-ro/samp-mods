@@ -912,7 +912,7 @@ void StockRadarDraw::Draw(bool gangOverlay, bool gangInMenu)
     // Call the live trampoline so stock DrawBlips + AFTER callbacks run.
     if (FrontEndMenuManager.m_bDrawRadarOrMap)
         RadarOverlayCompat::InvokePauseMapBlips();
-    else if (!(UsesCanvasBlipProjection() && RadarConfig::GetRadar3D()))
+    else if (!UsesCanvasBlipProjection())
         RadarOverlayCompat::InvokeHudBlips();
 
     // Legends + waypoint: HUD above border (Inside+Orbit). Indicators: HUD on Orbit only.

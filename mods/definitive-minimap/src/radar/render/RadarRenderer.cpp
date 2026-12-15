@@ -853,7 +853,7 @@ LPDIRECT3DTEXTURE9 RadarRenderer::GetBlipRenderTargetTexture() const
 
 static bool UsesCircularBlipRenderTarget()
 {
-    return RadarConfig::GetRadar3D() && GameState::ShouldDrawRadarMap();
+    return GameState::ShouldDrawRadarMap();
 }
 
 void RadarRenderer::RenderBlipRenderTarget(float circleX, float circleY, float sizeX, float sizeY, bool previewPedOnly)

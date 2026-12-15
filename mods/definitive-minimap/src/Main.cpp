@@ -9,6 +9,7 @@
 #include "pch.h"
 #include "Config.h"
 #include "Radar.h"
+#include "BlipManager.h"
 #include "GpsRender.h"
 #include "GameState.h"
 #include "SettingsMenu.h"
@@ -110,6 +111,7 @@ private:
         m_initFailed = false;
         m_radarHook.reset();
         m_radar.Shutdown();
+        BlipManager::DestroySharedCache();
     }
 
     static void __cdecl DrawRadar_Detour()
