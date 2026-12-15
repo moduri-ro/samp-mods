@@ -1081,6 +1081,27 @@ void RadarRenderer::RenderRadarOverlays(float circleX, float circleY, float size
         m_pDraw->dxDrawRectangle(stripX + stripWidth * 0.85f, progressBarY, stripWidth * 1.3f, stripWidth * 0.2f, tocolor(255, 255, 255, 225));
     }
 
+    if (m_pBlipManager && m_pCameraController && !m_bSettingsPreview && drawRim)
+    {
+        BlipManager::PushDeIcons();
+        LPDIRECT3DTEXTURE9 northTex = m_pBlipManager->GetOwnedSpriteTexture(RADAR_SPRITE_NORTH);
+        BlipManager::PopDeIcons();
+        if (northTex)
+        {
+            const float northMarkerSize = CalculateBlipSize(28.0f);
+            const float centerX = circleX + sizeX * 0.5f;
+            const float centerY = circleY + sizeY * 0.5f;
+            float halfX = 0.0f, halfY = 0.0f;
+            RadarGeometry::GetRadarHalfExtents(sizeX, sizeY, MathUtils::ScaleRadarLength((float)RadarConfig::GetBorderThickness()), m_bRadarShapeCircle, halfX, halfY);
+            const CameraController::CameraState& camState = m_pCameraController->GetState();
+            const float northAngle = -camState.yaw - D3DX_PI * 0.5f;
+            float northCenterX = 0.0f, northCenterY = 0.0f;
+            RadarGeometry::PointOnOrbitEdge(centerX, centerY, halfX, halfY, cosf(northAngle), sinf(northAngle), !m_bRadarShapeCircle, northCenterX, northCenterY);
+            const float half = northMarkerSize * 0.5f;
+            dxDrawImage2D(northCenterX - half, northCenterY - half, northMarkerSize, northMarkerSize, northTex, 0xFFFFFFFF);
+        }
+    }
+
 #ifdef _DEBUG
     // Overlay (font outlines) is optional — hold F3. Was a steady Debug FPS tax.
     if (GetAsyncKeyState(VK_F3) & 0x8000)
@@ -1094,22 +1115,6 @@ void RadarRenderer::RenderRadarSprites(float circleX, float circleY, float sizeX
     RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &savedRwRaster);
     StockRadarDraw::SanitizeDrawState();
     BlipManager::PushDeIcons();
-
-    if (m_pCameraController && CRadar::RadarBlipSprites && !m_bSettingsPreview)
-    {
-        float northMarkerSize = CalculateBlipSize(28.0f);
-        float centerX = circleX + sizeX * 0.5f, centerY = circleY + sizeY * 0.5f;
-        float halfX, halfY;
-        RadarGeometry::GetRadarHalfExtents(sizeX, sizeY, MathUtils::ScaleRadarLength((float)RadarConfig::GetBorderThickness()), m_bRadarShapeCircle, halfX, halfY);
-        const CameraController::CameraState& camState = m_pCameraController->GetState();
-        float northAngle = -camState.yaw - D3DX_PI * 0.5f;
-        float northCenterX, northCenterY;
-        RadarGeometry::PointOnOrbitEdge(centerX, centerY, halfX, halfY, cosf(northAngle), sinf(northAngle), !m_bRadarShapeCircle, northCenterX, northCenterY);
-        const float half = northMarkerSize * 0.5f;
-        CRadar::RadarBlipSprites[RADAR_SPRITE_NORTH].Draw(
-            CRect(northCenterX - half, northCenterY - half, northCenterX + half, northCenterY + half),
-            CRGBA(255, 255, 255, 255));
-    }
 
     if (m_pBlipManager && !m_bSettingsPreview)
     {
