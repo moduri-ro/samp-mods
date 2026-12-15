@@ -3,6 +3,7 @@
 #include "Logger.h"
 #include "PerfLog.h"
 #include "CClock.h"
+#include "RenderWare.h"
 #include <cstdint>
 #include <vector>
 #include <safetyhook.hpp>
@@ -679,6 +680,9 @@ static DWORD s_lastHookClockTick = 0;
 static DWORD s_lastHookDateTick = 0;
 static DWORD s_lastHookSecondsTick = 0;
 static std::string s_serverClockSourceDesc = "None";
+static safetyhook::InlineHook s_hookCTextDrawDraw;
+static safetyhook::InlineHook s_hookCFontPrintString;
+static DWORD s_lastFontClockTick = 0;
 
 static std::string s_lastObservedMinuteStr;
 static DWORD s_minuteChangeTick = 0;
@@ -1169,13 +1173,67 @@ static void __fastcall Hooked_CTextDraw_Draw(void* pThis, void* /*edx*/)
     }
 
     PerfLog::AddTicks(PerfLog::g_acc.tdHook, tdStart);
-    s_origCTextDrawDraw(pThis);
+    if (s_hookCTextDrawDraw)
+        s_hookCTextDrawDraw.thiscall<void>(pThis);
+    else if (s_origCTextDrawDraw)
+        s_origCTextDrawDraw(pThis);
+}
+
+static void __cdecl Hooked_CFont_PrintString(float x, float y, const char* text)
+{
+    const DWORD now = GetTickCount();
+    const bool tdHookActive = (s_lastHookClockTick != 0 && (now - s_lastHookClockTick) < 2000);
+    if (!tdHookActive && text && text[0] != '\0' &&
+        RsGlobal.maximumWidth > 0 && RsGlobal.maximumHeight > 0 &&
+        x >= static_cast<float>(RsGlobal.maximumWidth) * 0.55f &&
+        y <= static_cast<float>(RsGlobal.maximumHeight) * 0.25f)
+    {
+        char clean[64] = { 0 };
+        if (CleanSampTimeString(text, clean, sizeof(clean)) && clean[0] != '\0')
+        {
+            const bool isClock = IsClockPattern(clean);
+            const bool isDate  = !isClock && IsDatePattern(clean);
+            const bool isSec   = !isClock && !isDate && (clean[0] == ':' || (s_lastFontClockTick != 0 && (now - s_lastFontClockTick) < 3000)) && IsSecondsPattern(clean);
+            const bool shouldSuppress = Config::IsEnabled() && Config::HideServerClock();
+
+            if (isClock)
+            {
+                TrackMinuteRollover(clean);
+                s_hookClockTime = clean;
+                s_serverClockSourceDesc = "CFont";
+                s_lastFontClockTick = now;
+                if (shouldSuppress) return;
+            }
+            else if (isDate)
+            {
+                s_hookClockDate = clean;
+                s_lastFontClockTick = now;
+                if (shouldSuppress) return;
+            }
+            else if (isSec)
+            {
+                const char* pSec = clean;
+                if (pSec[0] == ':') pSec++;
+                s_hookSeconds = pSec;
+                s_lastHookSecondsTick = now;
+                if (shouldSuppress) return;
+            }
+        }
+    }
+    if (s_hookCFontPrintString)
+        s_hookCFontPrintString.ccall<void>(x, y, text);
 }
 
 void SampUtils::InstallTextDrawHooks()
 {
     static bool s_hookInstalled = false;
     if (s_hookInstalled) return;
+
+    if (!s_hookCFontPrintString)
+    {
+        s_hookCFontPrintString = safetyhook::create_inline(
+            reinterpret_cast<void*>(0x71A700), Hooked_CFont_PrintString);
+    }
 
     HMODULE hSamp = GetModuleHandleA("samp.dll");
     if (!hSamp) return;
@@ -1194,9 +1252,10 @@ void SampUtils::InstallTextDrawHooks()
     if (IsBadReadPtr(reinterpret_cast<void*>(poolDrawAddr), 64))
         return;
 
-    // Locate the 0xE8 (CALL rel32) inside CTextDrawPool::Draw
+    // Skip 5-byte JMP at poolDrawAddr if another plugin (e.g. SA-MP Addon) hooked CTextDrawPool::Draw
+    const uintptr_t startOff = (*reinterpret_cast<uint8_t*>(poolDrawAddr) == 0xE9) ? 5 : 0;
     uintptr_t callSite = 0;
-    for (uintptr_t i = 0; i < 64; ++i)
+    for (uintptr_t i = startOff; i < 64; ++i)
     {
         if (*reinterpret_cast<uint8_t*>(poolDrawAddr + i) == 0xE8)
         {
@@ -1208,24 +1267,23 @@ void SampUtils::InstallTextDrawHooks()
     if (!callSite)
     {
         Log("[CardHUD] Could not find CALL in CTextDrawPool::Draw at 0x%p\n", (void*)poolDrawAddr);
+        s_hookInstalled = true;
         return;
     }
 
     int32_t origRel = *reinterpret_cast<int32_t*>(callSite + 1);
     s_origCTextDrawDraw = reinterpret_cast<CTextDraw_Draw_fn>(callSite + 5 + origRel);
 
-    DWORD oldProtect;
-    if (VirtualProtect(reinterpret_cast<void*>(callSite), 5, PAGE_EXECUTE_READWRITE, &oldProtect))
+    if (!s_hookCTextDrawDraw)
     {
-        uintptr_t newRel = reinterpret_cast<uintptr_t>(Hooked_CTextDraw_Draw) - (callSite + 5);
-        *reinterpret_cast<uint8_t*>(callSite) = 0xE8;
-        *reinterpret_cast<uint32_t*>(callSite + 1) = static_cast<uint32_t>(newRel);
-        VirtualProtect(reinterpret_cast<void*>(callSite), 5, oldProtect, &oldProtect);
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(callSite), 5);
-
+        s_hookCTextDrawDraw = safetyhook::create_inline(
+            reinterpret_cast<void*>(s_origCTextDrawDraw), Hooked_CTextDraw_Draw);
+    }
+    if (s_hookCTextDrawDraw)
+    {
         s_hookInstalled = true;
-        Log("[CardHUD] Successfully hooked CTextDraw::Draw at callsite 0x%p (orig: 0x%p)!\n",
-            (void*)callSite, (void*)s_origCTextDrawDraw);
+        Log("[CardHUD] Successfully hooked CTextDraw::Draw at 0x%p (callsite 0x%p)!\n",
+            (void*)s_origCTextDrawDraw, (void*)callSite);
     }
 }
 
@@ -1440,8 +1498,10 @@ void SampUtils::GetAndSuppressServerClock(bool suppress, std::string& outTime, s
     InstallTextDrawHooks();
 
     const DWORD now = GetTickCount();
-    const bool hasHookTime = (s_lastHookClockTick != 0 && (now - s_lastHookClockTick) < 120000);
-    const bool hasHookDate = (s_lastHookDateTick != 0 && (now - s_lastHookDateTick) < 120000);
+    const bool hasHookTime = ((s_lastHookClockTick != 0 && (now - s_lastHookClockTick) < 120000) ||
+                              (s_lastFontClockTick != 0 && (now - s_lastFontClockTick) < 120000));
+    const bool hasHookDate = ((s_lastHookDateTick != 0 && (now - s_lastHookDateTick) < 120000) ||
+                              (s_lastFontClockTick != 0 && (now - s_lastFontClockTick) < 120000));
 
     if (hasHookTime && !s_hookClockTime.empty())
     {
