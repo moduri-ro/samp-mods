@@ -1029,7 +1029,10 @@ static void __fastcall Hooked_CTextDraw_Draw(void* pThis, void* /*edx*/)
     if (!rawSrc)
     {
         PerfLog::AddTicks(PerfLog::g_acc.tdHook, tdStart);
-        s_origCTextDrawDraw(pThis);
+        if (s_hookCTextDrawDraw)
+            s_hookCTextDrawDraw.thiscall<void>(pThis);
+        else if (s_origCTextDrawDraw)
+            s_origCTextDrawDraw(pThis);
         return;
     }
 
