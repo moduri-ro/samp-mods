@@ -2,7 +2,7 @@
 #include "Config.h"
 #include "SettingsMenu.h"
 #include "SampUtils.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include "EmbeddedFpsFont.h"
 #include "WinterFistArt.h"
 #include "ModuriWelcome.h"
@@ -4222,7 +4222,7 @@ void CardHud::RecordFpsFrame()
 
     s_frameTicks.push_back(now);
 
-    // 1.0-second sliding QPC window matching RTSS / MSI Afterburner frame rate measurement
+    // 1.0-second sliding QPC window matching RTSS / MSI Afterburner / SkyGFX frame rate measurement
     const LONGLONG windowTicks = s_freq.QuadPart;
     while (s_frameTicks.size() > 2 && (now - s_frameTicks.front()) > windowTicks)
     {
@@ -5459,6 +5459,7 @@ void CardHud::Render()
     Update();
 
     if (!Config::IsEnabled()) return;
+    if (!SettingsMenu::IsOpen() && SettingsMenu::IsOtherModMenuOpen()) return;
 
     CPlayerPed* pPed = FindPlayerPed(0);
     if (!pPed) return;

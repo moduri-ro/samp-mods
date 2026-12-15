@@ -887,19 +887,18 @@ static bool IsSpeedoTextDraw(const char* cleaned, float tdX, float tdY, uintptr_
     return false;
 }
 
-typedef void (__thiscall *CTextDraw_Draw_fn)(void* pThis);
-static CTextDraw_Draw_fn s_origCTextDrawDraw = nullptr;
+static safetyhook::InlineHook s_hookCTextDrawDraw;
 
 static void __fastcall Hooked_CTextDraw_Draw(void* pThis, void* /*edx*/)
 {
-    if (!pThis || !s_origCTextDrawDraw)
+    if (!pThis || !s_hookCTextDrawDraw)
         return;
 
     CVehicle* pVeh = FindPlayerVehicle(-1, false);
     if (!pVeh)
     {
         SampUtils::RestoreAllTextDrawCoords();
-        s_origCTextDrawDraw(pThis);
+        s_hookCTextDrawDraw.thiscall<void>(pThis);
         return;
     }
 
@@ -938,7 +937,7 @@ static void __fastcall Hooked_CTextDraw_Draw(void* pThis, void* /*edx*/)
         }
     }
 
-    s_origCTextDrawDraw(pThis);
+    s_hookCTextDrawDraw.thiscall<void>(pThis);
 }
 
 void SampUtils::InstallTextDrawHooks()
@@ -963,9 +962,11 @@ void SampUtils::InstallTextDrawHooks()
     if (IsBadReadPtr(reinterpret_cast<void*>(poolDrawAddr), 64))
         return;
 
-    // Locate the 0xE8 (CALL rel32) inside CTextDrawPool::Draw
+    // Locate the 0xE8 (CALL rel32) inside CTextDrawPool::Draw -> CTextDraw::Draw.
+    // Skip an initial 5-byte 0xE9 JMP if SAMP Addon / another plugin hooked CTextDrawPool::Draw.
+    uintptr_t startOff = (*reinterpret_cast<uint8_t*>(poolDrawAddr) == 0xE9) ? 5 : 0;
     uintptr_t callSite = 0;
-    for (uintptr_t i = 0; i < 64; ++i)
+    for (uintptr_t i = startOff; i < 64; ++i)
     {
         if (*reinterpret_cast<uint8_t*>(poolDrawAddr + i) == 0xE8)
         {
@@ -978,20 +979,16 @@ void SampUtils::InstallTextDrawHooks()
         return;
 
     int32_t origRel = *reinterpret_cast<int32_t*>(callSite + 1);
-    s_origCTextDrawDraw = reinterpret_cast<CTextDraw_Draw_fn>(callSite + 5 + origRel);
+    uintptr_t ctextDrawDrawAddr = callSite + 5 + origRel;
+    if (IsBadReadPtr(reinterpret_cast<void*>(ctextDrawDrawAddr), 16))
+        return;
 
-    DWORD oldProtect;
-    if (VirtualProtect(reinterpret_cast<void*>(callSite), 5, PAGE_EXECUTE_READWRITE, &oldProtect))
+    s_hookCTextDrawDraw = safetyhook::create_inline(reinterpret_cast<void*>(ctextDrawDrawAddr), Hooked_CTextDraw_Draw);
+    if (s_hookCTextDrawDraw)
     {
-        uintptr_t newRel = reinterpret_cast<uintptr_t>(Hooked_CTextDraw_Draw) - (callSite + 5);
-        *reinterpret_cast<uint8_t*>(callSite) = 0xE8;
-        *reinterpret_cast<uint32_t*>(callSite + 1) = static_cast<uint32_t>(newRel);
-        VirtualProtect(reinterpret_cast<void*>(callSite), 5, oldProtect, &oldProtect);
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(callSite), 5);
-
         s_hookInstalled = true;
         char msg[256];
-        sprintf_s(msg, "[Speedometer] Installed CTextDraw::Draw hook at 0x%p (orig: 0x%p)!", (void*)callSite, (void*)s_origCTextDrawDraw);
+        sprintf_s(msg, "[Speedometer] Installed CTextDraw::Draw inline hook at 0x%p (callSite: 0x%p)!", (void*)ctextDrawDrawAddr, (void*)callSite);
         PerfScope::LogMessage(msg);
     }
 }

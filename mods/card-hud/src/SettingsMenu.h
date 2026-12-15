@@ -13,6 +13,7 @@ public:
     static void Open(float x = -1.0f, float y = -1.0f);
     static void Close();
     static bool IsOpen();
+    static bool IsOtherModMenuOpen();
     static void GetPosition(float& x, float& y);
     static void SetPosition(float x, float y);
 

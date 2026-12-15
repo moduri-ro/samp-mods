@@ -74,6 +74,7 @@ namespace
     std::string g_toastText = "";
     DWORD g_toastTick = 0;
     int g_activeSlider = 0;
+    bool g_sliderDirty = false;
     IDirect3DStateBlock9* g_pMenuStateBlock = nullptr;
 
     void ReleaseMenuStateBlock()
@@ -442,6 +443,11 @@ bool SettingsMenu::IsOpen()
     return s_opened;
 }
 
+bool SettingsMenu::IsOtherModMenuOpen()
+{
+    return ModuriNav::IsAnyMenuOpen(ModuriNav::ModuriTab::Hud);
+}
+
 void SettingsMenu::Toggle()
 {
     if (s_opened)
@@ -476,6 +482,11 @@ void SettingsMenu::Close()
 {
     if (s_opened)
     {
+        if (g_sliderDirty)
+        {
+            g_sliderDirty = false;
+            Config::Save();
+        }
         s_opened = false;
         g_activeDropdown.id = 0;
         g_activeSlider = 0;
@@ -1041,17 +1052,26 @@ void SettingsMenu::Render()
 
         float curOffX = Config::GetOffsetX();
         if (DrawSnowySlider(pDevice, s_pFont, "Position X", col1X, c1y, pageWidth, btnH, 0.0f, 300.0f, curOffX, "%.0f px", mouseX, mouseY, uiDown, uiClicked, 2))
+        {
             Config::SetOffsetX(curOffX, false);
+            g_sliderDirty = true;
+        }
         c1y += btnH + gap;
 
         float curOffY = Config::GetOffsetY();
         if (DrawSnowySlider(pDevice, s_pFont, "Position Y", col1X, c1y, pageWidth, btnH, 0.0f, 200.0f, curOffY, "%.0f px", mouseX, mouseY, uiDown, uiClicked, 3))
+        {
             Config::SetOffsetY(curOffY, false);
+            g_sliderDirty = true;
+        }
         c1y += btnH + gap;
 
         float curScale = Config::GetScale();
         if (DrawSnowySlider(pDevice, s_pFont, "Scale", col1X, c1y, pageWidth, btnH, 0.60f, 2.25f, curScale, "%.2fx", mouseX, mouseY, uiDown, uiClicked, 1))
+        {
             Config::SetScale(curScale, false);
+            g_sliderDirty = true;
+        }
         c1y += btnH + gap;
 
         if (curHudStyle == 3)
@@ -1268,12 +1288,18 @@ void SettingsMenu::Render()
 
             float curFpsX = Config::GetFpsOffsetX();
             if (DrawSnowySlider(pDevice, s_pFont, "FPS Pos X", col1X, c2y, pageWidth, btnH, 0.0f, 300.0f, curFpsX, "%.0f px", mouseX, mouseY, uiDown, uiClicked, 4))
+            {
                 Config::SetFpsOffsetX(curFpsX, false);
+                g_sliderDirty = true;
+            }
             c2y += btnH + gap;
 
             float curFpsY = Config::GetFpsOffsetY();
             if (DrawSnowySlider(pDevice, s_pFont, "FPS Pos Y", col1X, c2y, pageWidth, btnH, 0.0f, 200.0f, curFpsY, "%.0f px", mouseX, mouseY, uiDown, uiClicked, 5))
+            {
                 Config::SetFpsOffsetY(curFpsY, false);
+                g_sliderDirty = true;
+            }
         }
 
         // 4. Bottom Action Row (Reset & Close side by side) + Footer
@@ -1281,6 +1307,7 @@ void SettingsMenu::Render()
         const float actionY = pageTop + static_cast<float>(maxRows) * (btnH + gap);
         if (DrawSnowyButton(pDevice, s_pFont, "Reset to Defaults", col1X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked))
         {
+            g_sliderDirty = false;
             Config::ResetToDefaults();
             g_activeDropdown.id = 0;
             ShowToast("Saved");
@@ -1409,6 +1436,13 @@ void SettingsMenu::Render()
         RECT rcToast = { static_cast<LONG>(toastX), static_cast<LONG>(toastY), static_cast<LONG>(toastX + toastW), static_cast<LONG>(toastY + toastH) };
         if (s_pSmallFont)
             ModuriNav::Text(s_pSmallFont,nullptr, g_toastText.c_str(), -1, &rcToast, DT_CENTER | DT_VCENTER | DT_SINGLELINE, COL_TEXT);
+    }
+
+    if (!lmbDown && g_sliderDirty)
+    {
+        g_sliderDirty = false;
+        Config::Save();
+        ShowToast("Saved");
     }
 
     DrawCursor(pDevice, mouseX, mouseY);
