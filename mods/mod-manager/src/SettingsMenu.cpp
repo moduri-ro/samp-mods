@@ -5,10 +5,10 @@
 #include "MenuIcons.h"
 #include "ModLoaderConfig.h"
 #include "ModuriNav.h"
-#include "../../../shared/MenuRows.h"
+#include "../../tools/shared/MenuRows.h"
 #include "SampUtils.h"
 #include "SeasonArt.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -2129,7 +2129,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
         struct HotkeyEntry { const char* k1; const char* k2; const char* title; const char* sub; };
         std::vector<HotkeyEntry> hotkeys;
-        hotkeys.push_back({ "F4",  nullptr, "Reopen mod settings",   "Open last mod menu / close" });
+        hotkeys.push_back({ "/mods", nullptr, "Mod settings menu",   "Open mod settings & commands" });
         hotkeys.push_back({ "=",   nullptr, "Cruise control",        "Hold current vehicle speed" });
         hotkeys.push_back({ "M",   nullptr, "Fullscreen map",        "GPS waypoint, zones & radar view" });
         if (ModuriNav::IsTabAvailable(ModuriNav::ModuriTab::Borderless, activeTab))
