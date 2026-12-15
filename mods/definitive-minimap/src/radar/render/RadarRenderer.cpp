@@ -1092,7 +1092,7 @@ void RadarRenderer::RenderRadarSprites(float circleX, float circleY, float sizeX
 {
     RwRaster* savedRwRaster = nullptr;
     RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &savedRwRaster);
-    StockRadarDraw::SyncRwSpritePipeline();
+    StockRadarDraw::SanitizeDrawState();
     BlipManager::PushDeIcons();
 
     if (m_pCameraController && CRadar::RadarBlipSprites && !m_bSettingsPreview)
