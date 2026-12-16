@@ -16,8 +16,8 @@
 #include "ModuriNav.h"
 #include "SampUtils.h"
 #include "SettingsMenu.h"
-#include "../../../shared/EmbeddedInterFont.h"
-#include "../../../shared/ModuriD3D9ResetHook.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../tools/shared/ModuriD3D9ResetHook.h"
 
 namespace
 {
@@ -442,6 +442,21 @@ namespace
             }
             return a.id < b.id;
         });
+
+        if (g_selectedId >= 0)
+        {
+            bool stillOnline = false;
+            for (int i = 0; i < g_cachedCount; ++i)
+            {
+                if (g_cachedPlayers[i].id == g_selectedId)
+                {
+                    stillOnline = true;
+                    break;
+                }
+            }
+            if (!stillOnline)
+                g_selectedId = -999;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1099,7 +1114,6 @@ namespace
         else
         {
             g_fpsTracker.Reset();
-            g_selectedId  = -999;
             g_lastClickId = -999;
         }
         g_wasSbOpen = sbWantOpen;
