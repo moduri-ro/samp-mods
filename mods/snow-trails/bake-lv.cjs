@@ -1,6 +1,6 @@
 const north=process.argv.includes('--north')
 let triangles=[];
-const fs=require('fs'),f=fs.openSync('D:/SAMP Essential/models/gta3.img','r'),read=(pos,n)=>{let b=Buffer.alloc(n);fs.readSync(f,b,0,n,pos);return b},dir=read(0,1000000)
+const fs=require('fs'),f=fs.openSync(require('node:path').join(process.env.GTA_SA_DIR || process.cwd(), 'models/gta3.img'),'r'),read=(pos,n)=>{let b=Buffer.alloc(n);fs.readSync(f,b,0,n,pos);return b},dir=read(0,1000000)
 for(let i=8;i<8+32*dir.readUInt32LE(4);i+=32){
 let name=dir.toString('ascii',i+8,i+32).split('\0')[0].toLowerCase()
 if(north ? name!=='vgseedge25.dff' : !['vgseedge27.dff','vgsecoast08.dff'].includes(name))continue
@@ -46,4 +46,4 @@ fs.closeSync(f)
 console.log({missing,bytes:data.length})
 if(missing>(north?36:3000))throw Error('Unexpected LV coverage')
 const file=north?'LV-8469.height':'LV-grid.height'
-fs.writeFileSync('D:/SAMP Essential/modloader/ASI mods (by moduri.ro)/SnowTrails/'+file,Buffer.concat([data,east]))
+fs.writeFileSync(file,Buffer.concat([data,east]))

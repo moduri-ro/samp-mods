@@ -16,7 +16,7 @@ Keep both `[Zones]` and `[Surfaces]` together in SnowTrails.ini when distributin
 
 ## Red County bridge approach
 
-Bank 25 in the test installation follows six triangles of model 12898's inclined median near (1667, -162). Keep shape 401715804 and RC-12898.height together. Run `node snow-trails/bake-bridge.cjs --write` from the private repo to regenerate the height grid from the installed game. The script prints the zone and surface entries and leaves the INI unchanged.
+Bank 25 in the test installation follows six triangles of model 12898's inclined median near (1667, -162). Keep shape 401715804 and RC-12898.height together. Run `node snow-trails/bake-bridge.cjs --write` from the mods directory to regenerate the height grid from the installed game. The script prints the zone and surface entries and leaves the INI unchanged.
 
 ## Manual placement
 
@@ -38,14 +38,16 @@ Use `/snowbank edit` to adjust the nearest bank, `/snowbank cleartracks` to clea
 3. **For a sharp or stair-stepped cut beside a wall or slope**, walk through once and use `/snowbank pick` in the gap. The cache count covers the surrounding area. If the rectangles already overlap, record the model, texture, bank IDs and screenshot. A height probe may miss the slope or reject it as an obstacle. Stacking another bank can leave the same gap.
 4. **For the LV wall beside bank 9**, keep the existing banks. The updated LV-8469.height includes the east slope. Restart with the matching plugin and height file. The original north-only file lacks the east samples. For other models, check the ground mesh before adding a new height grid.
 
+Set `GTA_SA_DIR` to the game directory before running the bridge or LV bake scripts. They write build inputs in the current directory.
+
 ## What is saved
 
-For the north LV embankment, run `node snow-trails/bake-lv.cjs --north` from the repo root with the local GTA installation. Keep the resulting `LV-8469.height` beside the plugin along with `LV-grid.height`. The two grids cover different slopes. The generated terrain cache can be rebuilt separately.
+For the north LV embankment, run `node snow-trails/bake-lv.cjs --north` from the mods directory with the local GTA installation. Keep the resulting `LV-8469.height` with `LV-grid.height` in the build input directory. The two grids cover different slopes. The generated terrain cache can be rebuilt separately.
 
 The plugin draws separate 3D snow following GTA's static collision surface. It leaves ground textures, models, collision and server data unchanged. A rectangle can cover multiple materials. Bridges, steep slopes and stacked surfaces may need separate smaller banks.
 
 - `SnowTrails.ini` stores up to 256 placements. Back this up.
-- `SnowTrails-v1.cache` stores local 8 × 8 m surveys. Empty sections are probed within 120 m and partial sections within 88 m. The full pack excludes this file. Keep the shipped height grids, including `LV-highway.height` for the original interchange.
+- `SnowTrails-v1.cache` stores local 8 × 8 m surveys. Empty sections are probed within 120 m and partial sections within 88 m. The full pack excludes this file. Build 73 embeds the height grids, including `LV-highway.height` for the original interchange.
 - Use `/snowbank pick` to check the bank count. Rectangles from `/snowbank start` work in the new LV road corridor too. The distant mesh follows saved outlines and approximates elevations from placement planes until surveyed ground takes over. Check bridges and changes of grade in game. No manual bake is required for this preview.
 - `LV-grid.height` provides optional half-metre terrain samples for the LV strip and its northern slope. Snow uses those samples only inside their measured area. Missing points use GTA collision sampling. New banks need no manual bake.
 - Tracks and stains stay in memory separately from terrain measurements. With `TrackSeconds=120`, marks hold for 60 seconds and gradually fill over the next 60 seconds, even if nobody makes new tracks. The same half-and-half timing applies to other durations. A fresh crossing can renew the samples it touches.
@@ -57,11 +59,14 @@ The cache file is capped at 7,372,800 bytes. The renderer reserves the first 768
 
 ## Full Essential R2 and standalone SnowTrails packaging
 
-Use `tools/build-essential-7z.ps1` for the full game. It requires the six files below and rejects the local cache and obsolete grid. For standalone distribution, copy only these six SnowTrails runtime files from the installed mod directory into a clean staging folder.
+Both packages require only these two SnowTrails runtime files from the installed mod directory.
 
 - `SnowTrails.asi`
 - The latest installed `SnowTrails.ini`, including both `[Zones]` and `[Surfaces]`. The source default INI may lack your latest placements.
-- `LV-grid.height`, `LV-8469.height`, `LV-highway.height` and `RC-12898.height`
+
+Build 73 embeds six terrain datasets as resources 101–106. Exclude all loose `.height` files from releases. Older loose overrides can take precedence, so remove those from previous installations. The standalone ZIP also includes bilingual installation notes.
+
+To refresh terrain, work on a copy of the six raw inputs and run `python mods/snow-trails/embed-heights.py <height_dir> --merge-cache <verified-cache>`. This rewrites the survey input and compressed resources. Rebuild the ASI and check the startup log without local overrides. New placements still need the updated INI.
 
 Exclude `SnowTrails-v1.cache`, retired `LV.height`, logs, backups and old builds from both packages. Each client updates the same local survey cache as it visits new terrain. There is no separate cache to ship per bank. New placements in the LV corridor generate distant meshes in memory from the INI. After terrain replacements, close GTA and delete only the local survey cache to resurvey.
 

@@ -1,6 +1,6 @@
 // Bake model 12898 on the approach to the Red County bridge.
 const fs=require('fs');
-const img=fs.openSync('D:/SAMP Essential/models/gta3.img','r');
+const img=fs.openSync(require('node:path').join(process.env.GTA_SA_DIR || process.cwd(), 'models/gta3.img'),'r');
 function read(offset,size){
     const b=Buffer.alloc(size);
     if(fs.readSync(img,b,0,size,offset)!==size) throw Error('Incomplete GTA archive');
@@ -46,4 +46,4 @@ for(let j=0;j<171;j++) for(let i=0;i<41;i++){
     }
 }
 console.log(zone,hash+'='+shape,count);
-if(process.argv.includes('--write')) fs.writeFileSync('D:/SAMP Essential/modloader/ASI mods (by moduri.ro)/SnowTrails/RC-12898.height',data);
+if(process.argv.includes('--write')) fs.writeFileSync('RC-12898.height',data);

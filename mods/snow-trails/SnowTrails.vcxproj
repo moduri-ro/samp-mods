@@ -120,5 +120,8 @@
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="..\enhanced-grass\src\SampUtils.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="res\SnowTrails.rc" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
