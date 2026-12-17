@@ -4,6 +4,7 @@
 #include "core/hook.h"
 #include "d3d9/device_hooks.h"
 #include "game/patches.h"
+#include "input/cursor.h"
 #include "input/key_filter.h"
 #include "window/borderless.h"
 #include "window/display_mode.h"
@@ -72,6 +73,7 @@ bool ShowDesktopOwnsForeground() {
 }
 
 void MinimizeForShowDesktop(HWND window) {
+    ReleaseCursorClip();
     if (!BorderlessApplied() || !window || IsIconic(window) ||
         !ShowDesktopOwnsForeground()) {
         return;
@@ -100,8 +102,11 @@ void HandleShowStateMessage(HWND window, UINT message, WPARAM wParam) {
                     // opening. Accept the restore only if it still owns the
                     // foreground after the short verification interval.
                     ScheduleBackgroundRestoreCheck(window);
+                } else {
+                    UpdateCursorClip(window);
                 }
             } else {
+                ReleaseCursorClip();
                 MinimizeForShowDesktop(window);
             }
             break;
@@ -109,10 +114,16 @@ void HandleShowStateMessage(HWND window, UINT message, WPARAM wParam) {
             if (wParam) {
                 if (WindowPutAway()) {
                     ScheduleBackgroundRestoreCheck(window);
+                } else {
+                    UpdateCursorClip(window);
                 }
             } else {
+                ReleaseCursorClip();
                 MinimizeForShowDesktop(window);
             }
+            break;
+        case WM_KILLFOCUS:
+            ReleaseCursorClip();
             break;
         case WM_SIZE:
             if (wParam == SIZE_MINIMIZED) {

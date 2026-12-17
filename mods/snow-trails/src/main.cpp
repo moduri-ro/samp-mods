@@ -1129,6 +1129,16 @@ void finishEdit(bool save) {
 
 CVector corner{0,0,0};
 bool selecting=false;
+static std::string spNotice;
+static unsigned spNoticeUntil=0;
+void notifySnow(const char* msg) {
+    if (!msg || !*msg) return;
+    SampUtils::AddChatMessage(msg);
+    if (!GetModuleHandleA("samp.dll")) {
+        spNotice=msg;
+        spNoticeUntil=GetTickCount()+3500;
+    }
+}
 
 void drawSelection() {
     auto* player=FindPlayerPed();
@@ -1168,12 +1178,32 @@ void drawSelection() {
     CFont::PrintString(left+112*s,top+33*s,line);
     CFont::PrintString(left+112*s,top+57*s,"Each side 2-500 m");
     CFont::SetColor(status);
-    CFont::PrintString(left+112*s,top+82*s,hint ? hint : "Ready - /snowbank end 70");
+    const bool isSamp=GetModuleHandleA("samp.dll")!=nullptr;
+    CFont::PrintString(left+112*s,top+82*s,hint ? hint : (isSamp ? "Ready - /snowbank end 70" : "Ready - type SNOWBANK"));
 }
 
 bool showingPreview();
 static unsigned guideUntil=0;
 void drawBankEditor() {
+    if (!GetModuleHandleA("samp.dll") && spNoticeUntil && int(spNoticeUntil-GetTickCount())>0 && !spNotice.empty()) {
+        float w=float(RsGlobal.maximumWidth),h=float(RsGlobal.maximumHeight);
+        float s=std::min(w/1280.f,h/800.f);
+        float boxW=std::min(w-40.f*s, std::max(260.f*s, float(spNotice.size())*8.2f*s+32.f*s));
+        float x=(w-boxW)*.5f, y=h-62.f*s;
+        CSprite2d::DrawRect(CRect(x,y,x+boxW,y+32.f*s),CRGBA(11,11,18,236));
+        CSprite2d::DrawRect(CRect(x,y,x+3.f*s,y+32.f*s),CRGBA(139,92,246,255));
+        CFont::SetFontStyle(1);
+        CFont::SetOrientation(ALIGN_CENTER);
+        CFont::SetBackground(false,false);
+        CFont::SetProportional(true);
+        CFont::SetEdge(0);
+        CFont::SetWrapx(w);
+        CFont::SetScale(.26f*s,.62f*s);
+        CFont::SetColor(CRGBA(232,232,240,255));
+        CFont::PrintString(w*.5f,y+7.f*s,const_cast<char*>(spNotice.c_str()));
+    } else if (spNoticeUntil && int(spNoticeUntil-GetTickCount())<=0) {
+        spNoticeUntil=0;
+    }
     if (guideUntil && int(guideUntil-GetTickCount())>0) {
         static const char* rows[][2]={
             {"add  /  add preview","Lock a green outline under you"},
@@ -2293,24 +2323,26 @@ void snowbank(const char* args) {
     if (args && !_stricmp(args,"start")) {
         corner=player->GetPosition();
         selecting=true;
-        SampUtils::AddChatMessage("White dot = start. Move to the opposite corner. When green, use /snowbank end 70 (depth in cm).");
+        notifySnow(GetModuleHandleA("samp.dll")
+            ? "White dot = start. Move to the opposite corner. When green, use /snowbank end 70 (depth in cm)."
+            : "Start corner set. Walk to opposite corner and type SNOWBANK again.");
         return;
     }
     if (args && !_stricmp(args,"cancel")) {
         selecting=false;
-        SampUtils::AddChatMessage("SnowTrails: selection cleared.");
+        notifySnow("SnowTrails: selection cleared.");
         return;
     }
     bool undo=args && !_stricmp(args,"undo");
     if (undo) {
-        if (zones.empty()) return;
+        if (zones.empty()) { notifySnow("SnowTrails: no placed snowbanks to undo."); return; }
         auto key=std::to_string(zones.size());
         if (!WritePrivateProfileStringA("Zones",key.c_str(),nullptr,iniPath.c_str())) return;
         invalidateBank(zones.back());
         auto shape=zones.back().shape;
         zones.pop_back();
         discardUnusedSurface(shape);
-        SampUtils::AddChatMessage("SnowTrails: removed last patch.");
+        notifySnow("SnowTrails: removed last patch.");
     } else {
         int width=0,length=0,cm=0;
         char extra=0;
@@ -2332,7 +2364,7 @@ void snowbank(const char* args) {
                 preview.clear();
                 for (auto& item:surfacePatches) item.first.depthCm=float(cm);
             } else if (!selectSurfaces(hit=inspectGround(p),cm,surfacePatches)) {
-                SampUtils::AddChatMessage("Use 1-120 cm on a loaded ground texture. Large, steep or complex surfaces need /snowbank start.");
+                notifySnow("Use on a loaded road/ground texture, or type SNOWBANK to mark a rectangle.");
                 return;
             }
             surfacePatches.erase(std::remove_if(surfacePatches.begin(), surfacePatches.end(), [&](const auto& item) {
@@ -2345,7 +2377,7 @@ void snowbank(const char* args) {
                 const auto& bank=item.first;
                 return bank.surface->inset(hit.point.x-bank.x+bank.rx,hit.point.y-bank.y+bank.ry)>0.f;
             }))) {
-                SampUtils::AddChatMessage("Texture already covered here. Use /snowbank start for a gap.");
+                notifySnow("Texture already covered here. Type SNOWBANK to mark a rectangle.");
                 return;
             }
             if (zones.size() + surfacePatches.size() > MaxZones) {
@@ -2384,7 +2416,7 @@ void snowbank(const char* args) {
                 snprintf(message,sizeof(message),"SnowTrails: saved texture %.1f x %.1f m, %d cm deep.",2*surfacePatches[0].first.rx,2*surfacePatches[0].first.ry,cm);
             else
                 snprintf(message,sizeof(message),"SnowTrails: saved %u texture sections, %d cm deep.",unsigned(surfacePatches.size()),cm);
-            SampUtils::AddChatMessage(message);
+            notifySnow(message);
             rescan=true;
             return;
         } else if (box) {
@@ -2399,7 +2431,7 @@ void snowbank(const char* args) {
                 char msg[144];
                 snprintf(msg,sizeof(msg),"X %.2f m, Y %.2f m (each 2-500), elevation %.2f m (max %.1f), depth %d cm (1-120). First corner kept.",
                          2*z.rx,2*z.ry,std::abs(p.z-corner.z),maxZ,cm);
-                SampUtils::AddChatMessage(msg);
+                notifySnow(msg);
                 return;
             }
             if (std::max(z.rx,z.ry)>40.f) {
@@ -4095,7 +4127,7 @@ void snowman(const char* args) {
     auto p=player->GetPosition(),dir=player->GetForward();
     p.x+=1.45f*dir.x;
     p.y+=1.45f*dir.y;
-    SampUtils::AddChatMessage(placeFigure(p,-dir.x,-dir.y,false) ?
+    notifySnow(placeFigure(p,-dir.x,-dir.y,false) ?
         "Snowman placed locally. Use /snowman undo to remove." : "Try a clear, level spot farther from other snowmen.");
 }
 
@@ -4194,6 +4226,35 @@ void initializeSnow() {
     loadBase();
     g_bulletImpactHook=safetyhook::create_inline(reinterpret_cast<void*>(0x0073B550),&Hook_DoBulletImpact);
 }
+void processSingleplayerCheats() {
+    if (GetModuleHandleA("samp.dll") || CTimer::m_UserPause || SampUtils::IsInputActive())
+        return;
+    HWND fg=GetForegroundWindow();
+    DWORD pid=0;
+    if (!fg || (GetWindowThreadProcessId(fg,&pid), pid!=GetCurrentProcessId())) return;
+    static char buf[17]{};
+    static size_t len=0;
+    static bool prev[26]{};
+    for (int i=0;i<26;++i) {
+        bool down=(GetAsyncKeyState('A'+i)&0x8000)!=0;
+        if (down && !prev[i]) {
+            char ch=char('A'+i);
+            if (len==16) { memmove(buf,buf+1,15); buf[15]=ch; }
+            else { buf[len++]=ch; buf[len]=0; }
+            auto endsWith=[&](const char* code) {
+                size_t n=strlen(code);
+                return len>=n && memcmp(buf+len-n,code,n)==0;
+            };
+            if (endsWith("SNOWADD")) { snowbank("30"); len=0; buf[0]=0; }
+            else if (endsWith("SNOWBANK")) { snowbank(selecting ? "end 30" : "start"); len=0; buf[0]=0; }
+            else if (endsWith("SNOWUNDO")) { snowbank("undo"); len=0; buf[0]=0; }
+            else if (endsWith("SNOWCANCEL")) { snowbank("cancel"); len=0; buf[0]=0; }
+            else if (endsWith("SNOWMAN")) { snowman(""); len=0; buf[0]=0; }
+            else if (endsWith("SNOWHELP")) { snowbank("help"); len=0; buf[0]=0; }
+        }
+        prev[i]=down;
+    }
+}
 void streamTiles(float light,unsigned now,bool extra);
 void update() {
     if (!configured) initializeSnow();
@@ -4204,6 +4265,7 @@ void update() {
         queued=true;
     }
     SampUtils::ProcessChatCommands();
+    processSingleplayerCheats();
     static unsigned nextCheck,lastUpdate;
     unsigned now=CTimer::m_snTimeInMilliseconds;
     if (!extras.empty() && int(now-nextCheck)>=0) {

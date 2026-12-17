@@ -71,6 +71,17 @@ namespace
         }
 
         SettingsMenu::Render();
+        if (Config::GetStartupMode() != 0 && Config::GetMode() != 0)
+        {
+            HWND wnd = bm::HookedWindow();
+            if (!wnd)
+                wnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+            bm::UpdateCursorClip(wnd);
+        }
+        else
+        {
+            bm::ReleaseCursorClip();
+        }
         bm::CheckLiveDevice();
     }
 
