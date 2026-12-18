@@ -321,6 +321,9 @@ std::string logPath;
 unsigned draws, callbacks, attempts, stamps;
 unsigned sceneCalls, effectsCalls, pairedCalls, reusedFrames, extraBuilds;
 bool configured, whiteSnow, matchProperSnow=true;
+bool carSnowEnabled=true;
+float carSnowMax=.24f;
+unsigned carSnowDelayMs=10000;
 int snowBrightness=1;
 int shadowMaskMode=0;
 bool diagMode=false;
@@ -491,6 +494,9 @@ void configure() {
     if (snowBrightness<0 || snowBrightness>3) snowBrightness=legacy;
     whiteSnow=snowBrightness==3;
     matchProperSnow=read("MatchProperSnow",1)!=0;
+    carSnowEnabled=read("CarSnow",1)!=0;
+    carSnowMax=.01f*std::clamp(read("CarSnowDepthCm",24),1,200);
+    carSnowDelayMs=1000u*std::clamp(read("CarSnowDelaySeconds",10),0,120);
     shadowMaskMode=std::clamp(read("ShadowMask",1),0,2);
     grass = std::clamp(read("GrassDepthCm",50), 1, 120) * .01f;
     road = std::clamp(read("RoadDepthCm",50), 1, 120) * .01f;
@@ -806,6 +812,22 @@ constexpr bool roadVehicle(eVehicleType type) {
     return singleTrack(type) || type==VEHICLE_AUTOMOBILE || type==VEHICLE_QUAD || type==VEHICLE_MTRUCK;
 }
 
+struct DoorSweep {
+    float side,x,y,length,angle;
+};
+DoorSweep doorSweep(CAutomobile* car,int d,float ratio,float width,float axle) {
+    const int nodes[]={CAR_DOOR_LF,CAR_DOOR_RF,CAR_DOOR_LR,CAR_DOOR_RR};
+    float side=(d%2)?1.f:-1.f;
+    float x=side*width*1.18f,y=axle*(d<2?.55f:-.45f);
+    if(auto* node=car->m_aCarNodes[nodes[d]]) {
+        auto delta=RwFrameGetLTM(node)->pos;
+        auto p=car->GetPosition();
+        auto project=[&](CVector axis){return (delta.x-p.x)*axis.x+(delta.y-p.y)*axis.y+(delta.z-p.z)*axis.z;};
+        float u=project(car->GetRight()),v=project(car->GetForward());
+        if(side*u>.35f && side*u<1.9f && std::abs(v)<2.5f) {x=u;y=v;}
+    }
+    return {side,x,y,d<2?1.35f:1.05f,ratio*1.15f};
+}
 void imprint(Walker& state,CEntity* actor, CVehicle* car, const CVector& p, unsigned now, bool remote=false) {
     auto& lastActor=state.lastActor;
     auto& last=state.last;
@@ -882,14 +904,11 @@ void imprint(Walker& state,CEntity* actor, CVehicle* car, const CVector& p, unsi
                 float ratio=autoCar->m_doors[d+2].GetAngleOpenRatio();
                 if (ratio>.12f && (std::abs(ratio-state.doorAngle[d])>.06f || (distance<.05f && now-state.doorAt>=350))) {
                     doorMoved=true;
-                    float s=(d==0 || d==2) ? -1.f : 1.f;
-                    float hingeY=(d<2) ? axle*.55f : -axle*.45f;
-                    float hingeX=s*(width*1.18f);
-                    float ang=ratio*1.15f;
+                    auto swing=doorSweep(autoCar,d,ratio,width,axle);
                     for (float len : {.35f, .70f, 1.05f, 1.35f}) {
                         if (d>=2 && len>1.05f) continue;
-                        float lx=hingeX+s*len*std::sin(ang);
-                        float ly=hingeY-len*std::cos(ang);
+                        float lx=swing.x+swing.side*len*std::sin(swing.angle);
+                        float ly=swing.y-len*std::cos(swing.angle);
                         stamp(p.x+lx*right.x+ly*forward.x,p.y+lx*right.y+ly*forward.y,g.z,right.x,right.y,false,now,true);
                     }
                     state.doorAngle[d]=ratio;
@@ -993,6 +1012,515 @@ void updateCars(CVehicle* localCar,const CVector& origin,unsigned now) {
     perf.farMarks+=stamps-before;
 }
 
+// Sample the upper envelope of rendered triangles once per parked car.
+// Collision bounds include accessories and cannot describe the body panels.
+constexpr int CW=39, CH=89;
+constexpr int TrimScale=9, TrimWidth=(CW-1)*TrimScale+1;
+constexpr int TrimLimit=CH*2*8;
+constexpr int DriftW=39, DriftH=65;
+struct DoorCut {
+    unsigned when=0;
+    float amount=0;
+    float remaining(unsigned now) const {
+        return amount*saturate((now-when)/180.f)*saturate((30000.f-(now-when))/24000.f);
+    }
+    void clear(float value,unsigned now) {
+        if(value<=0) return;
+        if(now-when<500 && amount>0) {
+            amount=std::max(value,amount);
+            if(now-when>180) when=now-180;
+        } else {
+            float old=remaining(now);
+            amount=std::max(value,old);
+            when=now-unsigned(180.f*old/amount);
+        }
+    }
+};
+struct CarSurface {
+    float doors[4]{};
+    unsigned doorTick[4]{};
+    struct Drift {float x,y,z,shade; int contact; DoorCut cut{};};
+    std::vector<Drift> drift;
+    float baseZ=0;
+    int panelIndices=0;
+    struct Ledge {float x,y,z,weight,opacity=1.f; DoorCut cut{};};
+    std::vector<Ledge> ledges;
+    struct Sample {float z=-100.f, slope=0;};
+    std::vector<Sample> scan;
+    RwMatrix inverse{};
+    float x0,y0,step;
+    struct Point {
+        float z=-100.f, slope=0, edge=0, grain=0;
+        float offsetX=0,offsetY=0,offsetZ=0;
+        float dent=0;
+        unsigned pressed=0;
+    };
+    unsigned footSample=0;
+    Point points[CW*CH]{};
+    std::vector<RwImVertexIndex> indices;
+    int budget=120000;
+};
+RpAtomic* sampleCarPanel(RpAtomic* a,void* context) {
+    auto& m=*static_cast<CarSurface*>(context);
+    auto* g=a->geometry;
+    if (!(RpAtomicGetFlags(a)&rpATOMICRENDER) || !g || !g->triangles || !g->morphTarget ||
+        !g->morphTarget->verts || !RpAtomicGetFrame(a) || g->numVertices<=0 ||
+        g->numVertices>65536 || g->numTriangles<=0 || g->numTriangles>m.budget) return a;
+    m.budget-=g->numTriangles;
+    RwMatrix rel{};
+    RwMatrixMultiply(&rel,RwFrameGetLTM(RpAtomicGetFrame(a)),&m.inverse);
+    static std::vector<RwV3d> v;
+    v.resize(g->numVertices);
+    RwV3dTransformPoints(v.data(),g->morphTarget->verts,g->numVertices,&rel);
+    for(int i=0;i<g->numTriangles;++i) {
+        auto& t=g->triangles[i];
+        if(t.vertIndex[0]>=v.size() || t.vertIndex[1]>=v.size() || t.vertIndex[2]>=v.size()) continue;
+        auto p=v[t.vertIndex[0]],b=v[t.vertIndex[1]],c=v[t.vertIndex[2]];
+        float bx=b.x-p.x,by=b.y-p.y,bz=b.z-p.z,cx=c.x-p.x,cy=c.y-p.y,cz=c.z-p.z;
+        float det=bx*cy-by*cx;
+        if(!(std::abs(det)>1e-7f && std::abs(det)<100.f)) continue;
+        float sx=(bz*cy-cz*by)/det,sy=(cz*bx-bz*cx)/det;
+        float slope=saturate(1.25f-2.9f*(sx*sx+sy*sy));
+        if(t.matIndex>=0 && t.matIndex<g->matList.numMaterials) {
+            auto* mat=g->matList.materials[t.matIndex];
+            if(mat && mat->color.alpha<235) slope=0;
+            // Tinted glass can be opaque. Only exclude the actual material.
+            if(slope>0 && mat && mat->texture) {
+                char name[33]={};
+                memcpy(name,mat->texture->name,32);
+                _strlwr_s(name,sizeof(name));
+                if(strstr(name,"glass") || strstr(name,"windscreen") ||
+                   strstr(name,"windshield") || strstr(name,"window")) slope=0;
+            }
+        }
+        float dxStep=m.step/TrimScale;
+        int x0=std::max(0,int(std::ceil((std::min({p.x,b.x,c.x})-m.x0)/dxStep)));
+        int x1=std::min(TrimWidth-1,int((std::max({p.x,b.x,c.x})-m.x0)/dxStep));
+        int y0=std::max(0,int(std::ceil((std::min({p.y,b.y,c.y})-m.y0)/m.step)));
+        int y1=std::min(CH-1,int((std::max({p.y,b.y,c.y})-m.y0)/m.step));
+        for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x) {
+            float dx=m.x0+x*dxStep-p.x,dy=m.y0+y*m.step-p.y;
+            float u=(dx*cy-dy*cx)/det,w=(dy*bx-dx*by)/det;
+            if(u<-.0001f || w<-.0001f || u+w>1.0001f) continue;
+            float z=p.z+u*bz+w*cz;
+            auto& q=m.scan[y*TrimWidth+x];
+            if(z>q.z && z<3.f) {q.z=z;q.slope=slope;}
+        }
+    }
+    return a;
+}
+void shapeCarSnow(CarSurface& m,CVehicle* car,const CBox& box) {
+    auto& lo=box.m_vecMin;
+    auto& hi=box.m_vecMax;
+    m.step=std::max((hi.x-lo.x)/(CW-3),(hi.y-lo.y)/(CH-3));
+    m.x0=(lo.x+hi.x-(CW-1)*m.step)*.5f;
+    m.y0=(lo.y+hi.y-(CH-1)*m.step)*.5f;
+    RwMatrixInvert(&m.inverse,RwFrameGetLTM(RpClumpGetFrame(car->m_pRwClump)));
+    m.scan.resize(TrimWidth*CH);
+    RpClumpForAllAtomics(car->m_pRwClump,sampleCarPanel,&m);
+    for(int y=0;y<CH;++y) for(int x=0;x<CW;++x) {
+        auto& sample=m.scan[y*TrimWidth+x*TrimScale];
+        auto& q=m.points[y*CW+x];
+        q.z=sample.z; q.slope=sample.slope;
+    }
+    // Keep only narrow exposed shelves beside the cabin. Join consecutive
+    // cross sections only when the sill continues at the same height.
+    for(int side:{-1,1}) {
+        int prev=-1;
+        for(int y=1;y<CH-1;++y) {
+            auto* row=&m.scan[y*TrimWidth];
+            const float step=m.step/TrimScale;
+            int x=side<0?0:TrimWidth-1;
+            const int mid=TrimWidth/2;
+            while(std::abs(x-mid)>TrimScale*10 && (row[x].slope<.09f ||
+                  row[x].z<lo.z+.35f*(hi.z-lo.z))) x-=side;
+            if(std::abs(x-mid)<=TrimScale*10 || row[x].z>lo.z+.81f*(hi.z-lo.z)) {prev=-1;continue;}
+            int end=x;
+            while(end!=mid && row[end-side].slope>.08f &&
+                  std::abs(row[end-side].z-row[end].z)<step*.7f) end-=side;
+            int span=std::abs(end-x);
+            if(span>TrimScale*3 || end==mid ||
+               row[end-side].z<row[end].z-.015f) {prev=-1;continue;}
+            int base=int(m.ledges.size());
+            // Follow the shoulder out to the door skin. On vertical panels
+            // the top-down scan ends at the silhouette, so hold its last X.
+            float drop=.054f+.009f*std::sin(y*.43f)+.006f*std::cos(y*.91f);
+            for(float t:{1.f,.67f,.32f}) {
+                float z=row[x].z-drop*t;
+                int outer=x;
+                while(outer+side>=0 && outer+side<TrimWidth &&
+                      std::abs(outer+side-x)*step<.09f &&
+                      row[outer+side].z>=z && row[outer+side].z<=row[x].z+.01f)
+                    outer+=side;
+                float px=m.x0+outer*step+side*(step+.002f);
+                m.ledges.push_back({px,m.y0+y*m.step,z,0.f,1.f-t*t});
+            }
+            // Round the cap over the sampled sill, with a small outer lip.
+            const float width=span*step;
+            const float peak=std::min(.022f,.004f+width*.32f);
+            for(int j=0;j<5;++j) {
+                float t=j*.25f;
+                float s=t*span;
+                int at=x-side*int(s);
+                float z=row[at].z;
+                if(at!=end) z+=(row[at-side].z-z)*(s-int(s));
+                float px=m.x0+(x+(end-x)*t)*step+side*(step+.002f)*(1.f-t);
+                z-=.006f*t*t;
+                float profile=4.f*t*(1.f-t);
+                m.ledges.push_back({px,m.y0+y*m.step,z,peak*profile});
+            }
+            if(prev>=0 && std::abs(m.ledges[prev+5].x-m.ledges[base+5].x)<m.step*.85f &&
+               std::abs(m.ledges[prev+5].z-m.ledges[base+5].z)<m.step*.65f) {
+                for(int j=0;j<7;++j) for(int k:{prev+j,base+j,prev+j+1,prev+j+1,base+j,base+j+1})
+                    m.indices.push_back(RwImVertexIndex(CW*CH+k));
+            }
+            prev=base;
+        }
+    }
+    std::vector<CarSurface::Sample>().swap(m.scan);
+    auto valid=[&](int k){return m.points[k].z>lo.z+.39f*(hi.z-lo.z) && m.points[k].slope>.08f;};
+    for(int y=1;y<CH-1;++y) for(int x=1;x<CW-1;++x) {
+        int k=y*CW+x;
+        if(!valid(k)) continue;
+        auto& q=m.points[k];
+        q.edge=1;
+        for(int d:{-1,1,-CW,CW,-CW-1,-CW+1,CW-1,CW+1})
+            if(!valid(k+d) || std::abs(q.z-m.points[k+d].z)>m.step*.85f) q.edge=.055f;
+        q.grain=.5f+.25f*std::sin(x*.48f+y*.34f)+.25f*std::cos(y*.71f-x*.26f);
+    }
+    for(int pass=0;pass<4;++pass) for(int i=CW+1;i<CW*(CH-1)-1;++i) {
+        int k=(pass&1)?CW*CH-1-i:i;
+        auto& q=m.points[k];
+        for(int d:{-1,1,-CW,CW}) q.edge=std::min(q.edge,m.points[k+d].edge+.26f);
+    }
+    // Shared triangle edges cancel, leaving only the actual snow outline.
+    constexpr int dirs[]={-CW-1,-CW,-CW+1,-1,1,CW-1,CW,CW+1};
+    std::vector<unsigned char> border(CW*CH);
+    auto toggleEdge=[&](int a,int b){
+        for(int i=0;i<8;++i) if(b-a==dirs[i]) {
+            border[a]^=1u<<i;
+            border[b]^=1u<<(7-i);
+            break;
+        }
+    };
+    auto tri=[&](int a,int b,int c){
+        auto* p=m.points;
+        if(!valid(a)||!valid(b)||!valid(c) || std::max({p[a].z,p[b].z,p[c].z})-
+            std::min({p[a].z,p[b].z,p[c].z})>m.step*.94f) return;
+        toggleEdge(a,b);toggleEdge(b,c);toggleEdge(c,a);
+        for(int k:{a,b,c}) m.indices.push_back(RwImVertexIndex(k));
+    };
+    for(int y=1;y<CH-2;++y) for(int x=1;x<CW-2;++x) {
+        int k=y*CW+x;
+        // Keep the remaining triangle whichever corner is glass.
+        if(!valid(k+1) || !valid(k+CW)) {
+            tri(k,k+1,k+CW+1);tri(k,k+CW+1,k+CW);
+        } else {
+            tri(k,k+1,k+CW);tri(k+1,k+CW+1,k+CW);
+        }
+    }
+    // Relax along the contour only. Bound the displacement to keep narrow
+    // pillars intact and preserve the original grid for foot contacts.
+    struct Rim {int k,a,b; float x,y,z;};
+    std::vector<Rim> rim;
+    for(int k=0;k<CW*CH;++k) if(border[k]) {
+        int n=0,adj[8];
+        for(int i=0;i<8;++i) if(border[k]&(1u<<i)) adj[n++]=k+dirs[i];
+        if(n==2) rim.push_back({k,adj[0],adj[1],0,0,0});
+    }
+    for(int pass=0;pass<4;++pass) {
+        for(auto& r:rim) {
+            auto& p=m.points[r.k];
+            auto& a=m.points[r.a];
+            auto& b=m.points[r.b];
+            float dx=(r.a%CW+r.b%CW-2*(r.k%CW))*m.step+a.offsetX+b.offsetX;
+            float dy=(r.a/CW+r.b/CW-2*(r.k/CW))*m.step+a.offsetY+b.offsetY;
+            r.x=.4f*p.offsetX+.3f*dx;
+            r.y=.4f*p.offsetY+.3f*dy;
+            r.z=.4f*p.offsetZ+.3f*(a.z+b.z-2*p.z+a.offsetZ+b.offsetZ);
+            float scale=.44f*m.step/std::max(.44f*m.step,std::abs(r.x)+std::abs(r.y));
+            r.x*=scale;r.y*=scale;
+            r.z=std::clamp(r.z*scale,-.012f,.004f);
+        }
+        for(auto& r:rim) {
+            auto& p=m.points[r.k];
+            p.offsetX=r.x;p.offsetY=r.y;p.offsetZ=r.z;
+        }
+    }
+    m.panelIndices=int(m.indices.size());
+    if(carSnowMax<=.45f || !m.panelIndices) return;
+    // Spread the sampled car silhouette into a bank with sloping sides.
+    // Cache the final envelope once. Only the snow line moves per frame.
+    m.baseZ=lo.z-.32f;
+    float dx=(hi.x-lo.x+3.6f)/(DriftW-1),dy=(hi.y-lo.y+3.6f)/(DriftH-1);
+    for(int y=0;y<DriftH;++y) for(int x=0;x<DriftW;++x)
+        m.drift.push_back({lo.x-1.8f+x*dx,lo.y-1.8f+y*dy,m.baseZ,1.f,-1});
+    for(int k=0;k<CW*CH;++k) {
+        auto& p=m.points[k];
+        if(p.z<=lo.z || p.z>hi.z+.45f) continue;
+        int x=int(std::round((m.x0+k%CW*m.step-lo.x+1.8f)/dx));
+        int y=int(std::round((m.y0+k/CW*m.step-lo.y+1.8f)/dy));
+        if(x<1 || x>=DriftW-1 || y<1 || y>=DriftH-1) continue;
+        auto& d=m.drift[y*DriftW+x];
+        float target=std::max(lo.z+1.42f,p.z+.68f);
+        if(target>d.z) {d.z=target;d.contact=k;}
+    }
+    float diagonal=std::hypot(dx,dy);
+    for(int sign:{1,-1}) for(int j=1;j<DriftH-1;++j) for(int i=1;i<DriftW-1;++i) {
+        int k=j*DriftW+i;
+        if(sign<0) k=DriftW*DriftH-1-k;
+        auto& d=m.drift[k];
+        for(int off:{1,DriftW,DriftW-1,DriftW+1}) {
+            float h=m.drift[k-sign*off].z-1.65f*(off==1?dx:off==DriftW?dy:diagonal);
+            if(h>d.z) {d.z=h;d.contact=-1;}
+        }
+    }
+    // Soften the coarse drift where it crosses the sloped glass.
+    std::vector<float> smooth(m.drift.size());
+    for(int pass=0;pass<2;++pass) {
+        for(int y=1;y<DriftH-1;++y) for(int x=1;x<DriftW-1;++x) {
+            int k=y*DriftW+x;
+            smooth[k]=.5f*m.drift[k].z+.125f*(m.drift[k-1].z+m.drift[k+1].z+
+                m.drift[k-DriftW].z+m.drift[k+DriftW].z);
+        }
+        for(int y=1;y<DriftH-1;++y) for(int x=1;x<DriftW-1;++x)
+            m.drift[y*DriftW+x].z=smooth[y*DriftW+x];
+    }
+    const int base=CW*CH+int(m.ledges.size());
+    for(int y=0;y<DriftH-1;++y) for(int x=0;x<DriftW-1;++x) {
+        int k=y*DriftW+x;
+        auto& d=m.drift[k];
+        float slope=std::hypot((m.drift[k+1].z-d.z)/dx,(m.drift[k+DriftW].z-d.z)/dy);
+        d.shade=1.f-.19f*saturate(slope*.6f)+.014f*std::sin(x*.81f+y*.52f);
+        for(int a:{0,1,DriftW,1,DriftW+1,DriftW}) m.indices.push_back(RwImVertexIndex(base+k+a));
+    }
+}
+float snowWarmth();
+float snowDayLight(float hour) {
+    float day=saturate(std::min(hour-5.f,21.f-hour)/3.f);
+    // Leave room for the original game's bright daytime colour filter.
+    return .34f+(shaders.module ? .66f : .34f)*day;
+}
+float snowAlbedo(float,float,float);
+struct CarSnowState {
+    int handle=-1,model=-1;
+    CVector anchor{0,0,0},heading{0,1,0};
+    unsigned sampled=0,parkedMs=0,shiftMs=0,shedMs=0;
+    float amount=0;
+    std::unique_ptr<CarSurface> mesh;
+};
+std::vector<CarSnowState> carSnowStates;
+unsigned snowDepartures=0,snowUnloads=0,snowCorrections=0;
+void shedDoorSnow(CarSurface& m,CAutomobile* car,unsigned now) {
+    for(int d=0;d<4;++d) {
+        float ratio=car->m_doors[d+2].GetAngleOpenRatio();
+        if(!(ratio>.035f && ratio<=1.1f)) {m.doors[d]=0;continue;}
+        if(std::abs(m.doors[d]-ratio)<.045f && now-m.doorTick[d]<300) continue;
+        m.doors[d]=ratio;m.doorTick[d]=now;
+        auto* col=car->GetColModel();
+        if(!col) continue;
+        auto swing=doorSweep(car,d,ratio,std::clamp(col->m_boundBox.m_vecMax.x*.8f,.14f,1.35f),
+                             std::clamp(col->m_boundBox.m_vecMax.y*.63f,.55f,2.4f));
+        float cs=std::cos(swing.angle),sn=std::sin(swing.angle);
+        for(auto& l:m.ledges) {
+            float along=swing.y-l.y;
+            if(l.x*swing.side>0 && along>-.04f && along<swing.length)
+                l.cut.clear(saturate(ratio*8.f),now);
+        }
+        for(auto& v:m.drift) {
+            float x=(v.x-swing.x)*swing.side,y=swing.y-v.y;
+            if(x<-.30f || y<-.22f || y>swing.length+.23f) continue;
+            float outside=std::max({-x-.08f,-y,x*cs-y*sn,std::hypot(x,y)-swing.length});
+            v.cut.clear(saturate((.21f-outside)/.18f)*saturate(ratio*8.f),now);
+        }
+    }
+}
+float carDent(const CarSurface::Point& q,unsigned now) {
+    if(!q.dent || now-q.pressed>=lifetime) return 0.f;
+    return q.dent*saturate(2.f-2.f*float(now-q.pressed)/lifetime);
+}
+void pressCarSnow(CarSurface& m,CVehicle* car,CPlayerPed* player,unsigned now,float amount) {
+    if(player->bInVehicle || !player->bIsStanding || !player->m_pRwClump ||
+       now-m.footSample<40) return;
+    m.footSample=now;
+    auto right=car->GetRight(),forward=car->GetForward(),up=car->GetUp();
+    auto dot=[](const CVector& a,const CVector& b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+    auto facing=player->GetForward();
+    float fx=dot(facing,right),fy=dot(facing,forward);
+    int radius=int(std::ceil(.24f/m.step));
+    for(int bone:{BONE_LEFTFOOT,BONE_RIGHTFOOT}) {
+        auto foot=player->GetPosition();
+        player->GetBonePosition(foot,bone,false);
+        auto delta=foot-car->GetPosition();
+        float x=dot(delta,right)+.055f*fx,y=dot(delta,forward)+.055f*fy,z=dot(delta,up)-.095f;
+        int ix=int(std::round((x-m.x0)/m.step)),iy=int(std::round((y-m.y0)/m.step));
+        if(ix<0 || ix>=CW || iy<0 || iy>=CH) continue;
+        auto& center=m.points[iy*CW+ix];
+        if(!center.edge || std::abs(z-center.z)>(player->m_pContactEntity==car?.29f:.13f)) continue;
+        for(int j=std::max(0,iy-radius);j<=std::min(CH-1,iy+radius);++j)
+        for(int i=std::max(0,ix-radius);i<=std::min(CW-1,ix+radius);++i) {
+            auto& q=m.points[j*CW+i];
+            if(!q.edge || std::abs(q.z-center.z)>.105f) continue;
+            float dx=m.x0+i*m.step-x,dy=m.y0+j*m.step-y;
+            float along=(dx*fx+dy*fy)/.205f,side=(dx*fy-dy*fx)/.115f;
+            float weight=saturate((1.f-along*along-side*side)*1.6f);
+            if(weight<=0) continue;
+            q.dent=std::max(carDent(q,now),amount*.87f*weight);
+            q.pressed=now;
+        }
+    }
+}
+void drawCarSnow() {
+    auto* player=FindPlayerPed();
+    auto* pool=CPools::ms_pVehiclePool;
+    if(!configured || !active || !snowEnabled || !carSnowEnabled || !player || !player->m_matrix ||
+       !pool || pool->m_nSize<=0 || CGame::currArea) {carSnowStates.clear();return;}
+    if(!count) return;
+    carSnowStates.resize(pool->m_nSize);
+    const auto origin=player->GetPosition();
+    unsigned now=CTimer::m_snTimeInMilliseconds;
+    static unsigned builtFrame=~0u;
+    static RwIm3DVertex verts[CW*CH+TrimLimit+DriftW*DriftH]{};
+    unsigned drawn=0;
+    for(int i=0;i<pool->m_nSize;++i) {
+        auto* car=pool->GetAt(i);
+        auto& state=carSnowStates[i];
+        if(!car || car->m_nAreaCode || car->m_nVehicleSubClass!=VEHICLE_AUTOMOBILE || car->m_fHealth<=0) {
+            if(state.amount>0) ++snowUnloads;
+            if(state.handle!=-1) state={};
+            continue;
+        }
+        if(!car->m_matrix || !car->m_pRwClump || car->m_pRwObject->type!=rpCLUMP ||
+           !car->bIsVisible) continue;
+        auto pos=car->GetPosition(),forward=car->GetForward();
+        float dx=pos.x-origin.x,dy=pos.y-origin.y;
+        float dist2=dx*dx+dy*dy;
+        auto* automobile=static_cast<CAutomobile*>(car);
+        if(dist2>64*64 || std::abs(pos.z-origin.z)>18 || car->GetUp().z<.82f ||
+           std::abs(automobile->m_doors[0].m_fAngle)>.04f || std::abs(automobile->m_doors[1].m_fAngle)>.04f) {
+            if(state.amount>0) ++snowUnloads;
+            if(state.handle!=-1) state={};
+            continue;
+        }
+        int handle=pool->GetRef(car);
+        if(state.handle!=handle || state.model!=car->m_nModelIndex) {
+            if(state.amount>0) ++snowUnloads;
+            state={};state.handle=handle;state.model=car->m_nModelIndex;
+            state.anchor=pos;state.heading=forward;state.sampled=now;
+        }
+        unsigned elapsed=std::min(250u,now-state.sampled);
+        float dt=elapsed*.001f;
+        state.sampled=now;
+        // Confirm travel against a fixed anchor. A velocity packet or suspension
+        // bounce alone should never remove the snow from a parked vehicle.
+        float travel=std::hypot(pos.x-state.anchor.x,pos.y-state.anchor.y);
+        float turn=std::hypot(forward.x-state.heading.x,forward.y-state.heading.y);
+        bool shifted=travel>.15f || turn>.12f;
+        if(!shifted && state.shiftMs && state.amount>0) ++snowCorrections;
+        state.shiftMs=shifted?state.shiftMs+elapsed:0;
+        bool moving=travel>.45f || turn>.30f || std::abs(pos.z-state.anchor.z)>.75f || state.shiftMs>=350;
+        if(moving) {
+            if(state.amount>0 && !state.shedMs) ++snowDepartures;
+            state.anchor=pos;state.heading=forward;
+            state.parkedMs=state.shiftMs=0;
+            state.shedMs=1500;
+        }
+        if(state.shedMs) {
+            state.shedMs-=std::min(state.shedMs,elapsed);
+            state.amount=std::max(0.f,state.amount-dt*.72f);
+        } else if(!shifted && dist2<42*42 && snowDepth(pos.x,pos.y,pos.z,road)>.035f) {
+            if(state.parkedMs<carSnowDelayMs) state.parkedMs+=elapsed;
+            else state.amount=std::min(1.f,state.amount+dt/(45.f+45.f*saturate((carSnowMax-.45f)/1.55f)));
+        }
+        // Pause outside the growth radius, retaining buildup across the fade zone.
+        if(dist2>=48*48) {state.mesh.reset();continue;}
+        if(state.amount<=0) {state.mesh.reset();continue;}
+        if(drawn>=8 || !car->IsVisible()) continue;
+        if(!state.mesh) {
+            if(builtFrame==CTimer::m_FrameCounter) continue;
+            auto* model=car->GetColModel();
+            if(!model || !RpClumpGetFrame(car->m_pRwClump)) continue;
+            auto& box=model->m_boundBox;
+            float width=box.m_vecMax.x-box.m_vecMin.x,length=box.m_vecMax.y-box.m_vecMin.y;
+            if(!(width>1.15f && width<3.5f && length>2.1f && length<8.f)) continue;
+            builtFrame=CTimer::m_FrameCounter;
+            state.mesh=std::make_unique<CarSurface>();
+            shapeCarSnow(*state.mesh,car,box);
+        }
+        auto& m=*state.mesh;
+        if(m.indices.empty()) continue;
+        shedDoorSnow(m,automobile,now);
+        if(dist2<25.f && !moving) pressCarSnow(m,car,player,now,state.amount);
+        // Use the same render frame as the panel scan, including suspension offsets.
+        auto* root=RpClumpGetFrame(car->m_pRwClump);
+        if(!root) continue;
+        const auto& frame=*RwFrameGetLTM(root);
+        const auto& right=frame.right;
+        const auto& up=frame.at;
+        pos=CVector(frame.pos.x,frame.pos.y,frame.pos.z);
+        forward=CVector(frame.up.x,frame.up.y,frame.up.z);
+        float hour=CClock::ms_nGameClockHours+CClock::ms_nGameClockMinutes/60.f;
+        float light=snowDayLight(hour);
+        float warmth=snowWarmth(),fade=saturate((48.f-std::sqrt(dist2))/10.f);
+        // Ease in the first fifth, matching both height and growth rate at the join.
+        float start=saturate(state.amount*5.f);
+        float settled=state.amount*start*(2.f-start);
+        float depth=settled*carSnowMax;
+        float bury=saturate((depth-.45f)/1.55f);
+        for(int k=0;k<CW*CH;++k) {
+            auto& q=m.points[k];
+            if(q.edge<=0) continue;
+            float x=m.x0+(k%CW)*m.step+q.offsetX,y=m.y0+(k/CW)*m.step+q.offsetY;
+            float profile=q.edge*q.slope*(.84f+.16f*q.grain);
+            float dent=std::min(state.amount,carDent(q,now));
+            // Sink the perimeter into the panel so there is no open air under the cap.
+            float z=q.z+q.offsetZ+(q.edge<=.055f ? -.006f : .002f+std::min(depth,.45f)*(1.f-dent/state.amount)*profile);
+            auto* vert=&verts[k];
+            RwIm3DVertexSetPos(vert,pos.x+right.x*x+forward.x*y+up.x*z,
+                pos.y+right.y*x+forward.y*y+up.y*z,pos.z+right.z*x+forward.z*y+up.z*z);
+            float shade=light*snowAlbedo(light,.025f*(q.grain-.5f),1-q.edge)*(.79f+.21f*profile);
+            shade*=1.f-.36f*saturate(dent*carSnowMax/.12f);
+            // Thickness tapers at the perimeter. Keep settled snow opaque even on slopes.
+            float opacity=saturate(depth/std::min(.025f,carSnowMax));
+            int alpha=int(255*fade*opacity*opacity*(3.f-2.f*opacity));
+            RwIm3DVertexSetRGBA(vert,int((236+32*warmth)*shade),int((239+12*warmth)*shade),int((243-24*warmth)*shade),alpha);
+        }
+        int nv=CW*CH;
+        for(auto& l:m.ledges) {
+            auto* v=&verts[nv++];
+            float shed=l.cut.remaining(now);
+            float z=l.z+.001f+settled*std::min(l.weight,carSnowMax*.22f)-.15f*shed;
+            RwIm3DVertexSetPos(v,pos.x+right.x*l.x+forward.x*l.y+up.x*z,
+                pos.y+right.y*l.x+forward.y*l.y+up.y*z,pos.z+right.z*l.x+forward.z*l.y+up.z*z);
+            bool crest=l.weight>.002f;
+            float shade=light*snowAlbedo(light,0,0)*(crest?.98f:.79f);
+            int alpha=int((crest?250:220)*fade*l.opacity*saturate(settled*4*l.opacity)*(1.f-shed));
+            RwIm3DVertexSetRGBA(v,int((236+32*warmth)*shade),int((239+12*warmth)*shade),int((243-24*warmth)*shade),alpha);
+        }
+        if(bury>0) for(auto& d:m.drift) {
+            auto* v=&verts[nv++];
+            float dent=d.contact<0?0.f:carDent(m.points[d.contact],now);
+            float z=m.baseZ+(d.z-m.baseZ)*bury*(1.f-d.cut.remaining(now))-.42f*dent*bury;
+            RwIm3DVertexSetPos(v,pos.x+right.x*d.x+forward.x*d.y+up.x*z,
+                pos.y+right.y*d.x+forward.y*d.y+up.y*z,pos.z+right.z*d.x+forward.z*d.y+up.z*z);
+            float shade=light*snowAlbedo(light,0,0)*d.shade*(1.f-.28f*dent);
+            RwIm3DVertexSetRGBA(v,int((236+32*warmth)*shade),int((239+12*warmth)*shade),int((243-24*warmth)*shade),int(255*fade*saturate(bury*6)));
+        }
+        const RwRenderState states[]={rwRENDERSTATETEXTURERASTER,rwRENDERSTATEZTESTENABLE,
+            rwRENDERSTATEZWRITEENABLE,rwRENDERSTATEVERTEXALPHAENABLE,rwRENDERSTATESRCBLEND,
+            rwRENDERSTATEDESTBLEND,rwRENDERSTATECULLMODE,rwRENDERSTATEALPHATESTFUNCTIONREF};
+        const int values[]={0,1,1,1,rwBLENDSRCALPHA,rwBLENDINVSRCALPHA,rwCULLMODECULLNONE,1};
+        void* saved[8]{};
+        for(int k=0;k<8;++k){RwRenderStateGet(states[k],&saved[k]);RwRenderStateSet(states[k],reinterpret_cast<void*>(values[k]));}
+        if(RwIm3DTransform(verts,nv,nullptr,rwIM3D_VERTEXXYZ|rwIM3D_VERTEXRGBA)) {
+            RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST,m.indices.data(),bury>0?int(m.indices.size()):m.panelIndices);
+            RwIm3DEnd();
+        }
+        for(int k=7;k>=0;--k) RwRenderStateSet(states[k],saved[k]);
+        ++drawn;
+    }
+}
+
 float blend(float a,float b,float t) { return a+(b-a)*t; }
 
 unsigned stripSamples=0,stripFull=0,stripPartial=0;
@@ -1083,6 +1611,7 @@ void report() {
             fprintf(file,"staticCache=%u staticHits=%u workerBuilt=%u workerQMax=%u coldMiss=%u deformed=%u ",
                 unsigned(staticCache.size()),staticCacheHits,staticWorkerBuilt,staticWorkerQueuedMax,unsigned(staticColdMiss.size()),deformedTiles);
             staticWorkerQueuedMax=0;
+            fprintf(file,"carDepartures=%u carUnloads=%u carJitterIgnored=%u ",snowDepartures,snowUnloads,snowCorrections);
             fprintf(file,"ms=%u enabled=%d area=%d pedArea=%d triangles=%d callbacks=%u transforms=%u draws=%u stamps=%u remoteStamps=%u\n",
                 CTimer::m_snTimeInMilliseconds,active,CGame::currArea,player ? int(player->m_nAreaCode) : -1,
                 count/3,callbacks,attempts,draws,stamps,remoteStamps);
@@ -3094,11 +3623,20 @@ void rebuild(Tile& tile,float reference,unsigned now,float light,bool large,bool
             float sy=2.f*blend(fc-fa,fd-fb,u);
             if (lip) { sx=lip->sx; sy=lip->sy; }
             if (marked || cellPathCount || writing) {
-                sx-=sink*(pressureAt(wx+1,wy)-pressureAt(wx-1,wy))/(2*Pitch);
-                sy-=sink*(pressureAt(wx,wy+1)-pressureAt(wx,wy-1))/(2*Pitch);
+                float east=pressureAt(wx+1,wy),west=pressureAt(wx-1,wy);
+                float north=pressureAt(wx,wy+1),south=pressureAt(wx,wy-1);
+                if (!shaders.module && !writing) {
+                    // Reuse the normal samples to soften single-cell steps in deep tracks.
+                    float delta=(.25f*(east+west+north+south)-pressure)*(.46f*saturate(sink/.30f));
+                    height-=sink*delta;
+                    pressure+=delta;
+                }
+                sx-=sink*(east-west)/(2*Pitch);
+                sy-=sink*(north-south)/(2*Pitch);
             }
             float diffuse=(lz-lx*sx-ly*sy)/std::sqrt(1.f+sx*sx+sy*sy);
             float shade=light*saturate(.54f+.44f*diffuse-.18f*pressure);
+            if (!shaders.module) shade=light*saturate(.705f+.22f*diffuse-.105f*pressure);
             int k=start+j*side+i;
             auto* vertex=&tile.vertices[k];
             vertex->v=coverage;
@@ -4269,6 +4807,12 @@ void update() {
     static unsigned nextCheck,lastUpdate;
     unsigned now=CTimer::m_snTimeInMilliseconds;
     if (!extras.empty() && int(now-nextCheck)>=0) {
+        // Follow the Winter menu only when Proper Shaders supplies this option.
+        const int parked=GetPrivateProfileIntA("SnowCoverage","ParkedCars",-1,extras.c_str());
+        if ((parked==0 || parked==1) && carSnowEnabled!=(parked!=0)) {
+            carSnowEnabled=parked!=0;
+            WritePrivateProfileStringA("SnowTrails","CarSnow",parked?"1":"0",iniPath.c_str());
+        }
         const bool winterOn = (GetPrivateProfileIntA("SnowCoverage","Enabled",0,extras.c_str())!=0) ||
                               (GetPrivateProfileIntA("Snowfall","Enabled",0,extras.c_str())!=0);
         active=snowEnabled && winterOn;
@@ -4393,7 +4937,7 @@ void update() {
         for (size_t i=0;i<tiles.size();++i) tileSlot(tiles[i].x,tiles[i].y)=int(i+1);
     }
     float hour=float(CClock::ms_nGameClockHours)+CClock::ms_nGameClockMinutes/60.f;
-    float light=blend(.34f,1.f,saturate(std::min(hour-5.f,21.f-hour)/3.f));
+    float light=snowDayLight(hour);
     if (tick) updateSnowmen(p,light,now);
     else for (const auto& f:figures) count+=int(f.mesh.indices.size());
     if (tiles.empty()) return;
@@ -4772,7 +5316,10 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
                     float diffuse=dot(float3(nrm.xy,nz),snowSun.xyz);
                     float pressure=saturate((floor(nrm.z)-2.0)*0.001);
                     float varMarg=frac(nrm.z)-0.25;
-                    float shade=snowSun.w*saturate(0.54+0.44*diffuse-0.18*pressure);
+                    // Coarse triangles interpolate the baked powder over large flat faces.
+                    varMarg*=1.0-0.72*snowAlb.z;
+                    float shade=snowSun.w*saturate(lerp(0.54+0.44*diffuse-0.18*pressure,
+                        0.705+0.22*diffuse-0.105*pressure,snowAlb.z));
                     float alb=lerp((snowAlb.x+varMarg)*snowTint.w,1.0,snowAlb.y);
                     shade*=alb;
                     float stain=saturate((1.0-color.a)*2.55);
@@ -4892,9 +5439,7 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
                 return sh;
             }
 
-            float4 main(float2 p:VPOS,float4 snow:COLOR0,float3 surface:TEXCOORD0,float2 world:TEXCOORD1,float3 wPos:TEXCOORD2):COLOR0 {
-                float height=surface.x;
-                float2 cell=float2(dot(world,float2(.8,.6)),dot(world,float2(-.6,.8)))*24;
+            float powderNoise(float2 cell) {
                 float2 t=frac(cell);
                 t=t*t*(3-2*t);
                 float2 base=floor(cell);
@@ -4902,8 +5447,17 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
                 float4 b=frac((base.y+float4(0,0,1,1))*.11369);
                 float4 n=frac((a+b+1.7)*(a*b+2.3)*13.17);
                 n=frac(52.982*n*(n+1.37));
-                float grain=lerp(lerp(n.x,n.y,t.x),lerp(n.z,n.w,t.x),t.y)-.5;
-                float detail=saturate(1-length(fwidth(cell)));
+                return lerp(lerp(n.x,n.y,t.x),lerp(n.z,n.w,t.x),t.y)-.5;
+            }
+            float4 main(float2 p:VPOS,float4 snow:COLOR0,float3 surface:TEXCOORD0,float2 world:TEXCOORD1,float3 wPos:TEXCOORD2):COLOR0 {
+                float height=surface.x;
+                float2 cell=float2(dot(world,float2(.8,.6)),dot(world,float2(-.6,.8)))*16;
+                float footprint=length(fwidth(cell));
+                // Both lighting paths use the same world-anchored grain.
+                float fine=1-smoothstep(.12,1.18,footprint);
+                float coarse=powderNoise(world*3.6+float2(7.3,1.9));
+                float grain=powderNoise(cell)*fine+coarse*(.42+.42*(1-fine));
+                float detail=1-smoothstep(1.2,5.0,footprint);
                 // Blend only the thin ground contact band.
                 float lip=1-smoothstep(.008,.045,surface.y);
                 float alpha=smoothstep(.002,.036,surface.y+grain*.013*detail*lip);
@@ -5005,7 +5559,8 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
     DWORD now=GetTickCount();
     if (!shaders.module && (!lastDepthLog || now-lastDepthLog>=5000)) {
         lastDepthLog=now;
-        DWORD func=0,z=0,bias=0;
+        DWORD func=0,z=0,bias=0,mode=0;
+        dev->GetRenderState(D3DRS_SHADEMODE,&mode);
         dev->GetRenderState(D3DRS_ZFUNC,&func);
         dev->GetRenderState(D3DRS_ZENABLE,&z);
         dev->GetRenderState(D3DRS_DEPTHBIAS,&bias);
@@ -5018,6 +5573,8 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
             depth->Release();
         }
         if (auto* file=fopen(logPath.c_str(),"a")) {
+            fprintf(file,"Native snow v5 hour=%u light=%.3f incomingShade=%lu MSAA=%u ",
+                unsigned(CClock::ms_nGameClockHours),snowDayLight(CClock::ms_nGameClockHours+CClock::ms_nGameClockMinutes/60.f),mode,unsigned(desc.MultiSampleType));
             fprintf(file,"Native depth %ux%u format=%u z=%lu func=%lu bias=%08lX viewportZ=%.4f..%.4f\n",
                 desc.Width,desc.Height,unsigned(desc.Format),z,func,bias,viewport.MinZ,viewport.MaxZ);
             fclose(file);
@@ -5027,6 +5584,8 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
     identity._11=identity._22=identity._33=identity._44=1.f;
     dev->SetTransform(D3DTS_WORLD,&identity);
     dev->SetRenderState(D3DRS_LIGHTING,FALSE);
+    if (!shaders.module) dev->SetRenderState(D3DRS_SHADEMODE,D3DSHADE_GOURAUD);
+    if (!shaders.module) dev->SetRenderState(D3DRS_SRGBWRITEENABLE,FALSE);
     dev->SetRenderState(D3DRS_ZENABLE,TRUE);
     dev->SetRenderState(D3DRS_ZWRITEENABLE,TRUE);
     dev->SetRenderState(D3DRS_ZFUNC,D3DCMP_LESSEQUAL);
@@ -5205,7 +5764,7 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
         dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
         dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
     }
-    float snowLight=blend(.34f,1.f,saturate(std::min(hour-5.f,21.f-hour)/3.f));
+    float snowLight=snowDayLight(hour);
     float directSun=shaders.ready ? shaders.sun : 0.f;
     float snowSunConst[4]={
         shaders.ready ? rawSun.x*directSun : .55f,
@@ -5224,7 +5783,7 @@ bool beginSnowShader(IDirect3DDevice9* dev, IDirect3DStateBlock9*& saved) {
     float snowAlbBase=whiteSnow ? 1.f : (matchProperSnow
         ? .88f-.02f*saturate((1.f-snowLight)*2.f)
         : .84f-.065f*saturate((1.f-snowLight)*2.f));
-    float snowAlbConst[4]={ snowAlbBase, whiteSnow ? 1.f : 0.f, 0.f, 0.f };
+    float snowAlbConst[4]={ snowAlbBase, whiteSnow ? 1.f : 0.f, shaders.module ? 0.f : 1.f, 0.f };
     float psDiagOff[4] = { 0.f, 0.f, 0.f, 0.f };
     if (FAILED(dev->SetVertexShader(snowVS)) ||
         FAILED(dev->SetVertexShaderConstantF(0,&view._11,4)) ||
@@ -5480,6 +6039,7 @@ struct SnowTrails {
         plugin::Events::gameProcessEvent += report;
         plugin::Events::renderSceneEvent += [] { render(Pass::Scene); };
         plugin::Events::renderEffectsEvent += [] { render(Pass::Effects); };
+        plugin::Events::renderEffectsEvent += drawCarSnow;
         plugin::Events::renderEffectsEvent += drawStreams;
         plugin::Events::renderEffectsEvent += drawTexturePreview;
     }
