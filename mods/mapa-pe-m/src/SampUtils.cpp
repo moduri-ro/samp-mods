@@ -1,0 +1,432 @@
+#include "SampUtils.h"
+
+SampVersion SampUtils::GetSampVersion()
+{
+    static SampVersion s_version = SampVersion::Unknown;
+    static bool s_checked = false;
+
+    if (s_checked)
+        return s_version;
+
+    HMODULE hSamp = GetModuleHandleA("samp.dll");
+    if (!hSamp)
+        return SampVersion::Unknown;
+
+    __try
+    {
+        PIMAGE_DOS_HEADER dos = reinterpret_cast<PIMAGE_DOS_HEADER>(hSamp);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+            return SampVersion::Unknown;
+
+        PIMAGE_NT_HEADERS nt = reinterpret_cast<PIMAGE_NT_HEADERS>((uintptr_t)hSamp + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE)
+            return SampVersion::Unknown;
+
+        const DWORD ep = nt->OptionalHeader.AddressOfEntryPoint;
+        if (ep == 0x31DF13)
+            s_version = SampVersion::R1;
+        else if (ep == 0x3195DD)
+            s_version = SampVersion::R2;
+        else if (ep == 0xCC4D0)
+            s_version = SampVersion::R3;
+        else if (ep == 0xCBCB0 || ep == 0xCBCD0)
+            s_version = SampVersion::R4;
+        else if (ep == 0xCBC90)
+            s_version = SampVersion::R5;
+        else if (ep == 0xFDB60)
+            s_version = SampVersion::DL;
+
+        s_checked = true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return SampVersion::Unknown;
+    }
+
+    return s_version;
+}
+
+bool SampUtils::IsInputActive()
+{
+    HMODULE hSamp = GetModuleHandleA("samp.dll");
+    if (!hSamp)
+        return false;
+
+    const SampVersion ver = GetSampVersion();
+    if (ver == SampVersion::Unknown)
+        return false;
+
+    uintptr_t inputPtrOffset = 0;
+    uintptr_t dialogPtrOffset = 0;
+
+    switch (ver)
+    {
+    case SampVersion::R1:
+        inputPtrOffset = 0x21A0E8;
+        dialogPtrOffset = 0x21A0B8;
+        break;
+    case SampVersion::R2:
+        inputPtrOffset = 0x21A0F0;
+        dialogPtrOffset = 0x21A0C0;
+        break;
+    case SampVersion::R3:
+        inputPtrOffset = 0x26E8CC;
+        dialogPtrOffset = 0x26E898;
+        break;
+    case SampVersion::R4:
+        inputPtrOffset = 0x26EA0C;
+        dialogPtrOffset = 0x26E9D8;
+        break;
+    case SampVersion::R5:
+        inputPtrOffset = 0x26EB84;
+        dialogPtrOffset = 0x26EB50;
+        break;
+    default:
+        return false;
+    }
+
+    __try
+    {
+        // 1. Check CInput (chat input prompt when typing via T or F6)
+        if (inputPtrOffset != 0)
+        {
+            uintptr_t* ppInput = reinterpret_cast<uintptr_t*>((uintptr_t)hSamp + inputPtrOffset);
+            if (ppInput && *ppInput)
+            {
+                int* pInputEnabled = reinterpret_cast<int*>(*ppInput + 0x14E0);
+                if (pInputEnabled && *pInputEnabled != 0)
+                    return true;
+            }
+        }
+
+        // 2. Check CDialog (server dialogs, login, /help, etc.)
+        if (dialogPtrOffset != 0)
+        {
+            uintptr_t* ppDialog = reinterpret_cast<uintptr_t*>((uintptr_t)hSamp + dialogPtrOffset);
+            if (ppDialog && *ppDialog)
+            {
+                int* pDialogActive = reinterpret_cast<int*>(*ppDialog + 0x28);
+                if (pDialogActive && *pDialogActive != 0)
+                    return true;
+            }
+        }
+
+        // 3. Check SAMPFUNCS console if loaded
+        HMODULE hSF = GetModuleHandleA("SAMPFUNCS.asi");
+        if (hSF)
+        {
+            typedef bool(__thiscall* tIsConsoleOpened)(void*);
+            static auto pIsConsoleOpened = reinterpret_cast<tIsConsoleOpened>(
+                GetProcAddress(hSF, "?isConsoleOpened@SAMPFUNCS@@QAE_NXZ"));
+            if (pIsConsoleOpened && pIsConsoleOpened(nullptr))
+                return true;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+
+    return false;
+}
+
+bool SampUtils::RegisterChatCommand(const char* cmdName, void(__cdecl* pFunc)(const char*))
+{
+    if (!cmdName || !pFunc)
+        return false;
+
+    HMODULE hSamp = GetModuleHandleA("samp.dll");
+    if (!hSamp)
+        return false;
+
+    const SampVersion ver = GetSampVersion();
+    if (ver == SampVersion::Unknown)
+        return false;
+
+    uintptr_t inputPtrOffset = 0;
+    uintptr_t addCmdOffset = 0;
+
+    switch (ver)
+    {
+    case SampVersion::R1:
+        inputPtrOffset = 0x21A0E8;
+        addCmdOffset = 0x65AD0;
+        break;
+    case SampVersion::R2:
+        inputPtrOffset = 0x21A0F0;
+        addCmdOffset = 0x65BA0;
+        break;
+    case SampVersion::R3:
+        inputPtrOffset = 0x26E8CC;
+        addCmdOffset = 0x69000;
+        break;
+    case SampVersion::R4:
+        inputPtrOffset = 0x26EA0C;
+        addCmdOffset = 0x69710;
+        break;
+    case SampVersion::R5:
+        inputPtrOffset = 0x26EB84;
+        addCmdOffset = 0x69770;
+        break;
+    default:
+        return false;
+    }
+
+    __try
+    {
+        void** ppInput = reinterpret_cast<void**>((uintptr_t)hSamp + inputPtrOffset);
+        if (!ppInput || !*ppInput)
+            return false; // SA-MP hasn't created CInput yet, wait for next frame
+
+        typedef void(__cdecl* CMDPROC)(const char*);
+        typedef void(__thiscall* tAddCmd)(void*, const char*, CMDPROC);
+
+        tAddCmd AddCmd = reinterpret_cast<tAddCmd>((uintptr_t)hSamp + addCmdOffset);
+        AddCmd(*ppInput, cmdName, pFunc);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+void SampUtils::ToggleCursor(bool bShow)
+{
+    HMODULE hSamp = GetModuleHandleA("samp.dll");
+    if (!hSamp)
+        return;
+
+    const SampVersion ver = GetSampVersion();
+    uintptr_t gamePtrOffset = 0;
+    uintptr_t toggleCursorOffset = 0;
+    uintptr_t unlockCamOffset = 0;
+
+    switch (ver)
+    {
+    case SampVersion::R1:
+        gamePtrOffset = 0x21A10C;
+        toggleCursorOffset = 0x9BD30;
+        unlockCamOffset = 0x9BC10;
+        break;
+    case SampVersion::R2:
+        gamePtrOffset = 0x21A114;
+        toggleCursorOffset = 0x9BDD0;
+        unlockCamOffset = 0x9BCB0;
+        break;
+    case SampVersion::R3:
+        gamePtrOffset = 0x26E8F4;
+        toggleCursorOffset = 0x9FFE0;
+        unlockCamOffset = 0x9FEC0;
+        break;
+    case SampVersion::R4:
+        gamePtrOffset = 0x26EA34;
+        toggleCursorOffset = 0xA0720;
+        unlockCamOffset = 0xA0600;
+        break;
+    case SampVersion::R5:
+        gamePtrOffset = 0x26EBAC;
+        toggleCursorOffset = 0xA06F0;
+        unlockCamOffset = 0xA05D0;
+        break;
+    default:
+        return;
+    }
+
+    __try
+    {
+        void** ppGame = reinterpret_cast<void**>((uintptr_t)hSamp + gamePtrOffset);
+        if (ppGame && *ppGame)
+        {
+            typedef void(__thiscall* tToggleCursor)(void*, int, bool);
+            typedef void(__thiscall* tUnlockCam)(void*);
+
+            tToggleCursor ToggleFunc = reinterpret_cast<tToggleCursor>((uintptr_t)hSamp + toggleCursorOffset);
+            ToggleFunc(*ppGame, bShow ? 3 : 0, !bShow);
+
+            if (!bShow && unlockCamOffset)
+            {
+                tUnlockCam UnlockFunc = reinterpret_cast<tUnlockCam>((uintptr_t)hSamp + unlockCamOffset);
+                UnlockFunc(*ppGame);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+bool SampUtils::AddChatMessage(const char* message, DWORD color)
+{
+    if (!message || message[0] == '\0')
+        return false;
+
+    HMODULE hSamp = GetModuleHandleA("samp.dll");
+    if (!hSamp)
+        return false;
+
+    const SampVersion ver = GetSampVersion();
+    uintptr_t chatPtrOffset = 0;
+    uintptr_t addMessageOffset = 0;
+
+    switch (ver)
+    {
+    case SampVersion::R1:
+        chatPtrOffset = 0x21A0E4;
+        addMessageOffset = 0x645A0;
+        break;
+    case SampVersion::R2:
+        chatPtrOffset = 0x21A0EC;
+        addMessageOffset = 0x64670;
+        break;
+    case SampVersion::R3:
+        chatPtrOffset = 0x26E8C8;
+        addMessageOffset = 0x679F0;
+        break;
+    case SampVersion::R4:
+        chatPtrOffset = 0x26EA08;
+        addMessageOffset = 0x68130;
+        break;
+    case SampVersion::R5:
+        chatPtrOffset = 0x26EB80;
+        addMessageOffset = 0x68170;
+        break;
+    case SampVersion::DL:
+        chatPtrOffset = 0x2ACA10;
+        addMessageOffset = 0x67B50;
+        break;
+    default:
+        break;
+    }
+
+    if (chatPtrOffset && addMessageOffset)
+    {
+        __try
+        {
+            void** ppChat = reinterpret_cast<void**>((uintptr_t)hSamp + chatPtrOffset);
+            if (ppChat && *ppChat)
+            {
+                char safeBuf[145];
+                if (strlen(message) > 144)
+                {
+                    strncpy_s(safeBuf, message, 144);
+                    safeBuf[144] = '\0';
+                    message = safeBuf;
+                }
+
+                typedef void(__thiscall* tAddMessage)(void*, DWORD, const char*);
+                tAddMessage pAddMsg = reinterpret_cast<tAddMessage>((uintptr_t)hSamp + addMessageOffset);
+                pAddMsg(*ppChat, color, message);
+                return true;
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+    return false;
+}
+
+namespace
+{
+#pragma pack(push, 1)
+    struct RawSampGangZone
+    {
+        float fPos[4];
+        DWORD dwColor;
+        DWORD dwAltColor;
+    };
+
+    struct RawSampGangZonePool
+    {
+        RawSampGangZone* pObject[1024];
+        int bNotEmpty[1024];
+    };
+#pragma pack(pop)
+}
+
+void SampUtils::GetGangZones(std::vector<SampGangZoneInfo>& outZones)
+{
+    outZones.clear();
+
+    HMODULE hSamp = GetModuleHandleA("samp.dll");
+    if (!hSamp)
+        return;
+
+    const SampVersion ver = GetSampVersion();
+    uintptr_t netGamePtrOffset = 0;
+    uintptr_t poolsOffset = 0;
+    uintptr_t gangZonePoolOffset = 0;
+
+    switch (ver)
+    {
+    case SampVersion::R1:
+        netGamePtrOffset = 0x21A0F8;
+        poolsOffset = 0x3CD;
+        gangZonePoolOffset = 0x08;
+        break;
+    case SampVersion::R2:
+        netGamePtrOffset = 0x21A100;
+        poolsOffset = 0x3CD;
+        gangZonePoolOffset = 0x08;
+        break;
+    case SampVersion::R3:
+        netGamePtrOffset = 0x26E8DC;
+        poolsOffset = 0x3DE;
+        gangZonePoolOffset = 0x18;
+        break;
+    case SampVersion::R4:
+        netGamePtrOffset = 0x26EA1C;
+        poolsOffset = 0x3DE;
+        gangZonePoolOffset = 0x18;
+        break;
+    case SampVersion::R5:
+        netGamePtrOffset = 0x26EB94;
+        poolsOffset = 0x3DE;
+        gangZonePoolOffset = 0x14;
+        break;
+    default:
+        return;
+    }
+
+    __try
+    {
+        uintptr_t* ppNetGame = reinterpret_cast<uintptr_t*>((uintptr_t)hSamp + netGamePtrOffset);
+        if (!ppNetGame || !*ppNetGame)
+            return;
+
+        uintptr_t* ppPools = reinterpret_cast<uintptr_t*>(*ppNetGame + poolsOffset);
+        if (!ppPools || !*ppPools)
+            return;
+
+        RawSampGangZonePool** ppGZPool = reinterpret_cast<RawSampGangZonePool**>(*ppPools + gangZonePoolOffset);
+        if (!ppGZPool || !*ppGZPool)
+            return;
+
+        RawSampGangZonePool* pool = *ppGZPool;
+        for (int i = 0; i < 1024; ++i)
+        {
+            if (pool->bNotEmpty[i] && pool->pObject[i])
+            {
+                RawSampGangZone* gz = pool->pObject[i];
+                const float x0 = gz->fPos[0];
+                const float y0 = gz->fPos[1];
+                const float x1 = gz->fPos[2];
+                const float y1 = gz->fPos[3];
+
+                SampGangZoneInfo info{};
+                info.minX = (x0 < x1) ? x0 : x1;
+                info.maxX = (x0 > x1) ? x0 : x1;
+                info.minY = (y0 < y1) ? y0 : y1;
+                info.maxY = (y0 > y1) ? y0 : y1;
+                info.color = gz->dwColor;
+                info.altColor = gz->dwAltColor;
+                outZones.push_back(info);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}

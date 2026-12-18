@@ -1,0 +1,24 @@
+# Build artifacts
+bin/
+obj/
+build/
+.vs/
+*.pdb
+*.iobj
+*.ipdb
+*.lib
+*.exp
+*.obj
+*.res
+*.log
+*.old
+*.bak
+*.dmp
+*.user
+*.suo
+*.aps
+*.tlog
+*.asi
+
+# External SDK (clone separately)
+plugin-sdk/
