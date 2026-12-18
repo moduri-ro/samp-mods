@@ -24,5 +24,6 @@ void PresentIdleFrame();
 // to is being destroyed.
 void ReleaseIdleDevice();
 void CheckLiveDevice();
+bool IsShaderProxyActive();
 
 }  // namespace bm

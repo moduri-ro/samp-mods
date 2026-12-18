@@ -145,15 +145,26 @@ namespace
 
         if (hSamp)
         {
-            Sleep(200);
-            SettingsMenu::Initialize();
             if (bm::game::IsSupportedExecutable())
             {
-                HookCallRel32(reinterpret_cast<void*>(0x0053EBA2), &Hook_DrawAfterFade, &g_origDrawAfterFade);
+                if (!HookCallRel32(reinterpret_cast<void*>(0x0053EBA2), &Hook_DrawAfterFade, &g_origDrawAfterFade))
+                {
+                    if (MH_CreateHook(reinterpret_cast<void*>(0x0058D490),
+                                      reinterpret_cast<void*>(&Hook_DrawAfterFade),
+                                      &g_origDrawAfterFade) == MH_OK)
+                    {
+                        MH_EnableHook(reinterpret_cast<void*>(0x0058D490));
+                    }
+                }
                 if (Config::GetStartupMode() == 0)
                 {
                     ModuriD3D9Reset::Install(&SettingsMenu::OnLostDevice, &SettingsMenu::OnResetDevice);
                 }
+            }
+            for (int i = 0; i < 60; ++i)
+            {
+                SettingsMenu::Initialize();
+                Sleep(250);
             }
         }
 
@@ -203,6 +214,8 @@ bool Borderless::IsRestartRequired()
 {
     const int startMode = Config::GetStartupMode();
     const int curMode   = Config::GetMode();
+    if (!bm::IsShaderProxyActive())
+        return curMode != startMode;
     return (startMode == 0 && curMode != 0) || (startMode != 0 && curMode == 0);
 }
 

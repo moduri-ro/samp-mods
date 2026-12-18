@@ -303,9 +303,11 @@ LRESULT CALLBACK GameWndProc(HWND window, UINT message, WPARAM wParam,
             // Deferred from SettingsMenu::Render() so SetWindowPos/WM_SIZE runs outside BeginScene/EndScene
             if (Config::GetStartupMode() != 0 && Config::GetMode() != 0) {
                 ApplyBorderlessStyle(window);
+                RestoreGameInFocus();
                 if (wParam && !GameOwnsForeground()) {
                     ForceBringToFront(window);
                 }
+                UpdateCursorClip(window);
             }
             return 0;
 
@@ -352,10 +354,12 @@ LRESULT CALLBACK GameWndProc(HWND window, UINT message, WPARAM wParam,
             if (message == WM_SYSKEYDOWN && wParam == VK_RETURN &&
                 (HIWORD(lParam) & KF_ALTDOWN) && !(HIWORD(lParam) & KF_REPEAT)) {
                 if (Config::GetAltEnterHotkey() && Config::GetStartupMode() != 0) {
-                    const int nextMode = (Config::GetMode() == 2) ? 1 : 2;
-                    Config::SetMode(nextMode);
-                    Config::Save();
-                    ApplyBorderlessStyle(window);
+                    if (IsShaderProxyActive()) {
+                        const int nextMode = (Config::GetMode() == 2) ? 1 : 2;
+                        Config::SetMode(nextMode);
+                        Config::Save();
+                        ApplyBorderlessStyle(window);
+                    }
                 }
                 return 0;
             }

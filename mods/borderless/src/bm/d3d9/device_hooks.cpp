@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "SettingsMenu.h"
 #include "core/hook.h"
+#include "core/memory.h"
 #include "d3d9/present_params.h"
 #include "game/patches.h"
 #include "input/message_pump.h"
@@ -318,6 +319,13 @@ HRESULT WINAPI HookedReset(IDirect3DDevice9* device,
     }
 
     if (SUCCEEDED(result)) {
+        if (!g_haveForwardedReset && params &&
+            params->PresentationInterval == D3DPRESENT_INTERVAL_ONE &&
+            !params->Windowed) {
+            // RenderWare's 0x007F99E5 compares ONE vs IMMEDIATE and triggers a
+            // second teardown on Alt+Tab; DEFAULT avoids it when standalone.
+            params->PresentationInterval = D3DPRESENT_INTERVAL_DEFAULT;
+        }
         SettingsMenu::OnResetDevice();
         RememberAppliedParams(effective);
         g_haveForwardedReset = true;
@@ -581,6 +589,10 @@ void CheckLiveDevice() {
     if (proper) {
         InstallProxyDepthHook(live);
     }
+}
+
+bool IsShaderProxyActive() {
+    return g_shaderProxy;
 }
 
 void InstallD3D9Hooks() {

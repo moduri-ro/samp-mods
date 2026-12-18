@@ -1,5 +1,6 @@
 #include "window/borderless.h"
 #include "Config.h"
+#include "d3d9/device_hooks.h"
 #include "game/addresses.h"
 
 #include <algorithm>
@@ -330,7 +331,8 @@ void ApplyBorderlessStyle(HWND window) {
     const bool cameraReady = game::IsSupportedExecutable()
         ? (*reinterpret_cast<void* const*>(0x00C1703C) != nullptr)
         : visible;
-    const int effectiveMode = (!visible && !cameraReady) ? 1 : Config::GetMode();
+    const int activeMode = IsShaderProxyActive() ? Config::GetMode() : Config::GetStartupMode();
+    const int effectiveMode = (!visible && !cameraReady) ? 1 : activeMode;
 
     if (visible && firstApply) {
         PaintUnpaintedAreaBlack(window);

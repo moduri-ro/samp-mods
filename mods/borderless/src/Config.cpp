@@ -52,9 +52,6 @@ void Config::Load()
 
     const bool exists = (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES);
     g_mode           = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "Mode", 1, p)), 0, 2);
-    // Windowed mode (2) is session-only so users can never get stuck in a startup crash loop
-    if (g_mode == 2)
-        g_mode = 1;
     g_monitorIndex   = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "Monitor", 0, p)), 0, 15);
     g_windowedPreset = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "WindowedSize", 0, p)), 0, 2);
     g_unlockFps      = GetPrivateProfileIntA("Settings", "UnlockFps", 1, p) != 0;
@@ -65,8 +62,25 @@ void Config::Load()
     if (g_startupMode < 0)
         g_startupMode = g_mode;
 
-    if (!exists)
+    if (!exists) {
+        if (FILE* f = fopen(p, "w")) {
+            fputs(
+                "[Settings]\n"
+                "; Display mode: 0 = Exclusive Fullscreen, 1 = Borderless Fullscreen (default), 2 = Windowed\n"
+                "Mode=1\n"
+                "; Target monitor index (0 = primary monitor, 1 = second monitor, etc.)\n"
+                "Monitor=0\n"
+                "; Windowed mode size preset: 0 = 1600x900, 1 = 1920x1080, 2 = 2560x1440\n"
+                "WindowedSize=0\n"
+                "; Unlock GTA SA's frame limiter delay (1 = unlocked FPS, 0 = stock delay)\n"
+                "UnlockFps=1\n"
+                "; Toggle Borderless <-> Windowed with Alt+Enter (1 = enabled, 0 = disabled)\n"
+                "AltEnterHotkey=1\n",
+                f);
+            fclose(f);
+        }
         Save();
+    }
 }
 
 void Config::Save()
@@ -75,9 +89,7 @@ void Config::Save()
     const char* p = g_iniPath.c_str();
     char buf[32];
 
-    // Never persist Windowed (2) to disk — keep Windowed session-only so restarts always open in Borderless
-    const int savedMode = (g_mode == 2) ? 1 : g_mode;
-    sprintf_s(buf, "%d", savedMode);
+    sprintf_s(buf, "%d", g_mode);
     WritePrivateProfileStringA("Settings", "Mode", buf, p);
 
     sprintf_s(buf, "%d", g_monitorIndex);

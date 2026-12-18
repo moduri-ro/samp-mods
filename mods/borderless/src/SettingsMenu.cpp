@@ -6,8 +6,10 @@
 #include "DrawUtils.h"
 #include "MenuIcons.h"
 #include "ModuriNav.h"
+#include "ModuriWelcome.h"
 #include "SampUtils.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "d3d9/device_hooks.h"
+#include "../../tools/shared/EmbeddedInterFont.h"
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -344,6 +346,7 @@ extern "C" __declspec(dllexport) bool Moduri_IsBorderlessSettingsOpen()
 void SettingsMenu::Process()
 {
     TryRegisterSampCommand();
+    ModuriWelcome::Update(Config::GetIniPath().c_str());
 
     if (!g_isOpen)
         return;
@@ -646,7 +649,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 }
                 else
                 {
-                    Borderless::ApplyLiveWindowPlacement(true);
+                    if (!Borderless::IsRestartRequired())
+                        Borderless::ApplyLiveWindowPlacement(true);
                     ShowToast("Saved");
                 }
             }
@@ -744,8 +748,11 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         }
         else
         {
+            const bool hasProper = bm::IsShaderProxyActive();
             sprintf_s(hdrBuf, "Active (%dx%d Native)", deskW, deskH);
-            sprintf_s(bodyBuf, "100%% compatible with Proper Shaders. Borderless <-> Windowed switches apply live.");
+            sprintf_s(bodyBuf, hasProper
+                ? "100%% compatible with Proper Shaders. Borderless <-> Windowed switches apply live."
+                : "Standalone mode: changing to Windowed or Fullscreen requires a game restart.");
         }
 
         if (g_pFont)
