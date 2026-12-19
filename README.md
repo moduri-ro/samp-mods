@@ -27,7 +27,7 @@ Open-source C++ / DirectX 9 `.asi` plugins for **GTA: San Andreas (1.0 US)** & *
 | **PlayerShadows** | [`mods/player-shadows`](mods/player-shadows/) | Fixes the custom-skin dynamic shadow drop bug in SA-MP and renders 512/1024px real-time ped & held-weapon shadows across all Visual FX settings. |
 | **PoliceLights** | [`mods/police-lights`](mods/police-lights/) | Real-time dynamic red/blue reflections, HD lightbar texture, and customizable LED strobe coronas (`/policelights` / `/mods`). |
 | **SampFixes** | [`mods/samp-fixes-asi`](mods/samp-fixes-asi/) | SA-MP and GTA SA fixes for startup resolution, FPS, and Proper Shaders, plus `/recon`, Weapons on Back, and bullet effects. |
-| **Cruise Control** | [`mods/cruise-control`](mods/cruise-control/) | Hold speed or full throttle, set a new speed on W release and configure the key in `/cruisemod`. [Download](https://moduri.ro/cruise-control/en/) |
+| **Cruise Control** | [`mods/cruise-control`](mods/cruise-control/) | Hold speed or full throttle, set a new speed on W release and configure the key in `/cruisemod`. [Download](https://moduri.ro/ccontrol/en/) |
 | **Scoreboard** | [`mods/scoreboard`](mods/scoreboard/) | Redesigned SA-MP TAB player list with player and ping colors, an optional FPS readout, and settings under `/modtab`. |
 | **SnowTrails** | [`mods/snow-trails`](mods/snow-trails/) | Interactive 3D snow in marked areas with real-time footprints, vehicle tire tracks, and bullet holes that gradually refill. |
 | **Speedometer** | [`mods/speedometer`](mods/speedometer/) | Modern 8-style vehicle speedometer & telemetry HUD (Minimal Arc, Plain, GTA 6, Classic Analog, etc.) with auto server-HUD hiding, odometer, lock/lights/engine icons, and `/modspeedo` menu. |
