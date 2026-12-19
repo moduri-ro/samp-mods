@@ -7,6 +7,7 @@
  *****************************************************************************/
 
 #include "pch.h"
+#include "../../../shared/MapStatus.h"
 #include "Config.h"
 #include "Radar.h"
 #include "BlipManager.h"
@@ -28,10 +29,12 @@ public:
 
         plugin::Events::initRwEvent += [this]() {
             Config::Load();
+            MapStatus::Start(false,Config::GetEnabled());
             GameState::InstallGameplayGuards();
             GpsRenderer::SetPathfindingPatchesEnabled(Config::GetEnabled() && Config::GetGps());
 
             InstallRadarHook();
+            MapStatus::Stage(!m_radarHook ? "hook-failed" : Config::GetEnabled() ? "waiting-draw" : "disabled");
             SettingsMenu::Initialize();
         };
 
@@ -90,13 +93,17 @@ private:
         auto* device = Device();
         // Wait until radar draw after startup or device recovery before
         // allocating resources that must be released for Reset().
-        if (!device || device->TestCooperativeLevel() != D3D_OK)
+        if (!device || device->TestCooperativeLevel() != D3D_OK) {
+            MapStatus::Stage("waiting-device");
             return false;
+        }
         if (!m_radar.Initialize(device))
         {
+            MapStatus::Stage("renderer-failed");
             m_initFailed = true;
             return false;
         }
+        MapStatus::Stage("ready");
         return true;
     }
 

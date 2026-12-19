@@ -1,4 +1,6 @@
 #include "MapOverlay.h"
+#include "../../../shared/MapStatus.h"
+#include "../../../shared/MapAssetDirectory.h"
 #include "Config.h"
 #include "GpsPath.h"
 #include "SampUtils.h"
@@ -63,10 +65,7 @@ namespace
                 return candidate;
         }
 
-        char root[MAX_PATH];
-        GetModuleFileNameA(NULL, root, MAX_PATH);
-        char* lastSlash = strrchr(root, '\\');
-        if (lastSlash) *(lastSlash + 1) = '\0';
+        auto root = MapAssetDirectory::ForModule(nullptr);
 
         std::string candidate = std::string(root) + "MapaPeM\\" + filename;
         if (GetFileAttributesA(candidate.c_str()) != INVALID_FILE_ATTRIBUTES)
@@ -505,11 +504,14 @@ void MapOverlay::EnsureTextures(IDirect3DDevice9* pDevice)
         else if (style == 7) filename = "mapwinter.png";
 
         std::string mapPath = FindAssetPath(filename);
-        if (mapPath.empty())
+        const bool fallback = mapPath.empty();
+        if (fallback)
             mapPath = FindAssetPath("map.png");
 
-        if (!mapPath.empty())
+        HRESULT hr = mapPath.empty() ? HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) :
             D3DXCreateTextureFromFileA(pDevice, mapPath.c_str(), &g_pMapTexture);
+        MapStatus::Asset(mapPath.empty() ? "png-missing" : g_pMapTexture ?
+            (fallback ? "fallback-map.png" : "png") : "texture-failed", style,-1,hr);
     }
 
     if (!g_pPlayerTexture)
@@ -628,6 +630,7 @@ void MapOverlay::Render()
 {
     if (!IsActive())
         return;
+    if (!g_pMapTexture) MapStatus::Stage("active");
 
     IDirect3DDevice9* pDevice = reinterpret_cast<IDirect3DDevice9*>(RwD3D9GetCurrentD3DDevice());
     if (!pDevice)

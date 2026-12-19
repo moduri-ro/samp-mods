@@ -16,8 +16,8 @@
 #include "ModuriNav.h"
 #include "SampUtils.h"
 #include "SettingsMenu.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
-#include "../../tools/shared/ModuriD3D9ResetHook.h"
+#include "../../../shared/EmbeddedInterFont.h"
+#include "../../../shared/ModuriD3D9ResetHook.h"
 
 namespace
 {
@@ -101,7 +101,7 @@ namespace
         createFont(static_cast<int>(22.0f * uiScale + 0.5f), FW_SEMIBOLD, &s_pHeadFont);
         createFont(static_cast<int>(19.0f * uiScale + 0.5f), FW_NORMAL,   &s_pBodyFont);
         createFont(static_cast<int>(19.0f * uiScale + 0.5f), FW_SEMIBOLD, &s_pSemiFont);
-        createFont(static_cast<int>(14.0f * uiScale + 0.5f), FW_SEMIBOLD, &s_pColFont);
+        createFont(static_cast<int>(16.0f * uiScale + 0.5f), FW_SEMIBOLD, &s_pColFont);
         s_fontScale = uiScale;
     }
 
@@ -874,36 +874,44 @@ namespace
         float screenH = static_cast<float>(vp.Height);
         if (screenW <= 0.0f || screenH <= 0.0f) return;
 
-        float uiScale = (std::clamp)(screenH / 1080.0f, 0.65f, 3.5f) * ScoreboardCfg::g_cfg.scale;
-
+        // Keep the table anchored as players join and leave. Fit the configured
+        // page to the viewport, reducing rows before shrinking the type.
+        if (screenW < 240 || screenH < 180) return;
+        const float footerUnits = ScoreboardCfg::g_cfg.showFps ? 30.f : 12.f;
+        const float fixedUnits = 43.f + 4.f + 26.f + footerUnits;
+        const float requested = (std::clamp)(screenH / 1080.f, 0.80f, 3.5f) * ScoreboardCfg::g_cfg.scale;
+        const float uiScale = (std::min)({requested, (screenW - 24.f) / 580.f,
+                                          (screenH - 24.f) / (fixedUnits + 8.f * 25.f)});
         EnsureFonts(pDevice, uiScale);
         EnsureWndProcHooked();
 
-        int visibleRows = ScoreboardCfg::g_cfg.maxRows;
-        int displayRows = (std::min)(visibleRows, (std::max)(3, g_cachedCount));
+        const int capacity = (std::max)(8, int(((screenH - 24.f) / uiScale - fixedUnits) / 25.f));
+        const int visibleRows = (std::min)(ScoreboardCfg::g_cfg.maxRows, capacity);
+        const int displayRows = (std::min)(visibleRows, g_cachedCount);
+        const int maxScroll = (std::max)(0, g_cachedCount - visibleRows);
+        g_scrollOffset = (std::clamp)(g_scrollOffset, 0, maxScroll);
 
-        int maxScroll = (std::max)(0, g_cachedCount - visibleRows);
-        if (g_scrollOffset > maxScroll) g_scrollOffset = maxScroll;
-        if (g_scrollOffset < 0) g_scrollOffset = 0;
-
-        float winW      = (std::min)(580.0f * uiScale, screenW - 32.0f);
-        float padX      = 16.0f * uiScale;
-        float headerH   = 52.0f * uiScale;
-        float topGap    = 8.0f * uiScale;
-        float colHdrH   = 30.0f * uiScale;
-        float rowH      = 30.0f * uiScale;
-        float listH     = static_cast<float>(displayRows) * rowH;
-        float footerH   = 34.0f * uiScale;
+        float winW      = 580.f * uiScale;
+        float padX      = 12.f * uiScale;
+        float headerH   = 43.f * uiScale;
+        float topGap    = 4.f * uiScale;
+        float colHdrH   = 26.f * uiScale;
+        float rowH      = 25.f * uiScale;
+        float listH     = visibleRows * rowH;
+        float footerH   = footerUnits * uiScale;
         float winH      = headerH + topGap + colHdrH + listH + footerH;
         float winX      = (screenW - winW) * 0.5f;
-        float winY      = screenH * 0.14f;
-        if (winY + winH > screenH - 16.0f)
-            winY = (std::max)(16.0f, (screenH - winH) * 0.5f);
+        float winY      = (screenH - winH) * 0.5f;
 
-        g_sbWinX = winX;
-        g_sbWinY = winY;
-        g_sbWinW = winW;
-        g_sbWinH = winH;
+        RECT client{};
+        const bool sized = g_gameHwnd && GetClientRect(g_gameHwnd, &client) &&
+                           client.right > 0 && client.bottom > 0;
+        const float toClientX = sized ? client.right / screenW : 1.f;
+        const float toClientY = sized ? client.bottom / screenH : 1.f;
+        g_sbWinX = winX * toClientX;
+        g_sbWinY = winY * toClientY;
+        g_sbWinW = winW * toClientX;
+        g_sbWinH = winH * toClientY;
 
         float radius = 6.0f * uiScale;
 
@@ -916,7 +924,7 @@ namespace
         D3DCOLOR colBorder = ApplyAlpha(D3DCOLOR_ARGB(255, 35, 35, 47), innerScale);     // #23232F
         D3DCOLOR colLine   = ApplyAlpha(D3DCOLOR_ARGB(255, 35, 35, 43), innerScale);     // #23232B
         D3DCOLOR colRowDiv = ApplyAlpha(D3DCOLOR_ARGB(255, 22, 22, 32), innerScale);
-        D3DCOLOR colRowSel = ApplyAlpha(D3DCOLOR_ARGB(255, 21, 21, 29), innerScale);     // #15151D
+        D3DCOLOR colRowSel = ApplyAlpha(D3DCOLOR_ARGB(255, 46, 35, 75), innerScale);
         D3DCOLOR colPurple = ApplyAlpha(D3DCOLOR_ARGB(255, 139, 92, 246), fadeAlpha);    // #8B5CF6
         D3DCOLOR colThumb  = ApplyAlpha(D3DCOLOR_ARGB(255, 59, 59, 94), fadeAlpha);      // #3B3B5E
         D3DCOLOR colWhite  = ApplyAlpha(D3DCOLOR_ARGB(255, 232, 232, 240), fadeAlpha);   // #E8E8F0
@@ -930,20 +938,15 @@ namespace
 
         float colGap = 14.0f * uiScale;
 
-        // Header: Server name left, clean "<count> online" pill on right (Dialogs.asi style)
         char cntBuf[32];
-        std::snprintf(cntBuf, sizeof(cntBuf), "%d online", g_cachedCount);
-        float pillW = MeasureTextWidth(s_pColFont, cntBuf) + 22.0f * uiScale;
-        float pillH = 26.0f * uiScale;
-        float pillX = winX + winW - padX - pillW;
-        float pillY = winY + (headerH - pillH) * 0.5f;
-        DrawUtils::DrawRoundedRect(pDevice, pillX, pillY, pillW, pillH, 4.0f * uiScale, colBox);
-        DrawUtils::DrawRoundedBorder(pDevice, pillX, pillY, pillW, pillH, 4.0f * uiScale, 1.0f, colBorder);
-        DrawTextCenter(s_pColFont, cntBuf, pillX, pillY, pillW, pillH, colWhite);
+        std::snprintf(cntBuf, sizeof(cntBuf), "Players: %d", g_cachedCount);
+        const float countW = MeasureTextWidth(s_pHeadFont, cntBuf) + 2.f;
+        const float countX = winX + winW - padX - countW;
+        DrawTextRight(s_pHeadFont, cntBuf, countX, winY, countW, headerH, colWhite);
 
         std::string host = SampUtils::GetServerHostName();
         if (host.empty()) host = "SA-MP Server";
-        float hostMaxW = (std::max)(80.0f, (pillX - 16.0f * uiScale) - (winX + padX));
+        float hostMaxW = (std::max)(80.0f, (countX - 16.0f * uiScale) - (winX + padX));
         char trimmedHost[128];
         TrimTextToWidth(s_pHeadFont, host.c_str(), hostMaxW, trimmedHost, sizeof(trimmedHost));
         DrawTextLeft(s_pHeadFont, trimmedHost, winX + padX, winY, hostMaxW, headerH, colWhite);
@@ -954,8 +957,8 @@ namespace
         POINT pt = {0, 0};
         GetCursorPos(&pt);
         if (g_gameHwnd) ScreenToClient(g_gameHwnd, &pt);
-        float mx = static_cast<float>(pt.x);
-        float my = static_cast<float>(pt.y);
+        float mx = static_cast<float>(pt.x) / toClientX;
+        float my = static_cast<float>(pt.y) / toClientY;
         bool lmbDown    = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         bool lmbClicked = lmbDown && !g_prevLmb;
         g_prevLmb = lmbDown;
@@ -972,10 +975,10 @@ namespace
         DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, boxY + 1.0f, boxW - 2.0f, colHdrH - 1.0f, colPanel);
         DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, boxY + colHdrH - 1.0f, boxW - 2.0f, 1.0f, colLine);
 
-        // Columns: ID 32 (left-aligned) | Name flex | Score 84 | Ping 68 + scrollbar gutter
+        // Columns: ID 46 (left-aligned) | Name flex | Score 84 | Ping 68 + scrollbar gutter
         float sbReserve = (g_cachedCount > visibleRows) ? 14.0f * uiScale : 0.0f;
         float inPadX    = 14.0f * uiScale;
-        float colIdW    = 32.0f * uiScale;
+        float colIdW    = 46.0f * uiScale;
         float colScoreW = 84.0f * uiScale;
         float colPingW  = 68.0f * uiScale;
         float colNameW  = boxW - inPadX * 2.0f - colIdW - colScoreW - colPingW - colGap * 3.0f - sbReserve;
@@ -1031,7 +1034,7 @@ namespace
             char idStr[16];
             if (row.id >= 0) std::snprintf(idStr, sizeof(idStr), "%d", row.id);
             else std::snprintf(idStr, sizeof(idStr), "-");
-            DrawTextLeft(s_pBodyFont, idStr, xId, ry, colIdW, rowH, colMuted);
+            DrawTextLeft(s_pBodyFont, idStr, xId, ry, colIdW, rowH, colText2);
 
             // Name + playerColor (0=dot, 1=text, 2=none)
             float nameX = xName;
@@ -1048,9 +1051,19 @@ namespace
 
             D3DCOLOR nameCol = row.isLocal ? colWhite : colText;
             if (ScoreboardCfg::g_cfg.playerColor == 1)
-                nameCol = ApplyAlpha(row.color, fadeAlpha);
+            {
+                // Preserve team hues, lifting only colors hard to read on black.
+                int r8 = (row.color >> 16) & 255, g8 = (row.color >> 8) & 255, b8 = row.color & 255;
+                const int luma = (54 * r8 + 183 * g8 + 19 * b8) >> 8;
+                const int lift = (std::max)(0, 130 - luma);
+                auto brighten = [lift, luma](int c) { return c + (255 - c) * lift / (255 - luma); };
+                if (lift > 0)
+                    nameCol = ApplyAlpha(D3DCOLOR_ARGB(255, brighten(r8), brighten(g8), brighten(b8)), fadeAlpha);
+                else
+                    nameCol = ApplyAlpha(row.color, fadeAlpha);
+            }
 
-            ID3DXFont* nameFont = row.isLocal ? s_pSemiFont : s_pBodyFont;
+            ID3DXFont* nameFont = s_pSemiFont;
             char dispName[64];
             TrimTextToWidth(nameFont, row.name, nameW, dispName, sizeof(dispName));
             DrawTextLeft(nameFont, dispName, nameX, ry, nameW, rowH, nameCol);

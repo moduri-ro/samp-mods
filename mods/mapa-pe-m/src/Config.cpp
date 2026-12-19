@@ -1,4 +1,5 @@
 #include "Config.h"
+#include "../../../shared/MapAssetDirectory.h"
 #include <cstdio>
 #include <cstring>
 
@@ -40,15 +41,11 @@ const std::vector<char>& Config::GetKeyPresets() { return g_keyPresets; }
 
 std::string Config::GetModuleDir()
 {
-    char dllDir[MAX_PATH] = { 0 };
     HMODULE hMod = NULL;
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCSTR>(&Config::GetModuleDir), &hMod) && hMod)
     {
-        GetModuleFileNameA(hMod, dllDir, MAX_PATH);
-        char* s = strrchr(dllDir, '\\');
-        if (s) *(s + 1) = '\0';
-        return std::string(dllDir);
+        return MapAssetDirectory::ForModule(hMod);
     }
     return std::string();
 }
@@ -63,13 +60,8 @@ std::string Config::GetIniPath()
             return dllIni;
     }
 
-    char iniPath[MAX_PATH] = { 0 };
-    GetModuleFileNameA(NULL, iniPath, MAX_PATH);
-    char* lastSlash = strrchr(iniPath, '\\');
-    if (lastSlash)
-        *(lastSlash + 1) = '\0';
-    strcat_s(iniPath, "MapaPeM.ini");
-    if (GetFileAttributesA(iniPath) != INVALID_FILE_ATTRIBUTES)
+    auto iniPath = MapAssetDirectory::ForModule(nullptr) + "MapaPeM.ini";
+    if (GetFileAttributesA(iniPath.c_str()) != INVALID_FILE_ATTRIBUTES)
         return iniPath;
 
     if (!modDir.empty())

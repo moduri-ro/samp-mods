@@ -724,37 +724,49 @@ static bool IsNearSpeedoAnchor(float tdX, float tdY)
             tdY >= s_speedoAnchorY - 45.0f && tdY <= s_speedoAnchorY + 85.0f);
 }
 
+// Match a gauge label alone or followed by a separator/value. A sentence
+// containing "fuel" (including "Re-Fueling Vehicle") is not a gauge.
+static bool GaugeLabel(const char* text, const char* label)
+{
+    while (*text == ' ') ++text;
+    const size_t n = strlen(label);
+    if (strncmp(text, label, n) != 0) return false;
+    text += n;
+    while (*text == ' ') ++text;
+    return !*text || *text == ':' || *text == '=' || (*text >= '0' && *text <= '9');
+}
+
 static bool IsSpeedoTextDraw(const char* cleaned, float tdX, float tdY, uintptr_t pTd = 0)
 {
     CVehicle* pVeh = FindPlayerVehicle(-1, false);
 
+    // 0. Exclude server job/warning/instruction TextDraws (e.g. Farmer "(!) Your moving speed needs to be higher than 25KM/H.")
+    if (cleaned && cleaned[0] != '\0')
+    {
+        if (strstr(cleaned, "(!)") ||
+            strstr(cleaned, "needs to be") ||
+            strstr(cleaned, "trebuie sa"))
+        {
+            return false;
+        }
+    }
+    if (tdX > 0.0f && tdX < 250.0f && tdY > 0.0f && tdY < 320.0f && !IsNearSpeedoAnchor(tdX, tdY))
+    {
+        return false;
+    }
+
     // 1. Text keyword checks (case-insensitive because cleaned is already lowercased)
     if (cleaned && cleaned[0] != '\0')
     {
-        // Direct speed markers (e.g. Bugged: "speed: 35 km/h", B-Zone: "km/h")
-        if (strstr(cleaned, "speed:") || strstr(cleaned, "speed") ||
-            strstr(cleaned, "viteza:") || strstr(cleaned, "viteza") ||
-            strstr(cleaned, "km/h") || strstr(cleaned, "kmh") || strstr(cleaned, "mph"))
-        {
-            if (pVeh) RecordSpeedoAnchor(tdX, tdY);
-            return true;
-        }
-
-        // Fuel markers (e.g. "fuel: 98" or "combustibil:")
-        if (strstr(cleaned, "fuel:") || strstr(cleaned, "fuel") ||
-            strstr(cleaned, "combustibil:") || strstr(cleaned, "combustibil") ||
-            strstr(cleaned, "benzina:") || strstr(cleaned, "benzina") ||
-            strstr(cleaned, "gas:"))
-        {
-            if (pVeh) RecordSpeedoAnchor(tdX, tdY);
-            return true;
-        }
-
-        // Odometer markers (e.g. "odometer: 1500km" or "odo:")
-        if (strstr(cleaned, "odometer:") || strstr(cleaned, "odometer") ||
-            strstr(cleaned, "odometru:") || strstr(cleaned, "odometru") ||
-            strstr(cleaned, "kilometraj:") || strstr(cleaned, "kilometraj") ||
-            strstr(cleaned, "odo:") || strstr(cleaned, "dist:"))
+        const char* unit = cleaned + strspn(cleaned, " 0123456789.,");
+        if (GaugeLabel(cleaned, "speed") || GaugeLabel(cleaned, "viteza") ||
+            GaugeLabel(cleaned, "fuel") || GaugeLabel(cleaned, "combustibil") ||
+            GaugeLabel(cleaned, "benzina") || GaugeLabel(cleaned, "gas") ||
+            GaugeLabel(cleaned, "odometer") || GaugeLabel(cleaned, "odometru") ||
+            GaugeLabel(cleaned, "kilometraj") || GaugeLabel(cleaned, "odo") ||
+            GaugeLabel(cleaned, "dist") || GaugeLabel(cleaned, "km/h") ||
+            GaugeLabel(cleaned, "kmh") || GaugeLabel(cleaned, "mph") ||
+            GaugeLabel(unit, "km/h") || GaugeLabel(unit, "kmh") || GaugeLabel(unit, "mph"))
         {
             if (pVeh) RecordSpeedoAnchor(tdX, tdY);
             return true;

@@ -1,8 +1,9 @@
 #include "SettingsMenu.h"
 #include "Config.h"
+#include "../../../shared/MapAssetDirectory.h"
 #include "MapOverlay.h"
 #include "SampUtils.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include "ModuriNav.h"
 #include "ModuriWelcome.h"
 #include "MenuIcons.h"
@@ -32,7 +33,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // SnowyMoon / Claude Design HUD Mods Menu Palette (1:1 with HTML Spec)
+    // Moduri menu palette
     constexpr DWORD COL_BG          = D3DCOLOR_ARGB(245, 14, 15, 22);     // #0e0f16
     constexpr DWORD COL_BTN         = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509
     constexpr DWORD COL_BTN_H       = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151f
@@ -416,11 +417,10 @@ namespace
             "map.png", "mapsa.png", "map3d.png", "mapaculocatii.png",
             "transparentmap.png", "darktransparentmap.png", "redesignedmap.png", "mapwinter.png"
         };
-        char path[MAX_PATH];
-        GetModuleFileNameA(NULL, path, MAX_PATH);
-        char* sl = strrchr(path, '\\');
-        if (sl) *(sl + 1) = '\0';
-        strcat_s(path, "MapaPeM\\");
+        auto dir = Config::GetModuleDir();
+        if (GetFileAttributesA((dir + names[style]).c_str()) == INVALID_FILE_ATTRIBUTES)
+            dir = MapAssetDirectory::ForModule(nullptr) + "MapaPeM\\";
+        const char* path = dir.c_str();
 
         if (!g_previewPlayerTex)
         {
