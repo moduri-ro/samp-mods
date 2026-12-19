@@ -52,8 +52,9 @@ bool SampUtils::IsSampAvailable()
     return GetModuleHandleA("samp.dll") != NULL;
 }
 
-bool SampUtils::IsInputActive()
+bool SampUtils::IsInputActive(bool* chatOnly)
 {
+    if (chatOnly) *chatOnly = false;
     HMODULE hSamp = GetModuleHandleA("samp.dll");
     if (!hSamp)
         return false;
@@ -117,13 +118,13 @@ bool SampUtils::IsInputActive()
 
     __try
     {
+        bool chat = false;
         // 1. Check chat input
         void** ppInput = reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(hSamp) + inputOffset);
         if (ppInput && *ppInput)
         {
             int* pInputEnabled = reinterpret_cast<int*>(reinterpret_cast<uintptr_t>(*ppInput) + 0x14E0);
-            if (pInputEnabled && *pInputEnabled != 0)
-                return true;
+            chat = *pInputEnabled != 0;
         }
 
         // 2. Check dialog active
@@ -134,6 +135,8 @@ bool SampUtils::IsInputActive()
             if (pDialogActive && *pDialogActive != 0)
                 return true;
         }
+        if (chatOnly) *chatOnly = chat;
+        return chat;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {

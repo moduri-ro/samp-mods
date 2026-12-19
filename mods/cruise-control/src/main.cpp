@@ -86,14 +86,29 @@ static void tick(){
         armed=nullptr; tap=pressed=released=false;
     }
     prevKey=key; prevW=w; prevFocus=fg;
-    if(!car&&!runner&&!requestRun&&!pressed&&!armed&&!(tap&&g_cfg.autoW))return;
+    static ChatGuard guard;
+    if(!car&&!runner&&!requestRun&&!pressed&&!armed&&!(tap&&g_cfg.autoW)){
+        guard={};
+        return;
+    }
+    bool chat=false;
+    bool input=SampUtils::IsInputActive(&chat);
+
+    const unsigned stopKeys=fg ? (unsigned(down(VK_ESCAPE))|down('F')<<1|down(VK_RETURN)<<2|
+                                  down(VK_SPACE)<<3|down('S')<<4) : 0;
+    bool typing=guard.update(chat,stopKeys);
+    if(typing){
+        armed=nullptr;
+        tap=pressed=released=false;
+        if(!car && (chat || !requestRun))return Cancel();
+    }
     CPad* p=CPad::GetPad(0);
     CPed* ped=FindPlayerPed(-1);
     if(!g_cfg.enabled||!ped||ped->m_fHealth<=0||!p||p->DisablePlayerControls||
        FrontEndMenuManager.m_bMenuActive||SettingsMenu::IsOpen()||
        (!fg&&(!car||!g_cfg.background))||((runner||car)&&now-stamp>=(switching?1500u:250u))||
-       SampUtils::IsInputActive()||(!switching&&(SampUtils::IsSampCursorActive()||SampUtils::IsScoreboardOpen()))||
-       (fg&&(down(VK_ESCAPE)||down('F')||down(VK_RETURN)||down(VK_SPACE)||down('S'))))
+       (input&&!chat)||(!switching&&!typing&&(SampUtils::IsSampCursorActive()||SampUtils::IsScoreboardOpen()))||
+       (stopKeys & ~guard.held))
         return Cancel();
     stamp=now;
     auto* v=FindPlayerVehicle(-1,false);
