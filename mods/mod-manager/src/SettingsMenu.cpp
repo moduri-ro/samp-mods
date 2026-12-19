@@ -2130,7 +2130,15 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         struct HotkeyEntry { const char* k1; const char* k2; const char* title; const char* sub; };
         std::vector<HotkeyEntry> hotkeys;
         hotkeys.push_back({ "/mods", nullptr, "Mod settings menu",   "Open mod settings & commands" });
-        hotkeys.push_back({ "=",   nullptr, "Cruise control",        "Hold current vehicle speed" });
+        char cruiseKey[64] = "=";
+        if (auto plugin = GetModuleHandleA("CruiseControl.asi")) {
+            auto key = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(plugin, "Cruise_Key"));
+            if (key) GetKeyNameTextA(MapVirtualKeyA(key(), MAPVK_VK_TO_VSC) << 16, cruiseKey, 64);
+            hotkeys.push_back({ cruiseKey, nullptr, "Cruise control", "Set mode & key in /cruisemod" });
+            hotkeys.push_back({ "/run", nullptr, "Auto run", "On foot for up to 30 seconds" });
+        } else {
+            hotkeys.push_back({ "=", nullptr, "Cruise control", "Hold current vehicle speed" });
+        }
         hotkeys.push_back({ "M",   nullptr, "Fullscreen map",        "GPS waypoint, zones & radar view" });
         if (ModuriNav::IsTabAvailable(ModuriNav::ModuriTab::Borderless, activeTab))
             hotkeys.push_back({ "Alt", "Enter", "Borderless / Windowed", "Instant switch without restarting" });

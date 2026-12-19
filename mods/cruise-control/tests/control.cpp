@@ -1,0 +1,33 @@
+#include "../src/Control.h"
+#include <cassert>
+int main(){
+    using namespace Cruise;
+    assert(demand(120,116,false)==255);
+    assert(demand(120,122,false)==0);
+    assert(demand(120,150,true)==255);
+    bool active=false;
+    for(int i=0;i<6;++i){
+        auto press=inputAction(active,false,true,false,true,false);
+        assert(press==Action::Arm);
+        assert(inputAction(false,true,true,false,false,false)==Action::Keep);
+        active=inputAction(false,press==Action::Arm,true,false,false,true)==Action::Engage;
+        assert(active);
+    }
+    assert(inputAction(true,false,true,true,false,false)==Action::Cancel);
+    assert(inputAction(false,false,true,false,false,true)==Action::Keep);
+    assert(inputAction(false,false,true,true,false,false)==Action::Engage);
+    assert(inputAction(true,false,true,false,true,false)==Action::Arm);
+    assert(inputAction(true,false,false,false,true,false)==Action::Cancel);
+    assert(inputAction(true,false,true,true,true,false)==Action::Cancel);
+    Watch car{0,0,0,120};
+    assert(!car.blocked(220,7,0,119,false));
+    assert(car.blocked(240,7,0,70,false));
+    assert(car.blocked(440,7,0,118,false));
+    Watch slow{0,0,0,5};
+    assert(!slow.blocked(220,.30f,0,5,false));
+    assert(slow.blocked(440,.31f,0,5,false));
+    Watch run{0,0,0,0};
+    assert(!run.blocked(499,0,0,0,true));
+    assert(!run.blocked(500,1,0,0,true));
+    assert(run.blocked(1000,1.01f,0,0,true));
+}
