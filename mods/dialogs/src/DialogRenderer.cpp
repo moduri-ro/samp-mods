@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "DrawUtils.h"
 #include "SampUtils.h"
+#include "ModuriNav.h"
 #include "../../../shared/EmbeddedInterFont.h"
 #include "SettingsMenu.h"
 #include "plugin.h"
@@ -165,8 +166,13 @@ namespace
     RectF s_rcInputBox;
     RectF s_rcInputClear;
     RectF s_rcInputEye;
+    RectF s_rcAutoLoginCheck;
     RectF s_rcBtn1;
     RectF s_rcBtn2;
+    int   s_autoLoginCheckDialogId = -1;
+    bool  s_autoLoginCheckVisible  = false;
+    bool  s_autoLoginCheckChecked  = false;
+    bool  s_autoLoginCheckIsUpdate = false;
     float s_rowItemHPx = 32.0f;
     float s_rowStepPx = 34.0f;
     float s_headerTextPadding = 12.0f;
@@ -697,7 +703,8 @@ namespace
 
             const float msgLineH = fontH + 5.0f * uiScale;
             const float rawMsgH = static_cast<float>(s_msgVisualLines.size()) * msgLineH + 14.0f * uiScale;
-            const float inputBlockH = isInputStyle ? (m.inputH + (s_msgVisualLines.empty() ? 0.0f : 12.0f * uiScale)) : 0.0f;
+            const float checkBlockH = (isInputStyle && s_autoLoginCheckVisible) ? (34.0f * uiScale) : 0.0f;
+            const float inputBlockH = isInputStyle ? (m.inputH + checkBlockH + (s_msgVisualLines.empty() ? 0.0f : 12.0f * uiScale)) : 0.0f;
             const float maxBodyH = screenH * 0.62f - m.headerH - m.footerH - inputBlockH;
             const float bodyH = (s_msgVisualLines.empty() && isInputStyle) ? 0.0f : std::clamp(rawMsgH, msgLineH * 2.0f, (std::max)(msgLineH * 2.0f, maxBodyH));
 
@@ -812,9 +819,20 @@ namespace
         }
 
         s_closingFromDetour = false;
-        // Call our hooked CDialog::Close (or OnDialogClose directly then origCloseFn)
-        DialogRenderer::OnDialogClose(s_currentDialogPtr, button);
-        s_origCloseFn(s_currentDialogPtr, button);
+        void* pDlg = s_currentDialogPtr;
+        // Sync input into SA-MP's CDXUTEditBox and mark our dialog closed first,
+        // then invoke CDialog::Close through its entry point so other hooked plugins
+        // (e.g. AutoLogin.asi) always observe the submit regardless of load order.
+        DialogRenderer::OnDialogClose(pDlg, button);
+        const uintptr_t closeAddr = SampUtils::GetDialogCloseAddr();
+        if (closeAddr)
+        {
+            reinterpret_cast<void(__thiscall*)(void*, char)>(closeAddr)(pDlg, button);
+        }
+        else
+        {
+            s_origCloseFn(pDlg, button);
+        }
     }
 
     void DrawDialogFooterButton(IDirect3DDevice9* pDevice, ID3DXFont* pFont, const char* label,
@@ -1267,6 +1285,14 @@ namespace
             return;
         }
 
+        if (s_autoLoginCheckVisible && s_rcAutoLoginCheck.Contains(mouseX, mouseY))
+        {
+            s_autoLoginCheckChecked = !s_autoLoginCheckChecked;
+            s_mainInput.focused = true;
+            s_searchInput.focused = false;
+            return;
+        }
+
         if (s_rcInputBox.Contains(mouseX, mouseY))
         {
             s_mainInput.focused = true;
@@ -1475,6 +1501,31 @@ void DialogRenderer::OnDialogShow(void* pDialog, int id, int style, const char* 
     s_mainInput.Reset(initialInput, !initialInput.empty(), 128, isPassword);
     s_mainInput.focused = isInput;
 
+    // Optional AutoLogin.asi opt-in checkbox ("Remember password" / "Tine minte parola").
+    // Completely safe when AutoLogin.asi is not installed (no checkbox shown).
+    s_autoLoginCheckDialogId = -1;
+    s_autoLoginCheckVisible  = false;
+    s_autoLoginCheckChecked  = false;
+    s_autoLoginCheckIsUpdate = false;
+    if (isInput && Config::GetEnabled())
+    {
+        if (HMODULE hAutoLogin = GetModuleHandleA("AutoLogin.asi"))
+        {
+            using FnQueryCheck = bool(__cdecl*)(int, int, const char*, const char*, const char*, bool*);
+            if (auto pQuery = reinterpret_cast<FnQueryCheck>(GetProcAddress(hAutoLogin, "Moduri_AutoLogin_QueryDialogCheckbox")))
+            {
+                bool isUpdate = false;
+                if (pQuery(id, style, szCaption, szText, szButton1, &isUpdate))
+                {
+                    s_autoLoginCheckDialogId = id;
+                    s_autoLoginCheckVisible  = true;
+                    s_autoLoginCheckChecked  = false; // Always opt-in (unchecked by default)
+                    s_autoLoginCheckIsUpdate = isUpdate;
+                }
+            }
+        }
+    }
+
     s_searchInput.Reset("", false, 64, false);
     const int sm = Config::GetSearchMode();
     s_searchOpen = isList && ((sm == 2) || (sm == 1 && s_dialog.rows.size() >= 12));
@@ -1531,6 +1582,10 @@ void DialogRenderer::OnDialogHide()
     s_draggingScrollbar = false;
     s_mainInput.focused = false;
     s_searchInput.focused = false;
+    s_autoLoginCheckDialogId = -1;
+    s_autoLoginCheckVisible  = false;
+    s_autoLoginCheckChecked  = false;
+    s_autoLoginCheckIsUpdate = false;
 }
 
 bool DialogRenderer::ShouldSuppressStockDialog()
@@ -1821,6 +1876,7 @@ bool DialogRenderer::Render()
     s_rcInputBox = {};
     s_rcInputClear = {};
     s_rcInputEye = {};
+    s_rcAutoLoginCheck = {};
     s_rcSearchBox = {};
     s_rcSearchClear = {};
     s_rcBodyViewport = {};
@@ -1832,7 +1888,8 @@ bool DialogRenderer::Render()
     if (!isListStyle)
     {
         const bool isInput = (s_dialog.style == SampDialogStyle::Input || s_dialog.style == SampDialogStyle::Password);
-        const float inputBlockH = isInput ? (44.0f * uiScale + (s_msgVisualLines.empty() ? 0.0f : 12.0f * uiScale)) : 0.0f;
+        const float checkBlockH = (isInput && s_autoLoginCheckVisible) ? (34.0f * uiScale) : 0.0f;
+        const float inputBlockH = isInput ? (m.inputH + checkBlockH + (s_msgVisualLines.empty() ? 0.0f : 12.0f * uiScale)) : 0.0f;
         const float msgAreaH = (std::max)(0.0f, bodyBottom - curY - inputBlockH);
 
         if (msgAreaH > 2.0f && !s_msgVisualLines.empty())
@@ -1921,6 +1978,67 @@ bool DialogRenderer::Render()
                                 s_rcInputClear, s_rcInputEye, Config::GetShowInputLang(),
                                 mouseX, mouseY, uiScale, fgAlpha, colAccent, colPanel, colBorder, colText, colMuted);
             (void)dummyEye;
+
+            if (s_autoLoginCheckVisible)
+            {
+                const bool uiRo = ModuriNav::Romanian();
+                const float chkY = curY + m.inputH + 10.0f * uiScale;
+                const float chkRowH = 24.0f * uiScale;
+                const float boxSz = 18.0f * uiScale;
+                const float boxX = contentX;
+                const float boxY = chkY + (chkRowH - boxSz) * 0.5f;
+
+                const char* lbl = s_autoLoginCheckIsUpdate
+                    ? (uiRo ? "Actualizeaza parola salvata" : "Update saved password")
+                    : (uiRo ? "Tine minte parola" : "Remember password");
+                ID3DXFont* chkFont = s_pSmallFont ? s_pSmallFont : s_pBodyFont;
+                const float lblW = MeasureTextWidthRaw(chkFont, lbl, static_cast<int>(strlen(lbl)));
+                const float hitW = (std::min)(contentW, boxSz + 10.0f * uiScale + lblW + 8.0f * uiScale);
+                s_rcAutoLoginCheck = { contentX, chkY - 2.0f * uiScale, hitW, chkRowH + 4.0f * uiScale };
+
+                const bool chkHov = s_rcAutoLoginCheck.Contains(mouseX, mouseY);
+                const DWORD boxFill = s_autoLoginCheckChecked
+                    ? DrawUtils::ScaleAlpha(colAccent, fgAlpha)
+                    : DrawUtils::ScaleAlpha(chkHov ? DrawUtils::LightenColor(colPanel, 12) : colPanel, fgAlpha);
+                const DWORD boxBorder = (s_autoLoginCheckChecked || chkHov)
+                    ? DrawUtils::ScaleAlpha(colAccent, fgAlpha)
+                    : DrawUtils::ScaleAlpha(colBorder, fgAlpha);
+
+                DrawUtils::DrawRoundedRect(pDevice, boxX, boxY, boxSz, boxSz, 4.0f * uiScale, boxFill);
+                DrawUtils::DrawRoundedBorder(pDevice, boxX, boxY, boxSz, boxSz, 4.0f * uiScale, 1.2f * uiScale, boxBorder);
+
+                if (s_autoLoginCheckChecked)
+                {
+                    const DWORD tickCol = DrawUtils::ScaleAlpha(0xFFFFFFFFu, fgAlpha);
+                    const float t = (std::max)(1.9f, 2.0f * uiScale);
+                    const float p0x = boxX + boxSz * 0.22f, p0y = boxY + boxSz * 0.52f;
+                    const float p1x = boxX + boxSz * 0.42f, p1y = boxY + boxSz * 0.72f;
+                    const float p2x = boxX + boxSz * 0.79f, p2y = boxY + boxSz * 0.29f;
+                    DrawUtils::DrawThickLine(pDevice, p0x, p0y, p1x, p1y, t, tickCol);
+                    DrawUtils::DrawThickLine(pDevice, p1x - t * 0.25f, p1y + t * 0.25f, p2x, p2y, t, tickCol);
+                }
+
+                if (chkFont)
+                {
+                    RECT rcLbl = {
+                        static_cast<LONG>(boxX + boxSz + 9.0f * uiScale),
+                        static_cast<LONG>(chkY),
+                        static_cast<LONG>(contentX + contentW - 76.0f * uiScale),
+                        static_cast<LONG>(chkY + chkRowH)
+                    };
+                    const DWORD lblCol = DrawUtils::ScaleAlpha((s_autoLoginCheckChecked || chkHov) ? colText : colText2, fgAlpha);
+                    chkFont->DrawTextA(nullptr, lbl, -1, &rcLbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, lblCol);
+
+                    RECT rcTag = {
+                        static_cast<LONG>(contentX + contentW - 96.0f * uiScale),
+                        static_cast<LONG>(chkY),
+                        static_cast<LONG>(contentX + contentW),
+                        static_cast<LONG>(chkY + chkRowH)
+                    };
+                    chkFont->DrawTextA(nullptr, "AutoLogin", -1, &rcTag, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                                       DrawUtils::ScaleAlpha(colMuted, fgAlpha * 0.75f));
+                }
+            }
         }
     }
     else
@@ -2145,6 +2263,60 @@ bool DialogRenderer::Render()
         DrawUtils::DrawRoundedBorder(pDevice, tx, ty, tw, th, m.radCtrl, 1.0f * uiScale, colBorder);
         RECT rcT = { static_cast<LONG>(tx), static_cast<LONG>(ty), static_cast<LONG>(tx + tw), static_cast<LONG>(ty + th) };
         s_pSmallFont->DrawTextA(nullptr, msg, -1, &rcT, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, colText);
+    }
+
+    // Hover tooltip for the AutoLogin "Remember password" checkbox
+    if (!SettingsMenu::IsOpen() && s_autoLoginCheckVisible &&
+        s_rcAutoLoginCheck.Contains(mouseX, mouseY) && s_pSmallFont)
+    {
+        const bool uiRo = ModuriNav::Romanian();
+        const char* tip1 = uiRo
+            ? "Te logheaza automat data viitoare pe acest cont"
+            : "Logs you in automatically next time on this account";
+        const char* tip2 = uiRo
+            ? "Salvata local, criptata (Windows DPAPI). Setari: /autologin"
+            : "Saved locally & encrypted (Windows DPAPI). Manage: /autologin";
+
+        const float w1 = MeasureTextWidthRaw(s_pSmallFont, tip1, static_cast<int>(strlen(tip1)));
+        const float w2 = MeasureTextWidthRaw(s_pSmallFont, tip2, static_cast<int>(strlen(tip2)));
+        const float padT = 12.0f * uiScale;
+        const float tipW = (std::max)(w1, w2) + padT * 2.0f + 6.0f * uiScale;
+        const float lineH = 18.0f * uiScale;
+        const float tipH = lineH * 2.0f + 14.0f * uiScale;
+
+        // Float cleanly just below the dialog window so Login / Cancel buttons stay 100% visible
+        float tipX = wx + (s_winW - tipW) * 0.5f;
+        float tipY = wy + s_winH + 8.0f * uiScale;
+        if (tipX < 10.0f) tipX = 10.0f;
+        if (tipX + tipW > screenW - 10.0f) tipX = (std::max)(10.0f, screenW - tipW - 10.0f);
+        if (tipY + tipH > screenH - 10.0f) tipY = (std::max)(10.0f, wy - tipH - 8.0f * uiScale);
+
+        // Soft shadow + dark tooltip card + accent left bar
+        DrawUtils::DrawRoundedRect(pDevice, tipX + 2.0f * uiScale, tipY + 4.0f * uiScale, tipW, tipH,
+                                   5.0f * uiScale, DrawUtils::ScaleAlpha(0x88000000u, fgAlpha));
+        DrawUtils::DrawRoundedRect(pDevice, tipX, tipY, tipW, tipH,
+                                   5.0f * uiScale, DrawUtils::ScaleAlpha(0xF611131Bu, fgAlpha));
+        DrawUtils::DrawRoundedBorder(pDevice, tipX, tipY, tipW, tipH,
+                                     5.0f * uiScale, 1.0f * uiScale, DrawUtils::ScaleAlpha(colAccent, fgAlpha * 0.55f));
+        DrawUtils::DrawFilledBox(pDevice, tipX + 1.0f, tipY + 7.0f * uiScale,
+                                 2.5f * uiScale, tipH - 14.0f * uiScale, DrawUtils::ScaleAlpha(colAccent, fgAlpha));
+
+        RECT rc1 = {
+            static_cast<LONG>(tipX + padT + 2.0f * uiScale),
+            static_cast<LONG>(tipY + 7.0f * uiScale),
+            static_cast<LONG>(tipX + tipW - padT),
+            static_cast<LONG>(tipY + 7.0f * uiScale + lineH)
+        };
+        RECT rc2 = {
+            rc1.left,
+            static_cast<LONG>(tipY + 7.0f * uiScale + lineH),
+            rc1.right,
+            static_cast<LONG>(tipY + 7.0f * uiScale + lineH * 2.0f)
+        };
+        s_pSmallFont->DrawTextA(nullptr, tip1, -1, &rc1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                                DrawUtils::ScaleAlpha(colText, fgAlpha));
+        s_pSmallFont->DrawTextA(nullptr, tip2, -1, &rc2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                                DrawUtils::ScaleAlpha(colMuted, fgAlpha));
     }
 
     // Draw cursor when SettingsMenu isn't covering it
@@ -2394,4 +2566,64 @@ bool DialogRenderer::HandleWndProc(HWND /*hWnd*/, UINT msg, WPARAM wParam, LPARA
     }
 
     return false;
+}
+
+bool DialogRenderer::SetExternalInputText(const char* text)
+{
+    if (!s_hasDialog || !text)
+        return false;
+
+    const bool isInput = (s_dialog.style == SampDialogStyle::Input ||
+                          s_dialog.style == SampDialogStyle::Password);
+    if (!isInput)
+        return false;
+
+    const bool isPassword = (s_dialog.style == SampDialogStyle::Password);
+    s_mainInput.Reset(text, false, 128, isPassword);
+    s_mainInput.focused = true;
+    if (s_currentDialogPtr)
+        SampUtils::SetEditboxText(s_currentDialogPtr, s_mainInput.text.c_str());
+    return true;
+}
+
+bool DialogRenderer::GetExternalInputText(char* outBuf, int outSize)
+{
+    if (!outBuf || outSize <= 0)
+        return false;
+
+    outBuf[0] = '\0';
+    if (!s_hasDialog)
+        return false;
+
+    const bool isInput = (s_dialog.style == SampDialogStyle::Input ||
+                          s_dialog.style == SampDialogStyle::Password);
+    if (!isInput)
+        return false;
+
+    const size_t copyLen = (std::min)(s_mainInput.text.size(), static_cast<size_t>(outSize - 1));
+    if (copyLen > 0)
+        memcpy(outBuf, s_mainInput.text.data(), copyLen);
+    outBuf[copyLen] = '\0';
+    return true;
+}
+
+extern "C" __declspec(dllexport) bool __cdecl Moduri_Dialogs_SetInputText(const char* text)
+{
+    return DialogRenderer::SetExternalInputText(text);
+}
+
+extern "C" __declspec(dllexport) bool __cdecl Moduri_Dialogs_GetInputText(char* outBuf, int outSize)
+{
+    return DialogRenderer::GetExternalInputText(outBuf, outSize);
+}
+
+extern "C" __declspec(dllexport) bool __cdecl Moduri_Dialogs_GetAutoLoginSaveCheck(int dialogId, bool* outVisible, bool* outChecked)
+{
+    if (outVisible) *outVisible = false;
+    if (outChecked) *outChecked = false;
+    if (!Config::GetEnabled() || !s_autoLoginCheckVisible || s_autoLoginCheckDialogId != dialogId)
+        return false;
+    if (outVisible) *outVisible = true;
+    if (outChecked) *outChecked = s_autoLoginCheckChecked;
+    return true;
 }

@@ -18,17 +18,30 @@ struct SettingsRows {
                      const char* first,const char* next,float mx,float my,bool clicked,float u) {
         pageCaption=f;
         scale=u;
-        float half=width*.5f;
-        if(clicked && mx>=x && mx<x+width && my>=y && my<y+36*u)
-            second=mx>=x+half;
-        for(int i=0;i<2;++i){
-            float start=x+i*half;
-            bool over=mx>=start && mx<start+half && my>=y && my<y+36*u;
-            bool active=(i!=0)==second;
-            if(over) detail::FillRect(d,start,y,half,36*u,0x12FFFFFF);
-            RECT r{LONG(start+14*u),LONG(y),LONG(start+half),LONG(y+36*u)};
-            Text(f,nullptr,i?next:first,-1,&r,DT_SINGLELINE|DT_VCENTER,active?Accent:over?Ink:Dim);
-            detail::FillRect(d,start,y+10*u,3*u,16*u,active?Accent:over?Ink:0x45FFFFFF);
+        const float h = 36.f * u;
+        const float half = width * .5f;
+        if (clicked && mx >= x && mx < x + width && my >= y && my < y + h)
+            second = mx >= x + half;
+        // Full-width segmented switcher container (visually distinct from static section headers)
+        detail::FillRect(d, x, y, width, h, 0xCC131520);
+        detail::FillRect(d, x, y, width, u, 0x22FFFFFF);
+        detail::FillRect(d, x, y + h - u, width, u, 0x22FFFFFF);
+        detail::FillRect(d, x, y, u, h, 0x22FFFFFF);
+        detail::FillRect(d, x + width - u, y, u, h, 0x22FFFFFF);
+        detail::FillRect(d, x + half - u * .5f, y + 6.f * u, u, h - 12.f * u, 0x1CFFFFFF);
+        for (int i = 0; i < 2; ++i) {
+            const float start = x + i * half;
+            const bool over = mx >= start && mx < start + half && my >= y && my < y + h;
+            const bool active = (i != 0) == second;
+            if (active) {
+                detail::FillRect(d, start + u, y + u, half - 2.f * u, h - 2.f * u, 0x22FF505E);
+                detail::FillRect(d, start, y + h - 2.f * u, half, 2.f * u, Accent);
+            } else if (over) {
+                detail::FillRect(d, start + u, y + u, half - 2.f * u, h - 2.f * u, 0x12FFFFFF);
+            }
+            RECT r{ LONG(start), LONG(y), LONG(start + half), LONG(y + h) };
+            Text(f, nullptr, i ? next : first, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_CENTER,
+                 active ? Ink : (over ? Ink : Dim));
         }
         return second;
     }
