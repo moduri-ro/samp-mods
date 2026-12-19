@@ -525,30 +525,50 @@ void Speedometer::DrawVectorLightning(IDirect3DDevice9* pDevice, float cx, float
 void Speedometer::DrawVectorLock(IDirect3DDevice9* pDevice, float cx, float cy, float sz, bool locked, DWORD fillColor, DWORD outlineColor)
 {
     if (!pDevice) return;
-    float bodyW = sz * 0.85f;
-    float bodyH = sz * 0.65f;
-    float bodyX = cx - bodyW * 0.5f;
-    float bodyY = cy + sz * 0.5f - bodyH;
+    const float bodyW = sz * 0.82f;
+    const float bodyH = sz * 0.54f;
+    const float bodyX = cx - bodyW * 0.5f;
+    const float bodyY = cy + sz * 0.50f - bodyH;
+    const float radius = (std::max)(1.0f, sz * 0.14f);
 
-    DrawRoundedRect(pDevice, bodyX, bodyY, bodyW, bodyH, 2.0f, fillColor);
-    DrawBorderRect(pDevice, bodyX, bodyY, bodyW, bodyH, 1.0f, outlineColor);
-
-    float shackleR = bodyW * 0.32f;
-    float shackleThick = 2.0f;
-    float shackleCx = cx;
-    float shackleCy = bodyY;
+    const float shackleR = bodyW * 0.28f;
+    const float shackleThick = (std::max)(1.2f, sz * 0.13f);
     const float kPi = 3.14159265f;
+    const float shackleTopCy = bodyY - sz * (locked ? 0.16f : 0.26f);
 
     if (locked)
     {
-        DrawArc(pDevice, shackleCx, shackleCy, shackleR, shackleThick, kPi, 2.0f * kPi, outlineColor, 16);
+        // Closed shackle: vertical legs seated into both sides of the padlock body
+        const float legH = (bodyY + sz * 0.04f) - shackleTopCy;
+        DrawFilledRect(pDevice, cx - shackleR - shackleThick * 0.5f, shackleTopCy, shackleThick, legH, outlineColor);
+        DrawFilledRect(pDevice, cx + shackleR - shackleThick * 0.5f, shackleTopCy, shackleThick, legH, outlineColor);
+        DrawArc(pDevice, cx, shackleTopCy, shackleR, shackleThick, kPi, 2.0f * kPi, outlineColor, 16);
     }
     else
     {
-        DrawArc(pDevice, shackleCx - 2.0f, shackleCy - 2.5f, shackleR, shackleThick, kPi * 0.85f, kPi * 1.85f, outlineColor, 16);
+        // Open shackle: left leg anchored into the body, right side clearly raised open
+        const float leftLegH = (bodyY + sz * 0.04f) - shackleTopCy;
+        const float rightLegH = (bodyY - sz * 0.15f) - shackleTopCy;
+        DrawFilledRect(pDevice, cx - shackleR - shackleThick * 0.5f, shackleTopCy, shackleThick, leftLegH, outlineColor);
+        if (rightLegH > 0.0f)
+            DrawFilledRect(pDevice, cx + shackleR - shackleThick * 0.5f, shackleTopCy, shackleThick, rightLegH, outlineColor);
+        DrawArc(pDevice, cx, shackleTopCy, shackleR, shackleThick, kPi, 2.0f * kPi, outlineColor, 16);
     }
 
-    DrawFilledCircle(pDevice, cx, bodyY + bodyH * 0.45f, 1.5f, outlineColor, 8);
+    DrawRoundedRect(pDevice, bodyX, bodyY, bodyW, bodyH, radius, fillColor);
+    DrawBorderRect(pDevice, bodyX, bodyY, bodyW, bodyH, (std::max)(0.8f, sz * 0.07f), outlineColor);
+
+    // Contrasting keyhole dot + stem so it remains crisp even on light fills
+    const int fR = (fillColor >> 16) & 0xFF;
+    const int fG = (fillColor >> 8) & 0xFF;
+    const int fB = fillColor & 0xFF;
+    const int fA = (fillColor >> 24) & 0xFF;
+    const bool lightFill = (fA > 140) && ((fR * 299 + fG * 587 + fB * 114) / 1000 > 150);
+    const DWORD holeCol = lightFill ? D3DCOLOR_ARGB(220, 11, 11, 18) : outlineColor;
+    const float holeCy = bodyY + bodyH * 0.44f;
+    const float stemW = (std::max)(1.0f, sz * 0.10f);
+    DrawFilledCircle(pDevice, cx, holeCy, (std::max)(1.0f, sz * 0.095f), holeCol, 10);
+    DrawFilledRect(pDevice, cx - stemW * 0.5f, holeCy, stemW, bodyH * 0.30f, holeCol);
 }
 
 void Speedometer::DrawVectorFuelPump(IDirect3DDevice9* pDevice, float cx, float cy, float sz, DWORD color)
@@ -957,6 +977,13 @@ void Speedometer::Render()
     else if (Config::GetStyle() == 6)
     {
         RenderLinearStripCluster(pDevice, pVeh, scale, screenW, screenH, intSpeed, gearStr, hpInt, hpPct, fuelInt, fuelPct, isLocked, odoDist);
+    }
+    else if (Config::GetStyle() == 8)
+    {
+        DrawPulse(pDevice, screenW - (Config::GetOffsetX()+260.f)*scale,
+                  screenH - (Config::GetOffsetY()+108.f)*scale, scale, intSpeed,
+                  hpInt, fuelInt, isLocked, pVeh->bLightsOn, pVeh->bEngineOn, odoDist,
+                  s_pFontPlainNum, s_pFontPlainOdo);
     }
     else if (Config::GetStyle() == 7)
     {
@@ -2763,4 +2790,96 @@ void Speedometer::RenderPlainCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh, 
         const DWORD hpCol = (hpInt < 30) ? D3DCOLOR_ARGB(255, 229, 57, 47) : D3DCOLOR_ARGB(255, 255, 255, 255);
         drawPlainBar(curY, "C A R", hpInt, hpPct, hpCol);
     }
+}
+
+// Shared by the HUD and the telemetry preview. All dimensions are in unscaled pixels.
+void Speedometer::DrawPulse(IDirect3DDevice9* dev, float x, float y, float s, int speed,
+                            int hp, int fuel, bool locked, bool lights, bool engine, float distance,
+                            ID3DXFont* number, ID3DXFont* smallFont)
+{
+    constexpr DWORD white = 0xfff6f6fa, muted = 0xffc1c2cf, coral = 0xffff586b;
+    const bool mph = Config::GetUnit() != 0;
+    const bool showHp = Config::ShowHealth(), showFuel = Config::ShowFuel();
+    const float width = 260*s;
+    const DWORD bgAlpha = static_cast<DWORD>(std::clamp(Config::GetPulseBgOpacity(), 0, 100) * 255 / 100);
+    if (bgAlpha > 0) DrawRoundedRect(dev,x,y,width,108*s,12*s,D3DCOLOR_ARGB(bgAlpha, 0x0b, 0x0b, 0x12));
+    auto text = [&](ID3DXFont* font,const char* str,float left,float top,float w,float h,DWORD color,DWORD align){
+        if(!font) return;
+        RECT rc{LONG(x+left*s),LONG(y+top*s),LONG(x+(left+w)*s),LONG(y+(top+h)*s)};
+        font->DrawTextA(nullptr,str,-1,&rc,align|DT_VCENTER|DT_SINGLELINE,color);
+    };
+
+    char digits[16];
+    sprintf_s(digits,"%d",speed);
+    text(number,digits,10,0,showHp||showFuel ? 119.f : 240.f,74,white,DT_CENTER);
+    auto gauge = [&](const char* name,int amount,float top,bool bar){
+        int pct = std::clamp(amount,0,100);
+        char value[12];
+        sprintf_s(value,"%d%%",pct);
+        const DWORD ink = pct<=20 ? coral : white;
+        text(smallFont,name,144,top,48,18,muted,DT_LEFT);
+        text(smallFont,value,191,top,52,18,ink,DT_RIGHT);
+        if(bar){
+            DrawFilledRect(dev,x+144*s,y+(top+21)*s,99*s,3*s,0xff3d3d4a);
+            if(pct) DrawFilledRect(dev,x+144*s,y+(top+21)*s,.99f*pct*s,3*s,ink);
+        }
+    };
+    if(showHp) gauge("HP",hp,showFuel ? 9.f : 24.f,true);
+    if(showFuel) gauge("FUEL",fuel,showHp ? 40.f : 24.f,Config::ShowFuelBar());
+
+    // A continuous speed strip keeps its physical range when switching units.
+    const float fill = std::clamp(speed / (mph ? 155.343f : 250.f),0.f,1.f);
+    DrawFilledRect(dev,x+16*s,y+74*s,228*s,3*s,0xff393943);
+    if(fill>0) DrawFilledRect(dev,x+16*s,y+74*s,228*s*fill,3*s,coral);
+    text(smallFont,mph?"MPH":"KM/H",16,80,54,24,white,DT_LEFT);
+    if(Config::ShowOdometer()){
+        char odo[32];
+        sprintf_s(odo,"%06d %s",(std::max)(0,int(distance*(mph?.621371f:1.f))),mph?"mi":"km");
+        text(smallFont,odo,67,80,105,24,muted,DT_CENTER);
+    }
+    const float row = y + 92.f * s;
+    const DWORD offInk = 0xff707284;
+    const DWORD lightCol = lights ? 0xff22c55e : offInk;
+    const DWORD engineCol = engine ? 0xfff59e0b : offInk;
+
+    // Clean bare headlight icon (D-dome + 3 rays) matching the lock icon style
+    if (Config::ShowLights())
+    {
+        const float lx = x + 190.f * s;
+        const float beamW = 4.2f * s;
+        const float beamH = (std::max)(1.0f, 1.25f * s);
+        for (int r = -1; r <= 1; ++r)
+        {
+            const float ry = row + r * 3.1f * s - beamH * 0.5f;
+            DrawFilledRect(dev, lx - 6.8f * s, ry, beamW, beamH, lightCol);
+        }
+        // Right D-shaped headlamp dome drawn as a crisp half-ring (works cleanly at any BG opacity)
+        constexpr float kPi = 3.14159265f;
+        const float domeThick = (std::max)(1.2f, 1.35f * s);
+        DrawArc(dev, lx + 0.6f * s, row, 3.8f * s, domeThick, -0.5f * kPi, 0.5f * kPi, lightCol, 14);
+        DrawFilledRect(dev, lx + 0.1f * s, row - 4.35f * s, domeThick, 8.7f * s, lightCol);
+    }
+
+    // Clean bare engine block silhouette (matches check-engine dashboard icon)
+    {
+        const float ex = x + 214.f * s;
+        const float t = (std::max)(1.0f, 1.2f * s);
+        // Main body block (solid when on, crisp outline when off so it stays transparent over any background)
+        if (engine)
+            DrawRoundedRect(dev, ex - 5.6f * s, row - 3.2f * s, 11.2f * s, 7.2f * s, 1.4f * s, engineCol);
+        else
+            DrawBorderRect(dev, ex - 5.6f * s, row - 3.2f * s, 11.2f * s, 7.2f * s, t, engineCol);
+        // Top cap & neck
+        DrawFilledRect(dev, ex - 1.0f * s, row - 5.0f * s, 2.0f * s, 2.0f * s, engineCol);
+        DrawFilledRect(dev, ex - 2.8f * s, row - 5.6f * s, 5.6f * s, t, engineCol);
+        // Left intake stub
+        DrawFilledRect(dev, ex - 7.3f * s, row - 0.8f * s, 1.9f * s, 2.4f * s, engineCol);
+        DrawFilledRect(dev, ex - 7.8f * s, row - 2.4f * s, t, 5.4f * s, engineCol);
+        // Right pulley/exhaust stub
+        DrawFilledRect(dev, ex + 5.4f * s, row - 0.8f * s, 1.9f * s, 2.4f * s, engineCol);
+        // Lower oil sump lip
+        DrawFilledRect(dev, ex - 3.6f * s, row + 3.8f * s, 7.2f * s, 1.5f * s, engineCol);
+    }
+
+    DrawVectorLock(dev, x + 237.f * s, row, 12.f * s, locked, locked ? white : 0x38ffffff, locked ? white : muted);
 }

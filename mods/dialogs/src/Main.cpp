@@ -73,10 +73,19 @@ namespace
                                         const char* szCaption, const char* szText,
                                         const char* szButton1, const char* szButton2, BOOL bServerside)
     {
+        static thread_local bool s_inShow = false;
+        if (s_inShow)
+        {
+            if (g_hookDialogShow)
+                g_hookDialogShow.thiscall<void>(pThis, id, style, szCaption, szText, szButton1, szButton2, bServerside);
+            return;
+        }
+        s_inShow = true;
         if (g_hookDialogShow)
             g_hookDialogShow.thiscall<void>(pThis, id, style, szCaption, szText, szButton1, szButton2, bServerside);
 
         DialogRenderer::OnDialogShow(pThis, id, style, szCaption, szText, szButton1, szButton2);
+        s_inShow = false;
     }
 
     void __fastcall Hooked_CDialog_Close(void* pThis, void* /*edx*/, char button)
@@ -179,8 +188,9 @@ namespace
 
         if (g_dialogHooksInstalled)
         {
-            // Self-heal check (every 500ms): if SA-MP Addon (samp.asi) overwrote CDialog::Show's
-            // first 5 bytes with its own raw JMP after we hooked it, re-chain cleanly on top of it!
+            // Self-heal check (every 500ms): ONLY re-chain if SA-MP Addon (samp.asi) overwrote
+            // CDialog::Show's first 5 bytes with its own raw JMP. Never re-chain over other
+            // safetyhook plugins (e.g. AutoLogin.asi), which already chain cleanly into us!
             const DWORD now = GetTickCount();
             if (g_hookedAddrShow && (now - g_lastHookIntegrityCheckTick) >= 500)
             {
@@ -189,16 +199,37 @@ namespace
                 if (SafeRead5Bytes(g_hookedAddrShow, curBytes) &&
                     memcmp(curBytes, g_expectedShowBytes, 5) != 0)
                 {
-                    DialogRenderer::LogDiagnostics("[Dialogs] CDialog::Show prologue modified externally (e.g. samp.asi); re-chaining hook.");
-                    // Move old hook into retired list without calling reset() so we don't overwrite samp.asi's JMP,
-                    // then create a fresh inline hook that chains cleanly on top of samp.asi's JMP.
-                    static std::vector<safetyhook::InlineHook> s_retiredShowHooks;
-                    s_retiredShowHooks.push_back(std::move(g_hookDialogShow));
-                    auto newHook = safetyhook::create_inline(reinterpret_cast<void*>(g_hookedAddrShow), Hooked_CDialog_Show);
-                    if (newHook)
+                    bool isSampAddon = false;
+                    if (curBytes[0] == 0xE9)
                     {
-                        g_hookDialogShow = std::move(newHook);
-                        SafeRead5Bytes(g_hookedAddrShow, g_expectedShowBytes);
+                        int32_t rel = 0;
+                        memcpy(&rel, curBytes + 1, 4);
+                        const uintptr_t jmpTarget = g_hookedAddrShow + 5 + rel;
+                        HMODULE hOwner = nullptr;
+                        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                               reinterpret_cast<LPCSTR>(jmpTarget), &hOwner) && hOwner)
+                        {
+                            HMODULE hSampAddon = GetModuleHandleA("samp.asi");
+                            isSampAddon = (hSampAddon && hOwner == hSampAddon);
+                        }
+                    }
+
+                    if (isSampAddon)
+                    {
+                        DialogRenderer::LogDiagnostics("[Dialogs] CDialog::Show prologue modified by samp.asi; re-chaining hook.");
+                        static std::vector<safetyhook::InlineHook> s_retiredShowHooks;
+                        s_retiredShowHooks.push_back(std::move(g_hookDialogShow));
+                        auto newHook = safetyhook::create_inline(reinterpret_cast<void*>(g_hookedAddrShow), Hooked_CDialog_Show);
+                        if (newHook)
+                        {
+                            g_hookDialogShow = std::move(newHook);
+                            SafeRead5Bytes(g_hookedAddrShow, g_expectedShowBytes);
+                        }
+                    }
+                    else
+                    {
+                        // Another plugin cleanly chained on top of us — accept new prologue bytes.
+                        memcpy(g_expectedShowBytes, curBytes, 5);
                     }
                 }
             }

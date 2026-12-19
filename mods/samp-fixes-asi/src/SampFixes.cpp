@@ -121,6 +121,7 @@ static int  g_nBulletTraceLifetimeMs    = 5000;
 static bool g_bBulletHoles              = true;
 static int  g_nBulletHoleLifetimeMs     = 60000;
 static bool g_bWeaponsOnBack            = true;
+static bool g_bBicycleLights            = true;
 static bool g_bDisableFrameLimiter      = false;
 static bool g_bUnlockFpsLimit           = true;
 static bool g_bFixVideoMode             = true;
@@ -241,6 +242,7 @@ static void LoadConfig()
                 "BulletHoles=1\n"
                 "BulletHoleLifetimeMs=60000\n"
                 "WeaponsOnBack=1\n"
+                "BicycleLights=1\n"
                 "CarSpeedFpsFix=1\n"
                 "DisableFrameLimiter=0\n"
                 "UnlockFpsLimit=1\n"
@@ -278,6 +280,7 @@ static void LoadConfig()
     g_bBulletHoles              = GetPrivateProfileIntA("VisualFix", "BulletHoles", 1, g_iniPath) != 0;
     g_nBulletHoleLifetimeMs     = std::clamp(static_cast<int>(GetPrivateProfileIntA("VisualFix", "BulletHoleLifetimeMs", 60000, g_iniPath)), 5000, 300000);
     g_bWeaponsOnBack            = GetPrivateProfileIntA("VisualFix", "WeaponsOnBack", 1, g_iniPath) != 0;
+    g_bBicycleLights            = GetPrivateProfileIntA("VisualFix", "BicycleLights", 1, g_iniPath) != 0;
     g_bCarSpeedFpsFix           = GetPrivateProfileIntA("VisualFix", "CarSpeedFpsFix", 1, g_iniPath) != 0;
     g_bMapZoomFix               = GetPrivateProfileIntA("VisualFix", "MapZoomFix", 1, g_iniPath) != 0;
     g_bDisableFrameLimiter      = GetPrivateProfileIntA("VisualFix", "DisableFrameLimiter", 0, g_iniPath) != 0;
@@ -3054,11 +3057,545 @@ static void __fastcall Hook_CWeapon_DoBulletImpact(void* weapon, void* /*edx*/, 
     e.active = true;
 }
 
+struct BikeVec3 { float x, y, z; };
+
+struct BikeLightSpec
+{
+    uint16_t modelId;
+    const char* name;
+    float fx, fy, fz, fSize;
+    float rx, ry, rz, rSize;
+};
+
+static const BikeLightSpec g_bikeLightSpecs[3] = {
+    // modelId, name,          fx,    fy,    fz,   fSize,  rx,     ry,    rz,   rSize
+    { 481, "BMX",          -0.02f, 0.43f, 0.29f, 0.07f, 0.00f, -0.28f, 0.09f, 0.11f },
+    { 509, "Bike",          0.01f, 0.45f, 0.31f, 0.07f, 0.00f, -0.76f, 0.27f, 0.11f },
+    { 510, "Mountain Bike", 0.00f, 0.45f, 0.36f, 0.07f, 0.01f, -0.31f, 0.21f, 0.11f },
+};
+
+static const BikeLightSpec* FindBikeLightSpec(uint16_t modelId)
+{
+    for (const auto& s : g_bikeLightSpecs)
+    {
+        if (s.modelId == modelId)
+            return &s;
+    }
+    return nullptr;
+}
+
+static void* g_origPreRenderBikeLights = nullptr;
+
+struct BikeLampDrawItem
+{
+    float px, py, pz;   // front lamp lens center (world)
+    float rx, ry, rz;   // chassis right axis
+    float fx, fy, fz;   // chassis forward axis
+    float ux, uy, uz;   // chassis up axis
+};
+
+static constexpr int kMaxBikeLampDraws = 32;
+static BikeLampDrawItem g_bikeLampDraws[kMaxBikeLampDraws] = {};
+static int              g_bikeLampDrawCount = 0;
+
+static inline bool IsValidGamePtr(const void* ptr)
+{
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+    return addr >= 0x10000u && addr <= 0xFFFE0000u;
+}
+
+static void EmitSingleBicycleLight(uint8_t* veh, const BikeLightSpec* spec, bool emitPointLights)
+{
+    if (!veh || !spec)
+        return;
+
+    // Use the rendered chassis node's live RenderWare LTM (CBike::m_aBikeNodes[BIKE_CHASSIS] at veh + 0x5A4)
+    // so both lights move 1:1 with the actual rendered 3D bicycle frame through lean, suspension squat,
+    // acceleration/braking pitch, and wheelies with zero drift. Fall back to m_mLeanMatrix -> m_matrix.
+    const float* baseMat = *reinterpret_cast<const float* const*>(veh + 0x14); // CMatrix*
+    if (!baseMat || !IsValidGamePtr(baseMat))
+        return;
+
+    const float* mat = baseMat;
+    using RwFrameGetLtmFn = const float* (__cdecl*)(void*);
+    void* chassisFrame = *reinterpret_cast<void* const*>(veh + 0x5A4); // m_aBikeNodes[BIKE_CHASSIS]
+    bool gotChassisLtm = false;
+    if (chassisFrame && IsValidGamePtr(chassisFrame))
+    {
+        const float* ltm = reinterpret_cast<RwFrameGetLtmFn>(0x007F0990)(chassisFrame);
+        if (ltm && IsValidGamePtr(ltm))
+        {
+            const float fLenSq = ltm[4] * ltm[4] + ltm[5] * ltm[5] + ltm[6] * ltm[6];
+            const float uLenSq = ltm[8] * ltm[8] + ltm[9] * ltm[9] + ltm[10] * ltm[10];
+            if (fLenSq > 0.5f && fLenSq < 1.5f && uLenSq > 0.5f && uLenSq < 1.5f)
+            {
+                mat = ltm;
+                gotChassisLtm = true;
+            }
+        }
+    }
+    if (!gotChassisLtm && veh[0x5C8] != 0)
+    {
+        const float* leanMat = reinterpret_cast<const float*>(veh + 0x5CC); // CBike::m_mLeanMatrix
+        const float fLenSq = leanMat[4] * leanMat[4] + leanMat[5] * leanMat[5] + leanMat[6] * leanMat[6];
+        const float uLenSq = leanMat[8] * leanMat[8] + leanMat[9] * leanMat[9] + leanMat[10] * leanMat[10];
+        if (fLenSq > 0.5f && fLenSq < 1.5f && uLenSq > 0.5f && uLenSq < 1.5f)
+            mat = leanMat;
+    }
+
+    using RegisterCoronaFn = void(__cdecl*)(
+        uint32_t id, void* attachTo,
+        uint8_t r, uint8_t g, uint8_t b, uint8_t a,
+        const BikeVec3& posn, float radius, float farClip,
+        int coronaType, int flareType,
+        bool enableReflection, bool checkObstacles,
+        int paramNotUsed, float angle, bool longDistance,
+        float nearClip, uint8_t fadeState, float fadeSpeed,
+        bool onlyFromBelow, bool reflectionDelay);
+    using AddLightFn = void(__cdecl*)(
+        uint8_t lightType, BikeVec3 point, BikeVec3 direction,
+        float radius, float r, float g, float b,
+        uint8_t fogType, bool generateExtraShadows, void* entityAffected);
+    using StoreCarLightShadowFn = void(__cdecl*)(
+        void* vehicle, int id, void* texture, BikeVec3* posn,
+        float frontX, float frontY, float sideX, float sideY,
+        uint8_t r, uint8_t g, uint8_t b, float maxViewAngle);
+
+    auto fnRegisterCorona = reinterpret_cast<RegisterCoronaFn>(0x006FC580);
+    auto fnAddLight       = reinterpret_cast<AddLightFn>(0x007000E0);
+    auto fnStoreShadow    = reinterpret_cast<StoreCarLightShadowFn>(0x0070C500);
+    void* pHeadlightTex   = *reinterpret_cast<void**>(0x00C403F8); // gpShadowHeadLightsTex
+
+    const float rx = mat[0],  ry = mat[1],  rz = mat[2];   // right (leaned)
+    const float fx = mat[4],  fy = mat[5],  fz = mat[6];   // forward (leaned)
+    const float ux = mat[8],  uy = mat[9],  uz = mat[10];  // up (leaned)
+    const float px = mat[12], py = mat[13], pz = mat[14];  // pos (leaned)
+
+    // Flat/upright forward & right from veh->m_matrix for ground shadow projection
+    const float brx = baseMat[0], bry = baseMat[1];
+    const float bfx = baseMat[4], bfy = baseMat[5], bfz = baseMat[6];
+    const float bpx = baseMat[12], bpy = baseMat[13], bpz = baseMat[14];
+
+    const float breakPedal = *reinterpret_cast<const float*>(veh + 0x4A0); // CVehicle::m_fBreakPedal
+    const bool braking = (breakPedal > 0.1f);
+
+    // Transform local offsets using m_mLeanMatrix into world space so coronas tilt with the bike
+    const BikeVec3 frontWorld = {
+        px + rx * spec->fx + fx * spec->fy + ux * spec->fz,
+        py + ry * spec->fx + fy * spec->fy + uy * spec->fz,
+        pz + rz * spec->fx + fz * spec->fy + uz * spec->fz
+    };
+    const BikeVec3 rearWorld = {
+        px + rx * spec->rx + fx * spec->ry + ux * spec->rz,
+        py + ry * spec->rx + fy * spec->ry + uy * spec->rz,
+        pz + rz * spec->rx + fz * spec->ry + uz * spec->rz
+    };
+
+    const uint32_t baseId = reinterpret_cast<uint32_t>(veh) ^ 0xB1C00000u;
+    const bool psDeferred = (g_pbPSDeferredEnabled != nullptr && *g_pbPSDeferredEnabled != 0);
+
+    // Record for 3D procedural headlamp housing render pass (sleek black LED flashlight on stem)
+    if (g_bikeLampDrawCount < kMaxBikeLampDraws)
+    {
+        BikeLampDrawItem& item = g_bikeLampDraws[g_bikeLampDrawCount++];
+        item.px = frontWorld.x; item.py = frontWorld.y; item.pz = frontWorld.z;
+        item.rx = rx; item.ry = ry; item.rz = rz;
+        item.fx = fx; item.fy = fy; item.fz = fz;
+        item.ux = ux; item.uy = uy; item.uz = uz;
+    }
+
+    // Directional camera visibility so front white glow never bleeds through the back of the lamp housing
+    float frontDot = 1.0f;
+    float rearDot  = 1.0f;
+    {
+        const float* camPos = reinterpret_cast<const float*>(0x00B6F9CC); // TheCamera.m_mCameraMatrix.pos
+        const float dxf = camPos[0] - frontWorld.x;
+        const float dyf = camPos[1] - frontWorld.y;
+        const float dzf = camPos[2] - frontWorld.z;
+        const float lenF = sqrtf(dxf * dxf + dyf * dyf + dzf * dzf);
+        if (lenF > 0.01f)
+            frontDot = (dxf * fx + dyf * fy + dzf * fz) / lenF;
+
+        const float dxr = camPos[0] - rearWorld.x;
+        const float dyr = camPos[1] - rearWorld.y;
+        const float dzr = camPos[2] - rearWorld.z;
+        const float lenR = sqrtf(dxr * dxr + dyr * dyr + dzr * dzr);
+        if (lenR > 0.01f)
+            rearDot = -(dxr * fx + dyr * fy + dzr * fz) / lenR;
+    }
+
+    const float frontVis = std::clamp((frontDot + 0.20f) / 0.45f, 0.0f, 1.0f);
+    const float rearVis  = std::clamp((rearDot  + 0.35f) / 0.55f, 0.0f, 1.0f);
+
+    // 1. Front warm-white headlight corona + rear red taillight / brake corona
+    //    Pass attachTo = nullptr with chassis-LTM world coordinates so coronas track the rendered frame 1:1.
+    __try
+    {
+        const BikeVec3 frontCoronaPos = {
+            frontWorld.x + fx * 0.014f,
+            frontWorld.y + fy * 0.014f,
+            frontWorld.z + fz * 0.014f
+        };
+        const uint8_t frontAlpha = static_cast<uint8_t>(225.0f * frontVis + 0.5f);
+        const float   frontRad   = spec->fSize * (0.65f + 0.35f * frontVis);
+        fnRegisterCorona(
+            baseId + 1u, nullptr, 255, 246, 218, frontAlpha,
+            frontCoronaPos, frontRad, 85.0f,
+            0, 0, true, false,
+            0, 0.0f, false, 0.0f, 0, 120.0f, false, false);
+
+        const uint8_t rearBaseAlpha = braking ? 255 : 205;
+        const uint8_t rearAlpha = static_cast<uint8_t>(static_cast<float>(rearBaseAlpha) * rearVis + 0.5f);
+        fnRegisterCorona(
+            baseId + 2u, nullptr, 255, 22, 18, rearAlpha,
+            rearWorld, braking ? (spec->rSize * 1.45f) : spec->rSize, 65.0f,
+            0, 0, true, false,
+            0, 0.0f, false, 0.0f, 0, 120.0f, false, false);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        static bool s_logged = false;
+        if (!s_logged) { s_logged = true; Log("[SampFixes] BikeLights corona exception 0x%08X\n", GetExceptionCode()); }
+    }
+
+    // 2. Native directional headlight (CPointLights::AddLight type 1 = LIGHT_DIRECTIONAL, same as GTA SA cars/bikes)
+    //    Shifted slightly ahead of the front tire so the road beam starts naturally in front of the bike.
+    if (emitPointLights)
+    {
+        __try
+        {
+            const BikeVec3 headLightOrigin = {
+                frontWorld.x + fx * 0.85f - ux * 0.04f,
+                frontWorld.y + fy * 0.85f - uy * 0.04f,
+                frontWorld.z + fz * 0.85f - uz * 0.04f
+            };
+            const BikeVec3 headDir = { fx, fy, fz - 0.16f };
+            if (psDeferred)
+            {
+                // Proper Shaders deferred lighting (single clean beam, no harsh white ground decal)
+                fnAddLight(1, headLightOrigin, headDir, 11.5f, 0.56f, 0.53f, 0.44f, 0, false, nullptr);
+            }
+            else
+            {
+                // Vanilla GTA SA dynamic directional light
+                fnAddLight(1, headLightOrigin, headDir, 9.5f, 0.50f, 0.48f, 0.40f, 0, false, nullptr);
+            }
+
+            // Subtle rear red tail/stop glow behind the bike
+            const BikeVec3 rearGlowPos = {
+                rearWorld.x - fx * 0.22f,
+                rearWorld.y - fy * 0.22f,
+                rearWorld.z - fz * 0.22f
+            };
+            const BikeVec3 zeroDir = { 0.0f, 0.0f, 0.0f };
+            fnAddLight(0, rearGlowPos, zeroDir,
+                       braking ? 2.6f : 1.4f,
+                       braking ? 0.72f : 0.34f, 0.03f, 0.02f,
+                       0, false, nullptr);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            static bool s_logged = false;
+            if (!s_logged) { s_logged = true; Log("[SampFixes] BikeLights addLight exception 0x%08X\n", GetExceptionCode()); }
+        }
+    }
+
+    // 3. Vanilla GTA SA ground headlight cone ONLY when Proper Shaders DeferredLights is OFF
+    //    (prevents double-lighting / blown-out white ground decal under Proper Shaders)
+    if (!psDeferred && emitPointLights)
+    {
+        __try
+        {
+            if (pHeadlightTex && IsValidGamePtr(pHeadlightTex))
+            {
+                BikeVec3 beamPos = {
+                    bpx + bfx * 3.8f,
+                    bpy + bfy * 3.8f,
+                    bpz + bfz * 3.8f
+                };
+                fnStoreShadow(
+                    veh, static_cast<int>(baseId + 3u), pHeadlightTex, &beamPos,
+                    bfx * 3.6f, bfy * 3.6f, brx * 1.10f, bry * 1.10f,
+                    155, 150, 138, 10.0f);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            static bool s_logged = false;
+            if (!s_logged) { s_logged = true; Log("[SampFixes] BikeLights storeShadow exception 0x%08X\n", GetExceptionCode()); }
+        }
+    }
+}
+
+static void UpdateBicycleLights()
+{
+    g_bikeLampDrawCount = 0;
+    if (!g_bBicycleLights || g_bShuttingDown)
+        return;
+
+    static bool s_loggedRun = false;
+    static bool s_loggedEmit = false;
+
+    __try
+    {
+        uint8_t* pPool = *reinterpret_cast<uint8_t**>(0x00B74494); // CPools::ms_pVehiclePool
+        uint8_t* pObjects = (pPool && IsValidGamePtr(pPool)) ? *reinterpret_cast<uint8_t**>(pPool + 0x00) : nullptr;
+        uint8_t* pByteMap = (pPool && IsValidGamePtr(pPool)) ? *reinterpret_cast<uint8_t**>(pPool + 0x04) : nullptr;
+        int32_t  nSize    = (pPool && IsValidGamePtr(pPool)) ? *reinterpret_cast<int32_t*>(pPool + 0x08) : 0;
+
+        if (!s_loggedRun)
+        {
+            s_loggedRun = true;
+            Log("[SampFixes] BikeLights first tick: pPool=%p pObjects=%p pByteMap=%p nSize=%d\n",
+                pPool, pObjects, pByteMap, nSize);
+        }
+
+        uint8_t* emittedPlayerVeh = nullptr;
+        const float* camPos = reinterpret_cast<const float*>(0x00B6F9CC); // TheCamera.m_mCameraMatrix.pos
+
+        if (pObjects && pByteMap && IsValidGamePtr(pObjects) && IsValidGamePtr(pByteMap) && nSize > 0 && nSize <= 8192)
+        {
+            constexpr size_t kVehStride = 0xA18; // sizeof(CHeli)
+            for (int32_t i = 0; i < nSize; ++i)
+            {
+                if (pByteMap[i] & 0x80)
+                    continue;
+
+                uint8_t* veh = pObjects + static_cast<size_t>(i) * kVehStride;
+                const uint16_t modelId = *reinterpret_cast<const uint16_t*>(veh + 0x22);
+                const BikeLightSpec* spec = FindBikeLightSpec(modelId);
+                if (!spec)
+                    continue;
+
+                // Must have a valid rendered clump/matrix (skip unstreamed/destroyed bikes)
+                void* rwObj = *reinterpret_cast<void* const*>(veh + 0x18); // CEntity::m_pRwObject
+                const float* baseMat = *reinterpret_cast<const float* const*>(veh + 0x14);
+                if (!rwObj || !baseMat || !IsValidGamePtr(baseMat))
+                    continue;
+
+                const float dx = baseMat[12] - camPos[0];
+                const float dy = baseMat[13] - camPos[1];
+                const float dz = baseMat[14] - camPos[2];
+                const float distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq > 85.0f * 85.0f)
+                    continue;
+
+                void* driver = *reinterpret_cast<void* const*>(veh + 0x460); // CVehicle::m_pDriver
+                const bool emitPointLights = (driver != nullptr) ? (distSq <= 55.0f * 55.0f) : (distSq <= 35.0f * 35.0f);
+
+                if (!s_loggedEmit)
+                {
+                    s_loggedEmit = true;
+                    Log("[SampFixes] BikeLights emitting (pool) for %s (%u) veh=%p driver=%p mat=%p\n",
+                        spec->name, modelId, veh, driver, baseMat);
+                }
+                EmitSingleBicycleLight(veh, spec, emitPointLights);
+                emittedPlayerVeh = veh;
+            }
+        }
+
+        // Fallback: always ensure local player's bicycle gets lights even if pool layout differs
+        using FindPlayerVehFn = uint8_t* (__cdecl*)(int, bool);
+        uint8_t* pPlayerVeh = reinterpret_cast<FindPlayerVehFn>(0x0056E0D0)(-1, false);
+        if (pPlayerVeh && pPlayerVeh != emittedPlayerVeh && IsValidGamePtr(pPlayerVeh))
+        {
+            const uint16_t modelId = *reinterpret_cast<const uint16_t*>(pPlayerVeh + 0x22);
+            const BikeLightSpec* spec = FindBikeLightSpec(modelId);
+            if (spec)
+            {
+                if (!s_loggedEmit)
+                {
+                    s_loggedEmit = true;
+                    Log("[SampFixes] BikeLights emitting (player fallback) for %s (%u) veh=%p mat=%p\n",
+                        spec->name, modelId, pPlayerVeh, *reinterpret_cast<void* const*>(pPlayerVeh + 0x14));
+                }
+                EmitSingleBicycleLight(pPlayerVeh, spec, true);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        static bool s_loggedExc = false;
+        if (!s_loggedExc)
+        {
+            s_loggedExc = true;
+            Log("[SampFixes] BikeLights outer exception 0x%08X\n", GetExceptionCode());
+        }
+    }
+}
+
+static void __cdecl Hook_PreRender_BikeLights()
+{
+    if (g_origPreRenderBikeLights)
+        reinterpret_cast<void(__cdecl*)()>(g_origPreRenderBikeLights)();
+
+    UpdateBicycleLights();
+}
+
+static void RenderBicycleHeadlampMeshes()
+{
+    if (!g_bBicycleLights || g_bikeLampDrawCount <= 0 || g_bShuttingDown)
+        return;
+
+    __try
+    {
+        IDirect3DDevice9* pDev = *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28);
+        if (!pDev || !IsValidGamePtr(pDev))
+            return;
+
+        struct LampVtx { float x, y, z; D3DCOLOR col; };
+        constexpr int kSegs = 12;
+        constexpr int kMaxVertsPerLamp = (kSegs * 6) * 2 + (kSegs * 3) * 2 + 36; // barrel + bezel + rear cap + lens + mount
+        static LampVtx s_verts[kMaxBikeLampDraws * kMaxVertsPerLamp];
+        int vc = 0;
+
+        auto pushTri = [&](const LampVtx& a, const LampVtx& b, const LampVtx& c) {
+            if (vc + 3 <= kMaxBikeLampDraws * kMaxVertsPerLamp)
+            {
+                s_verts[vc++] = a;
+                s_verts[vc++] = b;
+                s_verts[vc++] = c;
+            }
+        };
+
+        constexpr float kTwoPi = 6.2831853f;
+        const float rBody  = 0.021f;
+        const float rBezel = 0.023f;
+        const float rLens  = 0.019f;
+        const float yBack  = -0.078f;
+        const float yNeck  = -0.010f;
+        const float yFront =  0.000f;
+
+        for (int b = 0; b < g_bikeLampDrawCount; ++b)
+        {
+            const BikeLampDrawItem& L = g_bikeLampDraws[b];
+            auto toWorld = [&](float lx, float ly, float lz, D3DCOLOR col) -> LampVtx {
+                return {
+                    L.px + L.rx * lx + L.fx * ly + L.ux * lz,
+                    L.py + L.ry * lx + L.fy * ly + L.uy * lz,
+                    L.pz + L.rz * lx + L.fz * ly + L.uz * lz,
+                    col
+                };
+            };
+
+            const LampVtx backCenter  = toWorld(0.0f, yBack, 0.0f, 0xFF14161Cu);
+            const LampVtx frontCenter = toWorld(0.0f, yFront + 0.001f, 0.0f, 0xFFFFFEF4u);
+
+            for (int i = 0; i < kSegs; ++i)
+            {
+                const float a0 = (static_cast<float>(i)     / static_cast<float>(kSegs)) * kTwoPi;
+                const float a1 = (static_cast<float>(i + 1) / static_cast<float>(kSegs)) * kTwoPi;
+                const float c0 = cosf(a0), s0 = sinf(a0);
+                const float c1 = cosf(a1), s1 = sinf(a1);
+
+                // Simple top-lit metallic shading on the dark anodized aluminum cylinder
+                const float shade0 = 0.5f + 0.5f * s0;
+                const float shade1 = 0.5f + 0.5f * s1;
+                const uint8_t b0 = static_cast<uint8_t>(20.0f + 38.0f * shade0);
+                const uint8_t b1 = static_cast<uint8_t>(20.0f + 38.0f * shade1);
+                const D3DCOLOR bodyCol0 = D3DCOLOR_ARGB(255, b0, static_cast<uint8_t>(b0 + 2), static_cast<uint8_t>(b0 + 7));
+                const D3DCOLOR bodyCol1 = D3DCOLOR_ARGB(255, b1, static_cast<uint8_t>(b1 + 2), static_cast<uint8_t>(b1 + 7));
+
+                const uint8_t m0 = static_cast<uint8_t>(110.0f + 85.0f * shade0);
+                const uint8_t m1 = static_cast<uint8_t>(110.0f + 85.0f * shade1);
+                const D3DCOLOR bezCol0 = D3DCOLOR_ARGB(255, m0, m0, static_cast<uint8_t>(m0 + 10));
+                const D3DCOLOR bezCol1 = D3DCOLOR_ARGB(255, m1, m1, static_cast<uint8_t>(m1 + 10));
+
+                // Main black cylinder barrel
+                const LampVtx pB0 = toWorld(c0 * rBody, yBack, s0 * rBody, bodyCol0);
+                const LampVtx pB1 = toWorld(c1 * rBody, yBack, s1 * rBody, bodyCol1);
+                const LampVtx pN0 = toWorld(c0 * rBody, yNeck, s0 * rBody, bodyCol0);
+                const LampVtx pN1 = toWorld(c1 * rBody, yNeck, s1 * rBody, bodyCol1);
+                pushTri(pB0, pN0, pN1);
+                pushTri(pB0, pN1, pB1);
+
+                // Brushed silver front bezel collar
+                const LampVtx zN0 = toWorld(c0 * rBezel, yNeck,  s0 * rBezel, bezCol0);
+                const LampVtx zN1 = toWorld(c1 * rBezel, yNeck,  s1 * rBezel, bezCol1);
+                const LampVtx zF0 = toWorld(c0 * rBezel, yFront, s0 * rBezel, bezCol0);
+                const LampVtx zF1 = toWorld(c1 * rBezel, yFront, s1 * rBezel, bezCol1);
+                pushTri(zN0, zF0, zF1);
+                pushTri(zN0, zF1, zN1);
+
+                // Rear end cap
+                pushTri(backCenter, pB1, pB0);
+
+                // Glowing warm-white front LED lens face
+                const LampVtx l0 = toWorld(c0 * rLens, yFront + 0.001f, s0 * rLens, 0xFFFFEAC0u);
+                const LampVtx l1 = toWorld(c1 * rLens, yFront + 0.001f, s1 * rLens, 0xFFFFEAC0u);
+                pushTri(frontCenter, l0, l1);
+            }
+
+            // Small matte black mounting bracket underneath connecting lamp to handlebar stem
+            const float mw = 0.008f;
+            const float my0 = -0.056f, my1 = -0.026f;
+            const float mzTop = -0.016f, mzBot = -0.042f;
+            const D3DCOLOR mCol = 0xFF181A22u;
+            const LampVtx mTL0 = toWorld(-mw, my0, mzTop, mCol);
+            const LampVtx mTR0 = toWorld( mw, my0, mzTop, mCol);
+            const LampVtx mBL0 = toWorld(-mw, my0, mzBot, mCol);
+            const LampVtx mBR0 = toWorld( mw, my0, mzBot, mCol);
+            const LampVtx mTL1 = toWorld(-mw, my1, mzTop, mCol);
+            const LampVtx mTR1 = toWorld( mw, my1, mzTop, mCol);
+            const LampVtx mBL1 = toWorld(-mw, my1, mzBot, mCol);
+            const LampVtx mBR1 = toWorld( mw, my1, mzBot, mCol);
+            // Left, right, front, back faces of clamp
+            pushTri(mTL0, mBL0, mBL1); pushTri(mTL0, mBL1, mTL1);
+            pushTri(mTR0, mBR1, mBR0); pushTri(mTR0, mTR1, mBR1);
+            pushTri(mTL1, mBL1, mBR1); pushTri(mTL1, mBR1, mTR1);
+            pushTri(mTL0, mBR0, mBL0); pushTri(mTL0, mTR0, mBR0);
+        }
+
+        if (vc == 0)
+            return;
+
+        IDirect3DStateBlock9* pSB = nullptr;
+        if (FAILED(pDev->CreateStateBlock(D3DSBT_ALL, &pSB)) || !pSB)
+            return;
+        pSB->Capture();
+
+        static const D3DMATRIX kIdentity = { { {
+            1,0,0,0,
+            0,1,0,0,
+            0,0,1,0,
+            0,0,0,1
+        } } };
+        pDev->SetTransform(D3DTS_WORLD, &kIdentity);
+        pDev->SetVertexShader(nullptr);
+        pDev->SetPixelShader(nullptr);
+        pDev->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+        pDev->SetTexture(0, nullptr);
+        pDev->SetTexture(1, nullptr);
+        pDev->SetRenderState(D3DRS_ZENABLE, TRUE);
+        pDev->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+        pDev->SetRenderState(D3DRS_LIGHTING, FALSE);
+        pDev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+        pDev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        pDev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        pDev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+        pDev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+        pDev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+        pDev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+        pDev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+        pDev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        pDev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+
+        pDev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(vc / 3), s_verts, sizeof(LampVtx));
+
+        pSB->Apply();
+        pSB->Release();
+        InvalidateRwD3D9ShaderCache();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 typedef void(__cdecl* BulletTracesRenderFn)();
 static void __cdecl Hook_CBulletTraces_Render()
 {
     if (g_origBulletTracesRender)
         reinterpret_cast<BulletTracesRenderFn>(g_origBulletTracesRender)();
+
+    RenderBicycleHeadlampMeshes();
 
     if (!g_bBulletHoles || g_bulletHoleActiveCount <= 0 || IsProperShadersBulletHolesActive())
         return;
@@ -4894,8 +5431,22 @@ static DWORD WINAPI InitThread(LPVOID /*param*/)
     {
         if (InstallJumpHook(reinterpret_cast<void*>(0x0073B550), &Hook_CWeapon_DoBulletImpact, &g_origDoBulletImpact, 7))
             Log("[SampFixes] Hooked CWeapon::DoBulletImpact at 0x0073B550 (tramp=%p).\n", g_origDoBulletImpact);
+    }
+    if (g_bBulletHoles || g_bBicycleLights)
+    {
         if (InstallJumpHook(reinterpret_cast<void*>(0x00723C10), &Hook_CBulletTraces_Render, &g_origBulletTracesRender, 6))
             Log("[SampFixes] Hooked CBulletTraces::Render at 0x00723C10 (tramp=%p).\n", g_origBulletTracesRender);
+    }
+
+    // 2d-bis. Auto-enabled bicycle lights (BMX / Bike / Mountain Bike) inside CRenderer::PreRender (0x00553910)
+    //         Hooking CRenderer::PreRender directly ensures Proper Shaders' 0x0053E9FE wrapper captures
+    //         our bike coronas and deferred point lights alongside native vehicle headlights.
+    if (g_bBicycleLights)
+    {
+        if (InstallJumpHook(reinterpret_cast<void*>(0x00553910), &Hook_PreRender_BikeLights, &g_origPreRenderBikeLights, 5))
+            Log("[SampFixes] Hooked CRenderer::PreRender at 0x00553910 -> BicycleLights (tramp=%p).\n", g_origPreRenderBikeLights);
+        else
+            Log("[SampFixes] WARN: Could not hook CRenderer::PreRender at 0x00553910.\n");
     }
 
     // 2e. Live transparent ESC menu & Work-in-Background (Anti-AFK)

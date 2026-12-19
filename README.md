@@ -10,6 +10,7 @@ Open-source C++ / DirectX 9 `.asi` plugins for **GTA: San Andreas (1.0 US)** & *
 
 | Mod | Folder | Description |
 | :--- | :--- | :--- |
+| **AutoLogin** | [`mods/autologin`](mods/autologin/) | Offline SA-MP auto-login plugin with local Windows DPAPI (AES-256) encrypted passwords, multi-account & multi-server `/autologin` menu, opt-in `Remember password` integration with `Dialogs.asi`, and SA-MP Addon support. [Download](https://moduri.ro/autolog/en/) |
 | **Borderless** | [`mods/borderless`](mods/borderless/) | Borderless Windowed / Windowed / Fullscreen switcher with instant Alt+Tab, uncapped FPS, D3D9 Reset fixes, and `/borderless` menu (powered by `sa-borderless-mode` by **sonochiwa**). |
 | **CardHUD** | [`mods/card-hud`](mods/card-hud/) | Multi-style modern HUD for SA-MP (Classic Card, Modern Glow, Minimalist, RPG Compact) with built-in FPS counter, custom weapon/fist icons, and live in-game `/hudmod` settings menu. |
 | **Checkpoints** | [`mods/checkpoints`](mods/checkpoints/) | Modern 3D holographic gradient checkpoints, animated scan rings, and shaded 3D direction arrows with configurable RGB color in `Checkpoints.ini`. |
@@ -26,11 +27,11 @@ Open-source C++ / DirectX 9 `.asi` plugins for **GTA: San Andreas (1.0 US)** & *
 | **Neon** | [`mods/neon`](mods/neon/) | GTA V-style 256×256 ground-projected car underglow for SA-MP vehicle neon tubes (`18647`–`18652`) with daytime dimming, dual-color blending, pulse/rim effects, and `/modneon` menu. |
 | **PlayerShadows** | [`mods/player-shadows`](mods/player-shadows/) | Fixes the custom-skin dynamic shadow drop bug in SA-MP and renders 512/1024px real-time ped & held-weapon shadows across all Visual FX settings. |
 | **PoliceLights** | [`mods/police-lights`](mods/police-lights/) | Real-time dynamic red/blue reflections, HD lightbar texture, and customizable LED strobe coronas (`/policelights` / `/mods`). |
-| **SampFixes** | [`mods/samp-fixes-asi`](mods/samp-fixes-asi/) | SA-MP and GTA SA fixes for startup resolution, FPS, and Proper Shaders, plus `/recon`, Weapons on Back, and bullet effects. |
+| **SampFixes** | [`mods/samp-fixes-asi`](mods/samp-fixes-asi/) | SA-MP and GTA SA fixes for startup resolution, FPS, Proper Shaders, and bicycle headlights/taillights, plus `/recon`, Weapons on Back, and bullet effects. |
 | **Cruise Control** | [`mods/cruise-control`](mods/cruise-control/) | Hold speed or full throttle, set a new speed on W release and configure the key in `/cruisemod`. [Download](https://moduri.ro/ccontrol/en/) |
 | **Scoreboard** | [`mods/scoreboard`](mods/scoreboard/) | Redesigned SA-MP TAB player list with player and ping colors, an optional FPS readout, and settings under `/modtab`. |
 | **SnowTrails** | [`mods/snow-trails`](mods/snow-trails/) | Interactive 3D snow in marked areas with real-time footprints, vehicle tire tracks, and bullet holes that gradually refill. |
-| **Speedometer** | [`mods/speedometer`](mods/speedometer/) | Modern 8-style vehicle speedometer & telemetry HUD (Minimal Arc, Plain, GTA 6, Classic Analog, etc.) with auto server-HUD hiding, odometer, lock/lights/engine icons, and `/modspeedo` menu. |
+| **Speedometer** | [`mods/speedometer`](mods/speedometer/) | Modern 9-style vehicle speedometer & telemetry HUD (Pulse, Minimal Arc, Plain, GTA 6, Classic Analog, etc.) with auto server-HUD hiding, odometer, lock/lights/engine icons, and `/modspeedo` menu. |
 | **Vehicle2** | [`mods/vehicle2`](mods/vehicle2/) | Lightweight standalone loader redirecting GTA SA to HD generic vehicle lights/textures (`models/generic/vehicle2.txd`) without SAMP Addon. |
 | **WeatherTime** | [`mods/weather`](mods/weather/) | Lightweight standalone weather & time-of-day commands (`/setw`, `/sett`) configured in `weather_time.ini`. |
 

@@ -60,3 +60,8 @@
     {"Hide Server Speedo", "Remove the duplicate speed display."},
     {"Modern TAB", "Use the custom scoreboard for the player list."},
     {"Show FPS", "Include frame rate in the scoreboard."},
+    {"AutoLogin", "Fill or submit your saved password on login dialogs."},
+    {"Auto-Submit Login", "Automatically press Login (OFF = Auto-Fill only)."},
+    {"Capture Password on Login", "Offer to save newly typed passwords after login."},
+    {"Suggest Copy for Alt Accounts", "Offer copying password from another account on the same server."},
+    {"Chat Notifications", "Show subtle chat notices when auto-login triggers."},

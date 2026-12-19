@@ -5,10 +5,10 @@
 #include "MenuIcons.h"
 #include "ModLoaderConfig.h"
 #include "ModuriNav.h"
-#include "../../tools/shared/MenuRows.h"
+#include "../../../shared/MenuRows.h"
 #include "SampUtils.h"
 #include "SeasonArt.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1389,6 +1389,11 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         else ShowToast("Ready for winter");
     };
     float bottomY = 256.f;
+    HMODULE trails=GetModuleHandleA("SnowTrails.asi");
+    using GetBrightness=int(__cdecl*)();
+    using SetBrightness=bool(__cdecl*)(int);
+    auto getBrightness=trails ? reinterpret_cast<GetBrightness>(GetProcAddress(trails,"Moduri_SnowBrightness")) : nullptr;
+    auto setBrightness=trails ? reinterpret_cast<SetBrightness>(GetProcAddress(trails,"Moduri_SetSnowBrightness")) : nullptr;
     if (!g_winterActive)
     {
         RECT rcEmpty = { LONG(left * u), LONG(262 * u), LONG(right * u), LONG(316 * u) };
@@ -1438,6 +1443,19 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
             if(SetSnowTrailsEnabled(next)) ShowToast(next ? "3D snow enabled" : "3D snow disabled");
             else ShowToast("Save failed");
         }
+        const int brightness=getBrightness && setBrightness ? getBrightness() : -1;
+        if(brightness>=0){
+            text(g_pSmallFont,"Snow brightness",left,940,span,26,dim);
+            const char* presets[]={"Dark","Natural","Bright","Pure white"};
+            const float slot=span/4.f;
+            for(int i=0;i<4;++i){
+                const float x=left+i*slot;
+                bool selected=brightness==i,hover=hit(x,967,slot,39);
+                text(g_pFont,presets[i],x,967,slot,37,selected?ink:hover?red:dim,DT_CENTER);
+                box(x+5,1004,slot-10,selected?3.f:1.f,selected?red:line);
+                if(hover && click && !selected) ShowToast(setBrightness(i)?"Saved":"Save failed");
+            }
+        }
         // Highlighted eye-comfort tip with red /sett & /setw commands
         if (g_pSmallFont)
         {
@@ -1452,7 +1470,7 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
                 { ".", dim }
             };
             float cx = left;
-            const float ty = 940.f;
+            const float ty = brightness>=0 ? 1012.f : 940.f;
             for (const auto& sg : segs)
             {
                 RECT rcCalc = { 0, 0, 0, 0 };
@@ -1465,7 +1483,7 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
                 cx += sw + pad;
             }
         }
-        bottomY = 978.f;
+        bottomY = brightness>=0 ? 1044.f : 978.f;
     }
     const float btnGap = 14.f, btnW = (span - btnGap) * 0.5f, btnH = 50.f;
     if (DrawSnowyButton(dev, g_pFont, "Reset to Defaults", left * u, bottomY * u, btnW * u, btnH * u, mx, my, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, click, u))
@@ -1478,7 +1496,8 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         g_winterHudMap       = true;
         g_winterDecorEnabled = true;
         if (IsSnowTrailsAvailable()) SetSnowTrailsEnabled(true);
-        ApplySeasonSettings(g_winterActive, "Reset!");
+        bool resetBrightness=!setBrightness || setBrightness(1);
+        ApplySeasonSettings(g_winterActive, resetBrightness ? "Reset!" : "Save failed");
     }
     if (DrawSnowyButton(dev, g_pFont, "Close", (left + btnW + btnGap) * u, bottomY * u, btnW * u, btnH * u, mx, my, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, click, u))
     {
@@ -2272,7 +2291,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             { "/policelights", "Police Lights",   ModuriNav::ModuriTab::Fixes,          nullptr },
             { "/modneon",      "Neon Lights",     ModuriNav::ModuriTab::Neon,           nullptr },
             { "/borderless",   "Borderless",      ModuriNav::ModuriTab::Borderless,     nullptr },
-            { "/dmginf",       "Damage Informer", ModuriNav::ModuriTab::DamageInformer, nullptr }
+            { "/dmginf",       "Damage Informer", ModuriNav::ModuriTab::DamageInformer, nullptr },
+            { "/autologin",    "AutoLogin",       ModuriNav::ModuriTab::ModManager,     "autologin" }
         };
         constexpr int numShortcuts = static_cast<int>(sizeof(shortcuts) / sizeof(shortcuts[0]));
 

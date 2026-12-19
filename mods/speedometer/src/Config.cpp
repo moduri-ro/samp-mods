@@ -17,6 +17,7 @@ bool Config::s_showFuelBar = false;
 bool Config::s_showLights = true;
 bool Config::s_showOdometer = true;
 bool Config::s_showBackground = false;
+int Config::s_pulseBgOpacity = 72;
 bool Config::s_hideServerSpeedo = true;
 
 std::string Config::GetModuleDir()
@@ -65,7 +66,7 @@ bool Config::Load()
     s_language = GetPrivateProfileIntA("Settings", "Language", 0, path.c_str());
     s_unit = 0; // Always KM/H
     s_style = GetPrivateProfileIntA("Settings", "Style", 5, path.c_str());
-    if (s_style < 0 || s_style > 7) s_style = 5;
+    if (s_style < 0 || s_style > 8) s_style = 5;
 
     char buf[64];
     GetPrivateProfileStringA("Settings", "Scale", "1.0", buf, sizeof(buf), path.c_str());
@@ -86,6 +87,9 @@ bool Config::Load()
     s_showLights = GetPrivateProfileIntA("Settings", "ShowLights", 1, path.c_str()) != 0;
     s_showOdometer = GetPrivateProfileIntA("Settings", "ShowOdometer", 1, path.c_str()) != 0;
     s_showBackground = false;
+    s_pulseBgOpacity = GetPrivateProfileIntA("Settings", "PulseBgOpacity", 72, path.c_str());
+    if (s_pulseBgOpacity < 0) s_pulseBgOpacity = 0;
+    if (s_pulseBgOpacity > 100) s_pulseBgOpacity = 100;
     s_hideServerSpeedo = GetPrivateProfileIntA("Settings", "HideServerSpeedo", 1, path.c_str()) != 0;
 
     Save();
@@ -124,6 +128,8 @@ void Config::Save()
     WritePrivateProfileStringA("Settings", "ShowFuelBar", s_showFuelBar ? "1" : "0", path.c_str());
     WritePrivateProfileStringA("Settings", "ShowLights", s_showLights ? "1" : "0", path.c_str());
     WritePrivateProfileStringA("Settings", "ShowOdometer", s_showOdometer ? "1" : "0", path.c_str());
+    sprintf_s(intBuf, "%d", s_pulseBgOpacity);
+    WritePrivateProfileStringA("Settings", "PulseBgOpacity", intBuf, path.c_str());
     WritePrivateProfileStringA("Settings", "HideServerSpeedo", s_hideServerSpeedo ? "1" : "0", path.c_str());
 }
 
@@ -143,6 +149,7 @@ void Config::ResetToDefaults()
     s_showLights = true;
     s_showOdometer = true;
     s_showBackground = false;
+    s_pulseBgOpacity = 72;
     s_hideServerSpeedo = true;
     Save();
 }

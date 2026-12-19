@@ -32,6 +32,9 @@ public:
     static void DrawTextWithOutline(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, DWORD outlineColor = 0xFF000000, DWORD format = DT_LEFT | DT_SINGLELINE, float outlineDist = 1.5f);
     static void DrawTextWithShadow(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, DWORD format = DT_LEFT | DT_SINGLELINE);
 
+    static void DrawPulse(IDirect3DDevice9* dev, float x, float y, float s, int speed,
+                          int hp, int fuel, bool locked, bool lights, bool engine, float distance,
+                          ID3DXFont* number, ID3DXFont* smallFont);
 private:
     static ID3DXFont* s_pFontSpeed;
     static ID3DXFont* s_pFontSpeedLight;

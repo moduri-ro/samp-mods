@@ -42,4 +42,8 @@ public:
     // Hook setter for calling original CDialog::Close
     using FnDialogClose = void(__cdecl*)(void* pDialog, char button);
     static void SetOriginalCloseFn(FnDialogClose fn);
+
+    // Interop helpers for external mods (e.g. AutoLogin.asi)
+    static bool SetExternalInputText(const char* text);
+    static bool GetExternalInputText(char* outBuf, int outSize);
 };

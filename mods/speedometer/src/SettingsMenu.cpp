@@ -1,7 +1,8 @@
 #include "SettingsMenu.h"
+#include "Speedometer.h"
 #include "Config.h"
 #include "SampUtils.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include "ModuriNav.h"
 #include "ModuriWelcome.h"
 #include "MenuIcons.h"
@@ -33,7 +34,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // Exact 1:1 Claude Design / SnowyMoon Compact Tokens:
+    // Compact dark theme palette tokens:
     constexpr DWORD COL_WIN_BG    = D3DCOLOR_ARGB(252, 14, 15, 22);     // #0B0B12 / #0E0F16 Window Bg
     constexpr DWORD COL_BTN       = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509 (--btn)
     constexpr DWORD COL_BTN_H     = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151F (--btn-h)
@@ -339,13 +340,18 @@ namespace
             return;
         }
 
-        const int style = std::clamp(Config::GetStyle(), 0, 7);
+        const int style = std::clamp(Config::GetStyle(), 0, 8);
         const char* unitStr = "KM/H";
         const char* spdValStr = "132";
         const float cx = x + w * 0.5f;
         const float cy = pvY + pvH * 0.5f;
 
-        if (style == 5) // Minimal Arc (Default)
+        if (style == 8)
+        {
+            Speedometer::DrawPulse(pDevice, cx - 130*s, cy - 54*s, s, 132, 96, 68,
+                                   true, true, true, 26721.f, pTitleFont, pSmallFont);
+        }
+        else if (style == 5) // Minimal Arc (Default)
         {
             const float R = 38.0f * s;
             const float dialCy = cy + 6.0f * s;
@@ -980,8 +986,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const bool lmbReleased = !lmbDown && s_lmbWasDown;
     s_lmbWasDown = lmbDown;
 
-    const int curStyle = std::clamp(Config::GetStyle(), 0, 7);
-    const char* sNames[8] = {
+    const int curStyle = std::clamp(Config::GetStyle(), 0, 8);
+    const char* sNames[9] = {
         "Style: Linear",
         "Style: GTA 6 Digital",
         "Style: Classic Analog",
@@ -989,7 +995,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         "Style: Lime Arc",
         "Style: Minimal Arc (Default)",
         "Style: Linear Strip",
-        "Style: Plain"
+        "Style: Plain",
+        "Style: Pulse"
     };
 
     struct ModRailEntry { ModuriNav::ModuriTab tab; const char* name; int icon; };
@@ -1033,7 +1040,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float pvBlockH = 140.0f * g_uiScale;
 
     const bool styleSupportsRpm = (curStyle == 0 || curStyle == 1 || curStyle == 3);
-    const float col1ContentH = (styleSupportsRpm ? 8.0f : 7.0f) * (btnH + gap);
+    const float col1ContentH = ((styleSupportsRpm || curStyle == 8) ? 8.0f : 7.0f) * (btnH + gap);
     const float col2ContentH = 6.0f * (btnH + gap) + pvBlockH + gap;
     const float railContentH = static_cast<float>(ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Speedo, 6)) * (btnH + gap);
     const float bodyH = (std::max)(col1ContentH, (std::max)(col2ContentH, railContentH));
@@ -1202,7 +1209,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 g_activeDropdown.y = c1y + btnH + 2.0f;
                 g_activeDropdown.w = pageWidth;
                 g_activeDropdown.selectedIdx = curStyle;
-                g_activeDropdown.items = { { sNames[0] }, { sNames[1] }, { sNames[2] }, { sNames[3] }, { sNames[4] }, { sNames[5] }, { sNames[6] }, { sNames[7] } };
+                g_activeDropdown.items = { { sNames[0] }, { sNames[1] }, { sNames[2] }, { sNames[3] }, { sNames[4] }, { sNames[5] }, { sNames[6] }, { sNames[7] }, { sNames[8] } };
             }
         }
         c1y += btnH + gap;
@@ -1215,6 +1222,13 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 Config::SetShowRpm(!showRpm);
                 ShowToast("Saved");
             }
+            c1y += btnH + gap;
+        }
+        else if (curStyle == 8)
+        {
+            float curBgOpacity = static_cast<float>(Config::GetPulseBgOpacity());
+            if (DrawSnowySlider(pDevice, s_pFont, "BG Opacity", col1X, c1y, pageWidth, btnH, 0.0f, 100.0f, curBgOpacity, "%.0f%%", mouseX, mouseY, uiDown, uiClicked, 4))
+                Config::SetPulseBgOpacity(static_cast<int>(curBgOpacity + 0.5f));
             c1y += btnH + gap;
         }
 
@@ -1357,7 +1371,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         const float footY = winY + winH - 28.0f * g_uiScale;
         RECT rcMuted = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * g_uiScale) };
         if (s_pSmallFont)
-            ModuriNav::Text(s_pSmallFont,nullptr, "Auto-saved to .ini | /modspeedo  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+            ModuriNav::Text(s_pSmallFont,nullptr, "Auto-saved to .ini | /speedomod  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
         ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * g_uiScale, hoveredRailTipCy, g_uiScale);
     }
@@ -1367,11 +1381,14 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // =========================================================================
     if (g_activeDropdown.id != 0 && !g_activeDropdown.items.empty())
     {
-        const float itemH = 42.0f * g_uiScale;
+        const float itemH = (std::min)(38.0f * g_uiScale, (screenH - 24.f * g_uiScale) / float(g_activeDropdown.items.size()));
         const float popupH = static_cast<float>(g_activeDropdown.items.size()) * itemH + 4.0f * g_uiScale;
         float popupY = g_activeDropdown.y;
         if (popupY + popupH > screenH - 10.0f)
-            popupY = g_activeDropdown.y - btnH - 4.0f * g_uiScale - popupH;
+        {
+            const float above = g_activeDropdown.y - btnH - 4.0f * g_uiScale - popupH;
+            popupY = above >= 10.f ? above : (std::max)(0.f,screenH - popupH - 10.f);
+        }
 
         DrawRoundedRect(pDevice, g_activeDropdown.x + 2.0f * g_uiScale, popupY + 3.0f * g_uiScale, g_activeDropdown.w, popupH, 3.0f * g_uiScale, COL_SHADOW);
         DrawRoundedRect(pDevice, g_activeDropdown.x, popupY, g_activeDropdown.w, popupH, 3.0f * g_uiScale, COL_BTN);
