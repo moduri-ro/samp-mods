@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ModPaths.h"
+#include "../../../../shared/MapAssetDirectory.h"
 
 #include <Windows.h>
 #include <cstring>
@@ -8,29 +9,17 @@ namespace
 {
     std::string GetModuleDirectory()
     {
-        char path[MAX_PATH]{};
         HMODULE module = nullptr;
         if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                 reinterpret_cast<LPCSTR>(&GetModuleDirectory), &module))
             return {};
 
-        GetModuleFileNameA(module, path, MAX_PATH);
-        std::string full(path);
-        const auto slash = full.find_last_of("\\/");
-        if (slash == std::string::npos)
-            return {};
-        return full.substr(0, slash + 1);
+        return MapAssetDirectory::ForModule(module);
     }
 
     std::string GetExeDirectory()
     {
-        char path[MAX_PATH]{};
-        GetModuleFileNameA(NULL, path, MAX_PATH);
-        std::string full(path);
-        const auto slash = full.find_last_of("\\/");
-        if (slash == std::string::npos)
-            return {};
-        return full.substr(0, slash + 1);
+        return MapAssetDirectory::ForModule(nullptr);
     }
 
     bool DirectoryExists(const std::string& path)

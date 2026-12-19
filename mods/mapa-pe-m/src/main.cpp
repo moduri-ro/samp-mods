@@ -1,4 +1,5 @@
 #include "plugin.h"
+#include "../../../shared/MapStatus.h"
 #include "Config.h"
 #include "GpsPath.h"
 #include "MapOverlay.h"
@@ -11,9 +12,11 @@ public:
     {
         plugin::Events::initRwEvent += []() {
             Config::Load();
+            MapStatus::Start(true,Config::GetMapKey());
             GpsPath::InstallPatches();
             MapOverlay::Initialize();
             SettingsMenu::Initialize();
+            MapStatus::Stage("waiting-key");
         };
 
         plugin::Events::processScriptsEvent += []() {

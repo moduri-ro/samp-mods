@@ -308,7 +308,11 @@ static void Log(const char* fmt, ...)
 
     OutputDebugStringA(buf);
 
-    FILE* f = fopen(g_logPath, "a");
+    // Bound normal diagnostics without touching the separate crash report.
+    static volatile LONG lines = 0;
+    LONG line = InterlockedIncrement(&lines);
+    if (line > 256) return;
+    FILE* f = fopen(g_logPath, line == 1 ? "w" : "a");
     if (f)
     {
         fputs(buf, f);

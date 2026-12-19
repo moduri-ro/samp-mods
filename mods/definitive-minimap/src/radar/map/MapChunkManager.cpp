@@ -7,6 +7,7 @@
  *****************************************************************************/
 
 #include "MapChunkManager.h"
+#include "../../../../../shared/MapStatus.h"
 #include "plugin.h"
 #include "Radar.h"
 #include "Config.h"
@@ -231,6 +232,9 @@ bool MapChunkManager::LoadTxdForStyle(int effectiveStyle)
         EnsureStockChunks();
         m_loadedStyle = effectiveStyle;
         m_initialized = m_stockReady;
+        MapStatus::Asset(style == RadarConfig::MapStyle::Classic ?
+            (m_stockReady ? "stock" : "stock-failed") :
+            (m_stockReady ? "txd-fallback-stock" : "txd-and-stock-failed"), effectiveStyle,-1);
         return m_stockReady;
     }
 
@@ -311,6 +315,7 @@ bool MapChunkManager::LoadTxdForStyle(int effectiveStyle)
                     {
                         m_loadedStyle = effectiveStyle;
                         m_initialized = true;
+                        MapStatus::Asset("winter",effectiveStyle,okCount);
                         return true;
                     }
                 }
@@ -384,11 +389,17 @@ bool MapChunkManager::LoadTxdForStyle(int effectiveStyle)
     {
         EnsureStockChunks();
         m_initialized = m_stockReady;
+        MapStatus::Asset(style == RadarConfig::MapStyle::Classic ?
+            (m_stockReady ? "stock" : "stock-failed") :
+            (m_stockReady ? "txd-fallback-stock" : "txd-and-stock-failed"), effectiveStyle,-1);
         return m_stockReady;
     }
 
     m_initialized = true;
     LoadAllChunks();
+    int count=0;
+    for (int i=0;i<144;++i) if(m_loaded[i]) ++count;
+    MapStatus::Asset(count==144 ? "txd" : "txd-incomplete",effectiveStyle,count);
 
     // All 144 tiles are copied into D3DPOOL_MANAGED textures; destroy the RW TXD to save RAM.
     if (m_pMapTxd)

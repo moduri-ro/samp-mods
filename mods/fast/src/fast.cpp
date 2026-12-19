@@ -1,6 +1,9 @@
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
+#include <wchar.h>
+#pragma comment(lib, "gdi32.lib")
 #include <timeapi.h>
 #include <string.h>
 #include <stdio.h>
@@ -411,8 +414,64 @@ static bool PatchSampAllDelays(HMODULE hSamp)
 // --------------------------------------------------------------------------
 // 5. FastExit Instant Zero-Freeze Exit Suite (Method 2: TerminateProcess)
 // --------------------------------------------------------------------------
+static bool IsOnlyGameProcess()
+{
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W entry = {};
+    entry.dwSize = sizeof(entry);
+    bool alone = false;
+    if (Process32FirstW(snapshot, &entry))
+    {
+        do {
+            if (entry.th32ProcessID != GetCurrentProcessId() &&
+                (!_wcsicmp(entry.szExeFile, L"gta_sa.exe") ||
+                 !_wcsicmp(entry.szExeFile, L"gta-sa.exe")))
+            {
+                CloseHandle(snapshot);
+                return false;
+            }
+        } while (Process32NextW(snapshot, &entry));
+        alone = GetLastError() == ERROR_NO_MORE_FILES;
+    }
+    CloseHandle(snapshot);
+    return alone;
+}
+
+static void ReleaseSampFonts()
+{
+    wchar_t path[MAX_PATH] = {};
+    DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!len || len >= MAX_PATH) return;
+    wchar_t* name = wcsrchr(path, L'\\');
+    if (!name || _wcsicmp(++name, L"gta_sa.exe")) return;
+    if (!IsOnlyGameProcess())
+    {
+        Log("[fast.asi] Font cleanup skipped: could not confirm single game instance.\n");
+        return;
+    }
+    // GDI registrations can be shared. Never drain references from previous runs.
+    const wchar_t* fonts[] = { L"gtaweap3.ttf", L"sampaux3.ttf" };
+    for (const auto font : fonts)
+    {
+        if (wcslen(font) >= size_t(path + MAX_PATH - name)) continue;
+        wcscpy(name, font);
+        DWORD attr = GetFileAttributesW(path);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) continue;
+        BOOL released = RemoveFontResourceW(path);
+        Log("[fast.asi] %ls: %s\n", font, released ? "released one registration" : "no registration released");
+    }
+}
+
+// Reuse the already running startup worker. A newly created thread can
+// miss the exit deadline while Windows is notifying loaded DLLs.
+static HANDLE g_cleanupRequest = nullptr;
+static HANDLE g_cleanupDone = nullptr;
+
 static void FastExit_Now()
 {
+    if (g_cleanupRequest && g_cleanupDone && SetEvent(g_cleanupRequest))
+        WaitForSingleObject(g_cleanupDone, 100);
     TerminateProcess(GetCurrentProcess(), 0);
 }
 
@@ -672,6 +731,14 @@ static bool InstallSampFastExitHook(HMODULE hSamp)
 // Background thread waiting for samp.dll to patch delays, streaming, and FastExit
 static DWORD WINAPI SampWatchThread(LPVOID)
 {
+    // Pin only while the worker remains in this module until process exit.
+    HMODULE self = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+        reinterpret_cast<LPCSTR>(&SampWatchThread), &self))
+    {
+        g_cleanupDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        g_cleanupRequest = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
     bool bDelaysDone = false;
     bool bSleepDone = false;
     bool bExitDone = false;
@@ -699,7 +766,16 @@ static DWORD WINAPI SampWatchThread(LPVOID)
                 break;
             }
         }
-        Sleep(5);
+        if (g_cleanupRequest && g_cleanupDone) {
+            if (WaitForSingleObject(g_cleanupRequest, 5) == WAIT_OBJECT_0) break;
+        } else Sleep(5);
+    }
+    if (bExitDone && g_cleanupRequest && g_cleanupDone &&
+        WaitForSingleObject(g_cleanupRequest, INFINITE) == WAIT_OBJECT_0)
+    {
+        __try { ReleaseSampFonts(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+        SetEvent(g_cleanupDone);
     }
     return 0;
 }
