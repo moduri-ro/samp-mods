@@ -18,8 +18,8 @@ public:
     static int GetUnit() { return 0; } // Always KM/H
     static void SetUnit(int) { s_unit = 0; Save(); }
 
-    static int GetStyle() { return s_style; } // 0 = Linear, 1 = GTA 6, 2 = Classic Analog, 3 = Racing Dial, 4 = Lime Arc, 5 = Minimal Arc (Default), 6 = Linear Strip, 7 = Plain, 8 = Pulse
-    static void SetStyle(int v) { s_style = (v >= 0 && v <= 8) ? v : 5; Save(); }
+    static int GetStyle() { return s_style; } // 0 = Linear, 1 = GTA 6, 2 = Classic Analog, 3 = Racing Dial, 4 = Lime Arc, 5 = Minimal Arc, 6 = Linear Strip, 7 = Plain, 8 = Pulse (Default)
+    static void SetStyle(int v) { s_style = (v >= 0 && v <= 8) ? v : 8; Save(); }
 
     static float GetScale() { return s_scale; }
     static void SetScale(float v) { s_scale = v; Save(); }
@@ -54,7 +54,7 @@ public:
     static bool ShowBackground() { return false; }
     static void SetShowBackground(bool) { s_showBackground = false; Save(); }
 
-    static int GetPulseBgOpacity() { return s_pulseBgOpacity; } // 0..100 (default 72 -> ~0xB8 glass dark)
+    static int GetPulseBgOpacity() { return s_pulseBgOpacity; } // 0..100 (default 34 -> subtle translucent glass)
     static void SetPulseBgOpacity(int v) { s_pulseBgOpacity = (v < 0) ? 0 : (v > 100 ? 100 : v); Save(); }
 
     static bool HideServerSpeedo() { return s_hideServerSpeedo; }

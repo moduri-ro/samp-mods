@@ -69,6 +69,7 @@ namespace
         case SampVersion::R3: sendOffset = 0x69190; break;
         case SampVersion::R4: sendOffset = 0x698A0; break;
         case SampVersion::R5: sendOffset = 0x69900; break;
+        case SampVersion::DL: sendOffset = 0x69340; break;
         default: return false;
         }
 
@@ -243,6 +244,11 @@ static uintptr_t GetPlayerPoolPtr()
         netGamePtrOffset = 0x26EB94;
         poolsOffset = 0x3DE;
         playerPoolOffset = 0x04;
+        break;
+    case SampVersion::DL:
+        netGamePtrOffset = 0x2ACA24;
+        poolsOffset = 0x3DE;
+        playerPoolOffset = 0x08;
         break;
     default:
         return 0;
@@ -462,6 +468,7 @@ std::string SampUtils::GetServerIP()
     case SampVersion::R3: netGamePtrOffset = 0x26E8DC; break;
     case SampVersion::R4: netGamePtrOffset = 0x26EA1C; break;
     case SampVersion::R5: netGamePtrOffset = 0x26EB94; break;
+    case SampVersion::DL: netGamePtrOffset = 0x2ACA24; break;
     default: return "";
     }
 
@@ -500,6 +507,7 @@ std::string SampUtils::GetServerHostName()
     case SampVersion::R3: netGamePtrOffset = 0x26E8DC; break;
     case SampVersion::R4: netGamePtrOffset = 0x26EA1C; break;
     case SampVersion::R5: netGamePtrOffset = 0x26EB94; break;
+    case SampVersion::DL: netGamePtrOffset = 0x2ACA24; break;
     default:
         s_cachedHost.clear();
         return s_cachedHost;
@@ -1249,6 +1257,8 @@ void SampUtils::InstallTextDrawHooks()
         poolDrawAddr = reinterpret_cast<uintptr_t>(hSamp) + 0x1E0E0;
     else if (ver == SampVersion::R5)
         poolDrawAddr = reinterpret_cast<uintptr_t>(hSamp) + 0x1E830;
+    else if (ver == SampVersion::DL)
+        poolDrawAddr = reinterpret_cast<uintptr_t>(hSamp) + 0x1E2F0;
     else
         return;
 
@@ -1483,6 +1493,10 @@ void SampUtils::GetAndSuppressServerClock(bool suppress, std::string& outTime, s
             netGamePtrOffset = 0x26EB94;
             poolsOffset = 0x3DE;
             break;
+        case SampVersion::DL:
+            netGamePtrOffset = 0x2ACA24;
+            poolsOffset = 0x3DE;
+            break;
         default:
             break;
         }
@@ -1714,6 +1728,10 @@ bool SampUtils::RegisterChatCommand(const char* cmdName, void(__cdecl* pFunc)(co
         inputPtrOffset = 0x26EB84;
         addCmdOffset = 0x69770;
         break;
+    case SampVersion::DL:
+        inputPtrOffset = 0x2ACA14;
+        addCmdOffset = 0x691B0;
+        break;
     default:
         return sendHooked;
     }
@@ -1760,7 +1778,7 @@ bool SampUtils::AddChatMessage(const char* message, DWORD color)
         break;
     case SampVersion::DL:
         chatPtrOffset = 0x2ACA10;
-        addMessageOffset = 0x67B50;
+        addMessageOffset = 0x67BE0;
         break;
     default:
         break;
@@ -1832,6 +1850,11 @@ void SampUtils::ToggleCursor(bool bShow)
         gamePtrOffset = 0x26EBAC;
         toggleCursorOffset = 0xA06F0;
         unlockCamOffset = 0xA05D0;
+        break;
+    case SampVersion::DL:
+        gamePtrOffset = 0x2ACA3C;
+        toggleCursorOffset = 0xA0530;
+        unlockCamOffset = 0xA0410;
         break;
     default:
         return;

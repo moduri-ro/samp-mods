@@ -6,6 +6,7 @@ class MapOverlay
 {
 public:
     static void Initialize();
+    static void OnLostDevice();
     static void Shutdown();
     static void Render();
     static bool IsActive();

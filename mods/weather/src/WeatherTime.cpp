@@ -107,7 +107,7 @@ namespace
         case SampVersion::R3: chatPtrOff = 0x26E8C8; addMsgOff = 0x679F0; break;
         case SampVersion::R4: chatPtrOff = 0x26EA08; addMsgOff = 0x68130; break;
         case SampVersion::R5: chatPtrOff = 0x26EB80; addMsgOff = 0x68170; break;
-        case SampVersion::DL: chatPtrOff = 0x2ACA10; addMsgOff = 0x67B50; break;
+        case SampVersion::DL: chatPtrOff = 0x2ACA10; addMsgOff = 0x67BE0; break;
         default: return;
         }
 

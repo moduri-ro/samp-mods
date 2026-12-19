@@ -145,9 +145,11 @@ namespace
             };
             break;
         case SampVersion::DL:
-            g_offsets.pDialogPtr = 0x2AC9E0;
-            g_offsets.fnDialogShow = 0x6FA50;
-            g_offsets.fnDialogClose = 0x700D0;
+            g_offsets = {
+                0x2AC9E0, 0x2ACA14, 0x2AC9DC, 0x2ACA3C,
+                0x691B0, 0x69340, 0xA0530, 0xA0410,
+                0x6F2D0, 0x6FA50, 0x700D0, 0x6F2A0, 0
+            };
             break;
         default:
             break;
@@ -544,7 +546,7 @@ bool SampUtils::AddChatMessage(const char* message, DWORD color)
         break;
     case SampVersion::DL:
         chatPtrOffset = 0x2ACA10;
-        addMessageOffset = 0x67B50;
+        addMessageOffset = 0x67BE0;
         break;
     default:
         break;

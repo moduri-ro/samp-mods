@@ -81,6 +81,10 @@ bool SampUtils::IsInputActive()
         inputPtrOffset = 0x26EB84;
         dialogPtrOffset = 0x26EB50;
         break;
+    case SampVersion::DL:
+        inputPtrOffset = 0x2ACA14;
+        dialogPtrOffset = 0x2AC9E0;
+        break;
     default:
         return false;
     }
@@ -168,6 +172,10 @@ bool SampUtils::RegisterChatCommand(const char* cmdName, void(__cdecl* pFunc)(co
         inputPtrOffset = 0x26EB84;
         addCmdOffset = 0x69770;
         break;
+    case SampVersion::DL:
+        inputPtrOffset = 0x2ACA14;
+        addCmdOffset = 0x691B0;
+        break;
     default:
         return false;
     }
@@ -228,6 +236,11 @@ void SampUtils::ToggleCursor(bool bShow)
         gamePtrOffset = 0x26EBAC;
         toggleCursorOffset = 0xA06F0;
         unlockCamOffset = 0xA05D0;
+        break;
+    case SampVersion::DL:
+        gamePtrOffset = 0x2ACA3C;
+        toggleCursorOffset = 0xA0530;
+        unlockCamOffset = 0xA0410;
         break;
     default:
         return;
@@ -293,7 +306,7 @@ bool SampUtils::AddChatMessage(const char* message, DWORD color)
         break;
     case SampVersion::DL:
         chatPtrOffset = 0x2ACA10;
-        addMessageOffset = 0x67B50;
+        addMessageOffset = 0x67BE0;
         break;
     default:
         break;
@@ -385,6 +398,11 @@ void SampUtils::GetGangZones(std::vector<SampGangZoneInfo>& outZones)
         netGamePtrOffset = 0x26EB94;
         poolsOffset = 0x3DE;
         gangZonePoolOffset = 0x14;
+        break;
+    case SampVersion::DL:
+        netGamePtrOffset = 0x2ACA24;
+        poolsOffset = 0x3DE;
+        gangZonePoolOffset = 0x18;
         break;
     default:
         return;

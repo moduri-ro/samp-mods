@@ -1,4 +1,4 @@
-#include "MapOverlay.h"
+﻿#include "MapOverlay.h"
 #include "../../../shared/MapStatus.h"
 #include "../../../shared/MapAssetDirectory.h"
 #include "Config.h"
@@ -33,6 +33,14 @@ namespace
     bool g_bBlipTxdChecked = false;
     IDirect3DTexture9* g_pDeIconTextures[64] = { nullptr };
     bool g_bDeIconChecked[64] = { false };
+    bool g_bCustomIconsDirChecked = false;
+    bool g_bHasCustomIconsDir = false;
+    IDirect3DDevice9* g_pTexDevice = nullptr;
+    IDirect3DDevice9* g_pLastSeenDevice = nullptr;
+    int g_stableDevFrames = 0;
+    int g_prewarmStage = 0;
+    int g_prewarmIconIdx = 1;
+    bool g_loggedActive = false;
     ID3DXFont* g_pGpsFont = nullptr;
     int g_gpsFontHeight = 0;
 
@@ -88,6 +96,45 @@ namespace
             return candidate;
 
         return "";
+    }
+
+    bool HasCustomIconsDir()
+    {
+        if (!g_bCustomIconsDirChecked)
+        {
+            g_bCustomIconsDirChecked = true;
+            auto isDir = [](const std::string& p) {
+                DWORD attr = GetFileAttributesA(p.c_str());
+                return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            };
+            std::string modDir = Config::GetModuleDir();
+            if (!modDir.empty() && (isDir(modDir + "icons") || isDir(modDir + "MapaPeM\\icons")))
+                g_bHasCustomIconsDir = true;
+            else
+            {
+                auto root = MapAssetDirectory::ForModule(nullptr);
+                if (isDir(std::string(root) + "MapaPeM\\icons") ||
+                    isDir(std::string(root) + "The-Definitive-UI.SA\\icons") ||
+                    isDir(std::string(root) + "resource\\mapa_pe_m\\icons") ||
+                    isDir(std::string(root) + "moonloader\\resource\\mapa_pe_m\\icons") ||
+                    isDir(std::string(root) + "icons"))
+                {
+                    g_bHasCustomIconsDir = true;
+                }
+            }
+        }
+        return g_bHasCustomIconsDir;
+    }
+
+    void EnsureBlipTxdLoaded()
+    {
+        if (!g_bBlipTxdChecked)
+        {
+            g_bBlipTxdChecked = true;
+            std::string txdPath = FindAssetPath("blip.txd");
+            if (!txdPath.empty())
+                g_pBlipTxd = CFileLoader::LoadTexDictionary(txdPath.c_str());
+        }
     }
 
     IDirect3DTexture9* RwTextureToD3D9(IDirect3DDevice9* pDevice, RwTexture* rwTex)
@@ -186,7 +233,7 @@ namespace
             return nullptr;
 
         // 1. Check custom PNG override in MapaPeM\icons\<id>.png or resource\mapa_pe_m\icons\<id>.png
-        if (!g_bCustomIconChecked[spriteId])
+        if (HasCustomIconsDir() && !g_bCustomIconChecked[spriteId])
         {
             g_bCustomIconChecked[spriteId] = true;
             char relPath[64];
@@ -194,22 +241,17 @@ namespace
             std::string fullPath = FindAssetPath(relPath);
             if (!fullPath.empty())
             {
-                D3DXCreateTextureFromFileA(pDevice, fullPath.c_str(), &g_pCustomIconTextures[spriteId]);
+                D3DXCreateTextureFromFileExA(pDevice, fullPath.c_str(),
+                    D3DX_DEFAULT_NONPOW2, D3DX_DEFAULT_NONPOW2, 1, 0,
+                    D3DFMT_FROM_FILE, D3DPOOL_MANAGED, D3DX_FILTER_NONE, D3DX_FILTER_NONE,
+                    0, nullptr, nullptr, &g_pCustomIconTextures[spriteId]);
             }
         }
         if (g_pCustomIconTextures[spriteId])
             return g_pCustomIconTextures[spriteId];
 
         // 2. Check HD Definitive Edition blip.txd (MapaPeM\blip.txd or The-Definitive-UI.SA\blip.txd)
-        if (!g_bBlipTxdChecked)
-        {
-            g_bBlipTxdChecked = true;
-            std::string txdPath = FindAssetPath("blip.txd");
-            if (!txdPath.empty())
-            {
-                g_pBlipTxd = CFileLoader::LoadTexDictionary(txdPath.c_str());
-            }
-        }
+        EnsureBlipTxdLoaded();
         if (g_pBlipTxd)
         {
             if (!g_bDeIconChecked[spriteId])
@@ -400,10 +442,26 @@ void MapOverlay::Initialize()
 static IDirect3DStateBlock9* s_pOverlaySB = nullptr;
 static IDirect3DDevice9*     s_overlaySbDev = nullptr;
 
-void MapOverlay::Shutdown()
+void MapOverlay::OnLostDevice()
 {
     if (s_pOverlaySB) { s_pOverlaySB->Release(); s_pOverlaySB = nullptr; }
     s_overlaySbDev = nullptr;
+    if (g_pGpsFont)
+    {
+        g_pGpsFont->Release();
+        g_pGpsFont = nullptr;
+    }
+    g_gpsFontHeight = 0;
+}
+
+void MapOverlay::Shutdown()
+{
+    OnLostDevice();
+    g_pTexDevice = nullptr;
+    g_prewarmStage = 0;
+    g_prewarmIconIdx = 1;
+    g_bCustomIconsDirChecked = false;
+    g_bHasCustomIconsDir = false;
     if (g_pMapTexture) { g_pMapTexture->Release(); g_pMapTexture = nullptr; }
     if (g_pPlayerTexture) { g_pPlayerTexture->Release(); g_pPlayerTexture = nullptr; }
     if (g_pMarkerTexture) { g_pMarkerTexture->Release(); g_pMarkerTexture = nullptr; }
@@ -428,12 +486,6 @@ void MapOverlay::Shutdown()
         g_pBlipTxd = nullptr;
     }
     g_bBlipTxdChecked = false;
-    if (g_pGpsFont)
-    {
-        g_pGpsFont->Release();
-        g_pGpsFont = nullptr;
-    }
-    g_gpsFontHeight = 0;
 }
 
 extern "C" __declspec(dllexport) int Moduri_GetMapStyle()
@@ -491,6 +543,10 @@ void MapOverlay::EnsureTextures(IDirect3DDevice9* pDevice)
     if (!pDevice)
         return;
 
+    if (g_pTexDevice && g_pTexDevice != pDevice)
+        Shutdown();
+    g_pTexDevice = pDevice;
+
     if (!g_pMapTexture)
     {
         const int style = Config::GetMapStyle();
@@ -509,7 +565,13 @@ void MapOverlay::EnsureTextures(IDirect3DDevice9* pDevice)
             mapPath = FindAssetPath("map.png");
 
         HRESULT hr = mapPath.empty() ? HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) :
-            D3DXCreateTextureFromFileA(pDevice, mapPath.c_str(), &g_pMapTexture);
+            D3DXCreateTextureFromFileExA(pDevice, mapPath.c_str(),
+                D3DX_DEFAULT_NONPOW2, D3DX_DEFAULT_NONPOW2, 3, 0,
+                D3DFMT_FROM_FILE, D3DPOOL_MANAGED,
+                D3DX_FILTER_LINEAR, D3DX_FILTER_LINEAR,
+                0, nullptr, nullptr, &g_pMapTexture);
+        if (g_pMapTexture)
+            g_pMapTexture->PreLoad();
         MapStatus::Asset(mapPath.empty() ? "png-missing" : g_pMapTexture ?
             (fallback ? "fallback-map.png" : "png") : "texture-failed", style,-1,hr);
     }
@@ -517,15 +579,21 @@ void MapOverlay::EnsureTextures(IDirect3DDevice9* pDevice)
     if (!g_pPlayerTexture)
     {
         std::string plaPath = FindAssetPath("pla.png");
-        if (!plaPath.empty())
-            D3DXCreateTextureFromFileA(pDevice, plaPath.c_str(), &g_pPlayerTexture);
+        if (!plaPath.empty() && SUCCEEDED(D3DXCreateTextureFromFileExA(pDevice, plaPath.c_str(),
+                D3DX_DEFAULT_NONPOW2, D3DX_DEFAULT_NONPOW2, 1, 0,
+                D3DFMT_FROM_FILE, D3DPOOL_MANAGED, D3DX_FILTER_NONE, D3DX_FILTER_NONE,
+                0, nullptr, nullptr, &g_pPlayerTexture)) && g_pPlayerTexture)
+            g_pPlayerTexture->PreLoad();
     }
 
     if (!g_pMarkerTexture)
     {
         std::string markerPath = FindAssetPath("marker.png");
-        if (!markerPath.empty())
-            D3DXCreateTextureFromFileA(pDevice, markerPath.c_str(), &g_pMarkerTexture);
+        if (!markerPath.empty() && SUCCEEDED(D3DXCreateTextureFromFileExA(pDevice, markerPath.c_str(),
+                D3DX_DEFAULT_NONPOW2, D3DX_DEFAULT_NONPOW2, 1, 0,
+                D3DFMT_FROM_FILE, D3DPOOL_MANAGED, D3DX_FILTER_NONE, D3DX_FILTER_NONE,
+                0, nullptr, nullptr, &g_pMarkerTexture)) && g_pMarkerTexture)
+            g_pMarkerTexture->PreLoad();
     }
 }
 
@@ -628,16 +696,97 @@ void MapOverlay::DrawThickLine(IDirect3DDevice9* pDevice, float x0, float y0, fl
 
 void MapOverlay::Render()
 {
-    if (!IsActive())
-        return;
-    if (!g_pMapTexture) MapStatus::Stage("active");
-
     IDirect3DDevice9* pDevice = reinterpret_cast<IDirect3DDevice9*>(RwD3D9GetCurrentD3DDevice());
     if (!pDevice)
         return;
     HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
     if ((hwnd && IsIconic(hwnd)) || pDevice->TestCooperativeLevel() != D3D_OK)
         return;
+
+    // If GTA/SA-MP recreated or wrapped the D3D9 device since initial load, drop stale
+    // textures immediately so prewarm runs on the active in-game device BEFORE M is pressed.
+    if (g_pTexDevice && g_pTexDevice != pDevice)
+        Shutdown();
+
+    if (pDevice != g_pLastSeenDevice)
+    {
+        g_pLastSeenDevice = pDevice;
+        g_stableDevFrames = 0;
+    }
+    else if (g_stableDevFrames < 30)
+    {
+        ++g_stableDevFrames;
+    }
+
+    // Prewarm map PNG, VRAM upload, state block, GPS font, and blip icons quietly over early frames
+    // once the in-game device has settled (avoids redundant startup decodes during device swaps).
+    if (g_prewarmStage < 4 && g_stableDevFrames >= 15 && !FrontEndMenuManager.m_bMenuActive && FindPlayerPed(0) != nullptr)
+    {
+        if (g_prewarmStage == 0)
+        {
+            EnsureTextures(pDevice);
+            g_prewarmStage = 1;
+        }
+        else if (g_prewarmStage == 1)
+        {
+            EnsureBlipTxdLoaded();
+            if (!s_pOverlaySB)
+            {
+                if (SUCCEEDED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pOverlaySB)) && s_pOverlaySB)
+                    s_overlaySbDev = pDevice;
+            }
+            D3DVIEWPORT9 vp{};
+            if (SUCCEEDED(pDevice->GetViewport(&vp)) && vp.Width > 0)
+                EnsureGpsFont(pDevice, static_cast<float>(vp.Width) / 1920.0f);
+            g_prewarmStage = 2;
+        }
+        else if (g_prewarmStage == 2)
+        {
+            int converted = 0;
+            while (g_prewarmIconIdx < 64 && converted < 8)
+            {
+                if (IDirect3DTexture9* tex = GetRadarIconTexture(pDevice, g_prewarmIconIdx++))
+                    tex->PreLoad();
+                ++converted;
+            }
+            if (g_prewarmIconIdx >= 64)
+                g_prewarmStage = 3;
+        }
+        else if (g_prewarmStage == 3)
+        {
+            // Force driver to commit the managed map texture to VRAM & JIT fixed-function FVF state
+            // via an invisible 1x1 alpha=0 quad, restoring all D3D9 + RenderWare state cleanly.
+            if (g_pMapTexture && s_pOverlaySB && s_overlaySbDev == pDevice)
+            {
+                s_pOverlaySB->Capture();
+                pDevice->SetPixelShader(nullptr);
+                pDevice->SetVertexShader(nullptr);
+                pDevice->SetRenderState(D3DRS_ZENABLE, FALSE);
+                pDevice->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+                pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+                pDevice->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+                pDevice->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+                pDevice->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+                pDevice->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+                DrawTexturedQuad(pDevice, g_pMapTexture, 0.0f, 0.0f, 1.0f, 1.0f, D3DCOLOR_ARGB(0, 255, 255, 255));
+                s_pOverlaySB->Apply();
+                *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
+                *reinterpret_cast<void**>(0x8E2444) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
+                *reinterpret_cast<void**>(0x8E2448) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
+                *reinterpret_cast<void**>(0x8E244C) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
+                *reinterpret_cast<void**>(0x8E2450) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
+            }
+            g_prewarmStage = 4;
+        }
+    }
+
+    if (!IsActive())
+        return;
+    if (!g_loggedActive)
+    {
+        g_loggedActive = true;
+        MapStatus::Stage("active");
+    }
 
     EnsureTextures(pDevice);
 

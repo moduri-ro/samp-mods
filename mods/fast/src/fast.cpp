@@ -438,8 +438,27 @@ static bool IsOnlyGameProcess()
     return alone;
 }
 
+static bool ClaimSampFontCleanupOnce()
+{
+    char evtName[64];
+    snprintf(evtName, sizeof(evtName), "Local\\ModuriSampFonts_%lu", GetCurrentProcessId());
+    HANDLE hEvt = CreateEventA(nullptr, TRUE, TRUE, evtName);
+    if (!hEvt) return true;
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        CloseHandle(hEvt);
+        return false;
+    }
+    return true;
+}
+
 static void ReleaseSampFonts()
 {
+    if (!ClaimSampFontCleanupOnce())
+    {
+        Log("[fast.asi] Font cleanup skipped: already released by another plugin.\n");
+        return;
+    }
     wchar_t path[MAX_PATH] = {};
     DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
     if (!len || len >= MAX_PATH) return;

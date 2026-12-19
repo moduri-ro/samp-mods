@@ -97,6 +97,10 @@ bool SampUtils::IsInputActive()
         inputPtrOffset = 0x26EB84;
         dialogPtrOffset = 0x26EB50;
         break;
+    case SampVersion::DL:
+        inputPtrOffset = 0x2ACA14;
+        dialogPtrOffset = 0x2AC9E0;
+        break;
     default:
         return false;
     }
@@ -195,6 +199,7 @@ static void InstallSendHook()
     case SampVersion::R3: sendOffset = 0x69190; break;
     case SampVersion::R4: sendOffset = 0x698A0; break;
     case SampVersion::R5: sendOffset = 0x69900; break;
+    case SampVersion::DL: sendOffset = 0x69340; break;
     default: return;
     }
 
@@ -273,6 +278,10 @@ void SampUtils::ProcessChatCommands()
         inputPtrOffset = 0x26EB84;
         addCmdOffset = 0x69770;
         break;
+    case SampVersion::DL:
+        inputPtrOffset = 0x2ACA14;
+        addCmdOffset = 0x691B0;
+        break;
     default:
         return;
     }
@@ -344,7 +353,7 @@ bool SampUtils::AddChatMessage(const char* message, DWORD color)
         break;
     case SampVersion::DL:
         chatPtrOffset = 0x2ACA10;
-        addMessageOffset = 0x67B50;
+        addMessageOffset = 0x67BE0;
         break;
     default:
         break;
@@ -416,6 +425,11 @@ void SampUtils::ToggleCursor(bool bShow)
         gamePtrOffset = 0x26EBAC;
         toggleCursorOffset = 0xA06F0;
         unlockCamOffset = 0xA05D0;
+        break;
+    case SampVersion::DL:
+        gamePtrOffset = 0x2ACA3C;
+        toggleCursorOffset = 0xA0530;
+        unlockCamOffset = 0xA0410;
         break;
     default:
         return;
@@ -968,8 +982,10 @@ void SampUtils::InstallTextDrawHooks()
         poolDrawAddr = reinterpret_cast<uintptr_t>(hSamp) + 0x1E0E0;
     else if (ver == SampVersion::R5)
         poolDrawAddr = reinterpret_cast<uintptr_t>(hSamp) + 0x1E830;
+    else if (ver == SampVersion::DL)
+        poolDrawAddr = reinterpret_cast<uintptr_t>(hSamp) + 0x1E2F0;
     else
-        poolDrawAddr = reinterpret_cast<uintptr_t>(hSamp) + 0x1AD40;
+        return;
 
     if (IsBadReadPtr(reinterpret_cast<void*>(poolDrawAddr), 64))
         return;
@@ -1178,6 +1194,12 @@ bool SampUtils::IsVehicleLocked(CVehicle* pVeh)
             vehPoolOffset = 0x00;
             chatPtrOffset = 0x26EB80;
             break;
+        case SampVersion::DL:
+            netGamePtrOffset = 0x2ACA24;
+            poolsOffset = 0x3DE;
+            vehPoolOffset = 0x0C;
+            chatPtrOffset = 0x2ACA10;
+            break;
         default:
             break;
         }
@@ -1332,6 +1354,11 @@ static bool ScanTextDrawPool(float* pOutOdo, bool* pOutLocked, int* pOutFuel = n
         netGamePtrOffset = 0x26EB94;
         poolsOffset = 0x3DE;
         preferredTdOffset = 0x1C;
+        break;
+    case SampVersion::DL:
+        netGamePtrOffset = 0x2ACA24;
+        poolsOffset = 0x3DE;
+        preferredTdOffset = 0x20;
         break;
     default:
         return false;

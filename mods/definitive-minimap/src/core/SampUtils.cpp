@@ -381,7 +381,7 @@ bool SampUtils::AddChatMessage(const char* message, DWORD color)
         break;
     case SampVersion::DL:
         chatPtrOffset = 0x2ACA10;
-        addMessageOffset = 0x67B50;
+        addMessageOffset = 0x67BE0;
         break;
     default:
         break;

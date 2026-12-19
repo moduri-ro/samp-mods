@@ -167,7 +167,7 @@ namespace
         case SampVersion::DL:
             g_offsets = {
                 0x2AC9E0, 0x2ACA14, 0x2AC9DC, 0x2ACA3C, 0x2ACA24,
-                0x69780, 0x69910, 0, 0,
+                0x691B0, 0x69340, 0, 0,
                 0, 0x6FA50, 0x700D0, 0, 0,
                 0x3DE, 0x08, 0xA1D0
             };
@@ -830,7 +830,7 @@ bool SampUtils::AddChatMessage(const char* message, DWORD color)
     case SampVersion::R4:
     case SampVersion::R4_2: chatPtrOffset = 0x26EA08; addMessageOffset = 0x68130; break;
     case SampVersion::R5: chatPtrOffset = 0x26EB80; addMessageOffset = 0x68170; break;
-    case SampVersion::DL: chatPtrOffset = 0x2ACA10; addMessageOffset = 0x67B50; break;
+    case SampVersion::DL: chatPtrOffset = 0x2ACA10; addMessageOffset = 0x67BE0; break;
     default: return false;
     }
 
@@ -1040,7 +1040,7 @@ ServerSessionInfo SampUtils::GetSessionInfo()
     const auto& cmd = GetCmdLineInfo();
 
     // Prefer the SA-MP launch nickname (-n) over CPlayerPool's live name so server-side
-    // SetPlayerName calls (clan tags like Player[Tag], admin/undercover names) never split
+    // SetPlayerName calls (clan tags like Tibi[V], admin/undercover names) never split
     // one account into duplicates or fail to match on the next login.
     info.nickname = !cmd.nick.empty() ? cmd.nick : ReadLiveLocalName();
 

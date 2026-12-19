@@ -179,7 +179,7 @@ bool SampUtils::RegisterChatCommand(const char* cmdName, void(__cdecl* pFunc)(co
         break;
     case SampVersion::DL:
         inputPtrOffset = 0x2ACA14;
-        addCmdOffset = 0x69780;
+        addCmdOffset = 0x691B0;
         break;
     default:
         return false;
@@ -230,7 +230,7 @@ static void ChatOffsets(SampVersion ver,uintptr_t& chatPtrOffset,uintptr_t& addM
         break;
     case SampVersion::DL:
         chatPtrOffset = 0x2ACA10;
-        addMessageOffset = 0x67B50;
+        addMessageOffset = 0x67BE0;
         break;
     default:
         break;

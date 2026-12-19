@@ -1,4 +1,4 @@
-#include "plugin.h"
+﻿#include "plugin.h"
 #include "../../../shared/MapStatus.h"
 #include "Config.h"
 #include "GpsPath.h"
@@ -29,7 +29,7 @@ public:
         };
 
         plugin::Events::d3dLostEvent += []() {
-            MapOverlay::Shutdown();
+            MapOverlay::OnLostDevice();
             SettingsMenu::Shutdown();
         };
     }
