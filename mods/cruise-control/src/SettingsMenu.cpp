@@ -425,6 +425,8 @@ namespace SettingsMenu
         auto& cfg = Cruise::g_cfg;
 
         const float pageWidth = colW * 2.f + colGap;
+        DrawTextStr(g_pSmallFont, "/run   Auto-run on foot for up to 30s. Press W to stop.", col1X, secLabelY,
+                    pageWidth, 20.f * uiScale, DT_LEFT | DT_VCENTER | DT_SINGLELINE, COL_MUTED);
         auto at = [&](int row){return rowsTopY + row * (btnH + gap);};
         auto toggle = [&](int row, const char* label, bool& value) {
             if (DrawToggleRow(pDevice,col1X,at(row),pageWidth,btnH,uiScale,label,value,mx,my,uiClicked)){

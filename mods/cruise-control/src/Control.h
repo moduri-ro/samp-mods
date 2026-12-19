@@ -1,5 +1,16 @@
 #pragma once
 namespace Cruise {
+// Consume held chat keys through key-up, including Enter/Esc on the closing frame.
+struct ChatGuard {
+    bool previous=false;
+    unsigned held=0;
+    bool update(bool chat,unsigned keys){
+        bool typing=chat||previous;
+        previous=chat;
+        held=typing ? keys : held & keys;
+        return typing;
+    }
+};
 enum class Action { Keep, Cancel, Arm, Engage };
 inline Action inputAction(bool active,bool pending,bool autoW,bool toggle,bool tap,bool released){
     if(toggle) return active ? Action::Cancel : Action::Engage;

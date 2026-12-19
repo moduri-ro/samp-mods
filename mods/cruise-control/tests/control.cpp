@@ -5,6 +5,13 @@ int main(){
     assert(demand(120,116,false)==255);
     assert(demand(120,122,false)==0);
     assert(demand(120,150,true)==255);
+    ChatGuard guard;
+    assert(guard.update(true,0));
+    assert(guard.update(true,24));
+    assert(guard.update(false,4));
+    assert(!guard.update(false,4) && guard.held==4);
+    assert(!guard.update(false,0) && !guard.held);
+    assert(!guard.update(false,16) && !guard.held);
     bool active=false;
     for(int i=0;i<6;++i){
         auto press=inputAction(active,false,true,false,true,false);

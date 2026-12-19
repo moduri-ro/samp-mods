@@ -19,7 +19,7 @@ class SampUtils
 public:
     static SampVersion GetSampVersion();
     static bool IsSampAvailable();
-    static bool IsInputActive();
+    static bool IsInputActive(bool* chatOnly = nullptr);
     static bool IsSampCursorActive();
     static bool IsScoreboardOpen();
     static std::string GetServerHostName();
