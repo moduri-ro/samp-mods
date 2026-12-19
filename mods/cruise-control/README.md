@@ -14,4 +14,4 @@ Install an ASI Loader and copy CruiseControl.asi and CruiseControl.ini beside gt
 
 Build Release for Win32 with PLUGIN_SDK_DIR set. Keep the sibling scoreboard/src directory for shared SA-MP and menu helpers. The control tests are in tests/control.cpp.
 
-[Download and installation](https://moduri.ro/cruise-control/en/)
+[Download and installation](https://moduri.ro/ccontrol/en/)
