@@ -2,7 +2,7 @@
 #include "SettingsMenu.h"
 #include "Config.h"
 #include "SampUtils.h"
-#include "../../../tools/shared/EmbeddedInterFont.h"
+#include "../../../../shared/EmbeddedInterFont.h"
 #include "MenuIcons.h"
 #include "ModuriNav.h"
 #include "ModuriWelcome.h"

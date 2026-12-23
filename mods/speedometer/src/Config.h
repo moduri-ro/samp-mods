@@ -18,8 +18,8 @@ public:
     static int GetUnit() { return 0; } // Always KM/H
     static void SetUnit(int) { s_unit = 0; Save(); }
 
-    static int GetStyle() { return s_style; } // 0 = Linear, 1 = GTA 6, 2 = Classic Analog, 3 = Racing Dial, 4 = Lime Arc, 5 = Minimal Arc, 6 = Linear Strip, 7 = Plain, 8 = Pulse (Default)
-    static void SetStyle(int v) { s_style = (v >= 0 && v <= 8) ? v : 8; Save(); }
+    static int GetStyle() { return s_style; } // 0 = Linear, 1 = GTA 6, 2 = Classic Analog, 3 = Racing Dial, 4 = Lime Arc, 5 = Minimal Arc, 6 = Linear Strip, 7 = Plain, 8 = Pulse, 9 = Digital Bold (Default)
+    static void SetStyle(int v) { s_style = (v >= 0 && v <= 9) ? v : 9; Save(); }
 
     static float GetScale() { return s_scale; }
     static void SetScale(float v) { s_scale = v; Save(); }

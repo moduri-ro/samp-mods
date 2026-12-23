@@ -7,6 +7,7 @@ namespace SettingsMenu
     void Open(float x = -1.0f, float y = -1.0f);
     void Close();
     bool IsOpen();
+    bool HasActiveToast();
     void Toggle();
     void ShowToast(const std::string& text, DWORD durationMs = 1000);
     void OnLostDevice();

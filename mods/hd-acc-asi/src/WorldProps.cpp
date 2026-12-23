@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 namespace
 {
@@ -143,7 +144,13 @@ namespace
     bool IsLikelyUserPtr(const void* p)
     {
         const uintptr_t v = reinterpret_cast<uintptr_t>(p);
-        return v >= 0x00010000u && v < 0x7FFF0000u;
+        // Large-address-aware GTA can return valid RenderWare objects above 2 GB.
+        static const uintptr_t upper = [] {
+            SYSTEM_INFO info{};
+            GetSystemInfo(&info);
+            return reinterpret_cast<uintptr_t>(info.lpMaximumApplicationAddress);
+        }();
+        return v >= 0x00010000u && v <= upper;
     }
 
     bool IsFxSystemAlive(void* pFx)
@@ -314,8 +321,8 @@ namespace
             const uint32_t rgba = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(data));
             *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(material) + 0x04) = rgba; // RpMaterial::color (RGBA)
             float* surf = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(material) + 0x0C); // RpMaterial::surfaceProps
-            surf[0] = 0.48f; // ambient (normal world prop level instead of 1.00 self-lit look)
-            surf[2] = 0.88f; // diffuse
+            surf[0] = 0.82f; // ambient (high snow bounce so shadowed side matches SnowTrails ground snow)
+            surf[2] = 1.00f; // diffuse
         }
         return material;
     }
@@ -829,8 +836,8 @@ namespace
         {
             if (IsLikelyUserPtr(m.pRwTex))
             {
-                if (m.pRwTex->raster && IsLikelyUserPtr(m.pRwTex->raster))
-                    m.pRwTex->raster->pD3DTex = nullptr;
+                // The raster owns the AddRef from loading. Keep it attached
+                // for RwRasterDestroy to release, even if materials outlive us.
                 reinterpret_cast<int (__cdecl*)(void*)>(0x007F3820)(m.pRwTex); // RwTextureDestroy
             }
             m.pRwTex = nullptr;
@@ -846,7 +853,7 @@ namespace
             g_lastSnowmanTint = 0;
     }
 
-    bool EnsureModelLoaded(int idx)
+    bool LoadPropModel(int idx)
     {
         if (idx < 0 || idx >= static_cast<int>(WorldPropType::Count))
             return false;
@@ -856,6 +863,10 @@ namespace
         if (m.attempted || !g_resolveAsset || !g_loadTex)
             return false;
         m.attempted = true;
+        MEMORYSTATUSEX available{};
+        available.dwLength = sizeof(available);
+        if (GlobalMemoryStatusEx(&available) && available.ullAvailVirtual < 128ull * 1024 * 1024)
+            return false;
 
         IDirect3DDevice9* pDev = *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28);
         if (!pDev || !IsLikelyUserPtr(pDev))
@@ -882,7 +893,6 @@ namespace
             16, 16, 32, rwFmt);
         if (!raster)
         {
-            UnloadModel(idx);
             return false;
         }
         if (raster->pD3DTex && IsLikelyUserPtr(raster->pD3DTex))
@@ -902,7 +912,6 @@ namespace
         if (!m.pRwTex)
         {
             reinterpret_cast<int (__cdecl*)(RwRasterPartial*)>(0x007FB020)(raster);
-            UnloadModel(idx);
             return false;
         }
         reinterpret_cast<void* (__cdecl*)(void*, const char*)>(0x007F38A0)(m.pRwTex, def.rwTexName);
@@ -912,7 +921,6 @@ namespace
         void* stream = reinterpret_cast<void* (__cdecl*)(int, int, void*)>(0x007ECEF0)(3 /*rwSTREAMMEMORY*/, 1 /*rwSTREAMREAD*/, &mem);
         if (!stream)
         {
-            UnloadModel(idx);
             return false;
         }
 
@@ -924,7 +932,6 @@ namespace
 
         if (!clump || !IsLikelyUserPtr(clump))
         {
-            UnloadModel(idx);
             return false;
         }
 
@@ -948,6 +955,24 @@ namespace
                 static_cast<unsigned>(m.glowPoints.size()));
         }
         return true;
+    }
+
+    bool EnsureModelLoaded(int idx)
+    {
+        auto& m = g_models[idx]; // RenderAll checks the prop type.
+        if (m.pClump) return true;
+        if (m.attempted) return false;
+        try {
+            if (LoadPropModel(idx)) return true;
+        } catch (const std::bad_alloc&) {
+            if (g_log) g_log("[HDacc] Allocation failed for %s\n", kPropDefs[idx].key);
+        }
+        // UnloadModel clears attempted for normal stream-out. On failure
+        // suppress every instance of this type until it leaves the area.
+        UnloadModel(idx);
+        m.attempted = true;
+        if (g_log) g_log("[HDacc] Skipping %s until stream-out or reset\n", kPropDefs[idx].key);
+        return false;
     }
 
     float FindGroundZSafe(float x, float y, float z)
@@ -993,9 +1018,12 @@ namespace WorldProps
         static bool  s_cachedWinter  = false;
         static char  s_extrasIni[MAX_PATH] = {};
         static char  s_mmIni[MAX_PATH]     = {};
+        typedef bool(__cdecl* GetDecorFn)();
+        static GetDecorFn s_getDecorFn = nullptr;
+        static bool       s_mmLookedUp = false;
 
         const DWORD now = GetTickCount();
-        if (s_lastCheckTick != 0 && (now - s_lastCheckTick) < 350u)
+        if (s_lastCheckTick != 0 && (now - s_lastCheckTick) < 1000u)
             return s_cachedWinter;
         s_lastCheckTick = now;
 
@@ -1019,19 +1047,16 @@ namespace WorldProps
             return false;
         }
 
-        bool decorOn = true;
-        if (HMODULE hMm = GetModuleHandleA("ModManager.asi"))
+        if (!s_mmLookedUp)
         {
-            typedef bool(__cdecl* GetDecorFn)();
-            if (auto fn = reinterpret_cast<GetDecorFn>(GetProcAddress(hMm, "Moduri_GetWinterDecorEnabled")))
-                decorOn = fn();
-            else
-                decorOn = ReadIniSectionBoolTrimmed(s_mmIni, "Season", "WinterDecor", true);
+            s_mmLookedUp = true;
+            if (HMODULE hMm = GetModuleHandleA("ModManager.asi"))
+                s_getDecorFn = reinterpret_cast<GetDecorFn>(GetProcAddress(hMm, "Moduri_GetWinterDecorEnabled"));
         }
-        else
-        {
-            decorOn = ReadIniSectionBoolTrimmed(s_mmIni, "Season", "WinterDecor", true);
-        }
+
+        const bool decorOn = s_getDecorFn
+            ? s_getDecorFn()
+            : ReadIniSectionBoolTrimmed(s_mmIni, "Season", "WinterDecor", true);
 
         s_cachedWinter = psWinter && decorOn;
         return s_cachedWinter;
@@ -1440,11 +1465,35 @@ namespace WorldProps
             return;
         }
 
+        static bool s_summerCleaned = false;
+        const bool winterOn = IsWinterActive();
+        if (!winterOn && !devModeActive)
+        {
+            bool anyNonWinter = false;
+            for (const auto& e : g_entries)
+            {
+                if (!e.winterOnly)
+                {
+                    anyNonWinter = true;
+                    break;
+                }
+            }
+            if (!anyNonWinter)
+            {
+                if (!s_summerCleaned)
+                {
+                    UnloadAllModels();
+                    s_summerCleaned = true;
+                }
+                return;
+            }
+        }
+        s_summerCleaned = false;
+
         float px = 0.0f, py = 0.0f, pz = 0.0f;
         if (!GetPlayerPosSafe(&px, &py, &pz, nullptr))
             return;
 
-        const bool winterOn = IsWinterActive();
         bool needModel[static_cast<int>(WorldPropType::Count)] = {};
 
         for (size_t i = 0; i < g_entries.size(); ++i)
@@ -1539,6 +1588,19 @@ namespace WorldProps
             if (distSq > 260.0f * 260.0f)
                 continue;
 
+            // Camera frustum culling (generous bounding sphere so tall trees / hanging stars never pop at edges)
+            if (hasCamView && !isSelected && !devModeActive)
+            {
+                const float vx = e.x * matView._11 + e.y * matView._21 + e.z * matView._31 + matView._41;
+                const float vy = e.x * matView._12 + e.y * matView._22 + e.z * matView._32 + matView._42;
+                const float vz = e.x * matView._13 + e.y * matView._23 + e.z * matView._33 + matView._43;
+                const float boundR = 12.0f * (e.scale > 1.0f ? e.scale : 1.0f);
+                if (vz < -boundR)
+                    continue;
+                if (vz > 0.0f && (fabsf(vx) > vz * 1.45f + boundR || fabsf(vy) > vz * 1.15f + boundR))
+                    continue;
+            }
+
             if (!EnsureModelLoaded(ti))
                 continue;
 
@@ -1571,9 +1633,9 @@ namespace WorldProps
             {
                 const uint8_t gameHour = *reinterpret_cast<const uint8_t*>(0x00B70153);
                 uint8_t val = 255;
-                if (gameHour >= 21 || gameHour <= 4)      { val = 92;  dirNightScale = 0.45f; }
-                else if (gameHour == 20 || gameHour == 5) { val = 115; dirNightScale = 0.55f; }
-                else if (gameHour == 19 || gameHour == 6) { val = 162; dirNightScale = 0.72f; }
+                if (gameHour >= 21 || gameHour <= 4)      { val = 132; dirNightScale = 0.62f; }
+                else if (gameHour == 20 || gameHour == 5) { val = 155; dirNightScale = 0.72f; }
+                else if (gameHour == 19 || gameHour == 6) { val = 195; dirNightScale = 0.84f; }
                 else                                      { val = 255; dirNightScale = 1.00f; }
 
                 const uint32_t tr = (val == 255) ? 255u : static_cast<uint32_t>(val * 92 / 100);

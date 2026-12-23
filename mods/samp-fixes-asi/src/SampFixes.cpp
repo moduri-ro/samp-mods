@@ -35,7 +35,10 @@ extern "C" __declspec(dllexport) const char* __stdcall samp_fixes_info()
 // ----------------------------------------------------------------------------
 HMODULE g_hSelf = nullptr;
 static HANDLE  g_hInitThread = nullptr;
-volatile LONG g_bShuttingDown = 0;
+static HANDLE  g_hHangWatchdogThread = nullptr;
+volatile LONG  g_bShuttingDown = 0;
+volatile LONG  g_mainLoopHeartbeat = 0;
+volatile DWORD g_mainThreadId = 0;
 
 char g_moduleDir[MAX_PATH] = {};
 char g_logPath[MAX_PATH]   = {};
@@ -67,6 +70,7 @@ bool g_bEnableRecon              = true;
 bool g_bCarSpeedFpsFix           = true;
 bool g_bInfiniteRun              = true;
 bool g_bMapZoomFix               = true;
+int  g_nDrawDistance             = 10;
 bool g_bPSBulletHolesConfigured  = false;
 bool g_bEnableLog                = false;
 
@@ -151,6 +155,7 @@ static void LoadConfig()
                 "WeaponsOnBack=1\n"
                 "BicycleLights=1\n"
                 "CarSpeedFpsFix=1\n"
+                "DrawDistance=10\n"
                 "DisableFrameLimiter=0\n"
                 "UnlockFpsLimit=1\n"
                 "FixVideoMode=1\n"
@@ -190,6 +195,14 @@ static void LoadConfig()
     g_bBicycleLights            = GetPrivateProfileIntA("VisualFix", "BicycleLights", 1, g_iniPath) != 0;
     g_bCarSpeedFpsFix           = GetPrivateProfileIntA("VisualFix", "CarSpeedFpsFix", 1, g_iniPath) != 0;
     g_bMapZoomFix               = GetPrivateProfileIntA("VisualFix", "MapZoomFix", 1, g_iniPath) != 0;
+    {
+        int rawDd = static_cast<int>(GetPrivateProfileIntA("VisualFix", "DrawDistance", 10, g_iniPath));
+        // Migrate legacy 1/2/3 preset indices to 0..100 percentage scale
+        if (rawDd == 1) rawDd = 10;
+        else if (rawDd == 2) rawDd = 35;
+        else if (rawDd == 3) rawDd = 100;
+        g_nDrawDistance = std::clamp(rawDd, 0, 100);
+    }
     g_bDisableFrameLimiter      = GetPrivateProfileIntA("VisualFix", "DisableFrameLimiter", 0, g_iniPath) != 0;
     g_bUnlockFpsLimit           = GetPrivateProfileIntA("VisualFix", "UnlockFpsLimit", 1, g_iniPath) != 0;
     g_bFixVideoMode             = GetPrivateProfileIntA("VisualFix", "FixVideoMode", 1, g_iniPath) != 0;
@@ -474,14 +487,23 @@ static bool ResolveSampOffsets(HMODULE hSamp)
         0x83, 0xFB, 0x10, 0x56, 0x8B, 0xF1, 0x0F, 0x8F, 0,0,0,0, 0x8B, 0x84
     };
     const uint8_t* mt = FindPattern(textStart, textSize, kMatTextPat, "xxxxxxxx????xx");
+    bool matchedMatTextPat = false;
     if (mt)
     {
         uint32_t candidate = *reinterpret_cast<const uint32_t*>(mt + 15);
         if (candidate >= 0x100 && candidate < g_offDummyD3D)
+        {
             g_offMatTex = candidate;
+            matchedMatTextPat = true;
+        }
     }
     if (g_offMatTex == 0)
         g_offMatTex = g_offDummyD3D - 0xEF4;
+    if (!matchedMatTextPat)
+    {
+        Log("[SampFixes] Warning: kMatTextPat did not match on %s; using fallback matTex=+0x%X\n",
+            GetSampVersionName(hSamp), g_offMatTex);
+    }
 
     const uint8_t* blankStr = FindBytesInModule(hSamp, reinterpret_cast<const uint8_t*>("blanktex"), 9);
     if (blankStr)
@@ -497,7 +519,7 @@ static bool ResolveSampOffsets(HMODULE hSamp)
         {
             const uint8_t* hit = FindPattern(cur, rem, pushPat, "xxxxxxxxxx");
             if (!hit) break;
-            for (int k = 10; k < 32; ++k)
+            for (int k = 10; k < 48; ++k)
             {
                 if (hit[k] == 0xA3) // mov [g_pBlankTex], eax
                 {
@@ -512,13 +534,14 @@ static bool ResolveSampOffsets(HMODULE hSamp)
         }
     }
 
-    Log("[SampFixes] SA-MP %s resolved: active=0x%p, curObj=0x%p, matTex=+0x%X, dummy=+0x%X, real=+0x%X, blank=0x%p\n",
+    Log("[SampFixes] SA-MP %s resolved: active=0x%p, curObj=0x%p, matTex=+0x%X, dummy=+0x%X, real=+0x%X, blankPtr=0x%p (val=0x%p)\n",
         GetSampVersionName(hSamp),
         g_pbIsRenderingSampObject,
         g_ppCurrentRenderingSampObject,
         g_offMatTex,
         g_offDummyD3D,
         g_offRealD3D,
+        g_ppBlankTex,
         g_ppBlankTex ? *g_ppBlankTex : nullptr);
 
     return true;
@@ -733,6 +756,289 @@ void FormatAddrModule(void* addr, char* outBuf, size_t outSize)
     snprintf(outBuf, outSize, "%p (%s+0x%X)", addr, modName, static_cast<unsigned>(rva));
 }
 
+struct ProcessMemCountersLite
+{
+    DWORD  cb;
+    DWORD  PageFaultCount;
+    SIZE_T PeakWorkingSetSize;
+    SIZE_T WorkingSetSize;
+    SIZE_T QuotaPeakPagedPoolUsage;
+    SIZE_T QuotaPagedPoolUsage;
+    SIZE_T QuotaPeakNonPagedPoolUsage;
+    SIZE_T QuotaNonPagedPoolUsage;
+    SIZE_T PagefileUsage;
+    SIZE_T PeakPagefileUsage;
+};
+
+static bool IsInterestingModAddr(uintptr_t val, char* outBuf, size_t outSz, bool* outIsCore = nullptr)
+{
+    if (outIsCore) *outIsCore = false;
+    if (val < 0x10000u || val > 0xFFFE0000u)
+        return false;
+    HMODULE hm = nullptr;
+    if (!GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(val), &hm) || !hm)
+        return false;
+
+    FormatAddrModule(reinterpret_cast<void*>(val), outBuf, outSz);
+    if (outIsCore)
+    {
+        char lower[160] = {};
+        for (size_t i = 0; i + 1 < sizeof(lower) && outBuf[i]; ++i)
+            lower[i] = (outBuf[i] >= 'A' && outBuf[i] <= 'Z') ? static_cast<char>(outBuf[i] + 32) : outBuf[i];
+        if (strstr(lower, ".asi") || strstr(lower, "nvd3dum") || strstr(lower, "d3d9.dll") ||
+            strstr(lower, "samp.dll") || strstr(lower, "gta_sa.exe") || strstr(lower, "atiumdag") ||
+            strstr(lower, "igdumd"))
+            *outIsCore = true;
+    }
+    return true;
+}
+
+static bool DumpThreadSnapshot(FILE* f, DWORD tid, const char* label, bool fullScan, bool onlyIfInteresting = false)
+{
+    if (!f || tid == 0 || tid == GetCurrentThreadId())
+        return false;
+
+    HANDLE hThread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
+    if (!hThread)
+        return false;
+
+    CONTEXT ctx = {};
+    ctx.ContextFlags = CONTEXT_FULL;
+    uintptr_t ebpChain[24] = {};
+    int ebpCount = 0;
+    uintptr_t stackVals[512] = {};
+    int stackRead = 0;
+    const int maxStackWords = fullScan ? 512 : 96;
+    bool gotCtx = false;
+
+    if (SuspendThread(hThread) != static_cast<DWORD>(-1))
+    {
+        if (GetThreadContext(hThread, &ctx))
+        {
+            gotCtx = true;
+            __try {
+                uintptr_t ebp = ctx.Ebp;
+                for (int d = 0; d < 24 && ebp >= 0x10000u && ebp < 0xFFFE0000u && (ebp & 3u) == 0; ++d)
+                {
+                    uintptr_t nxt = *reinterpret_cast<const uintptr_t*>(ebp);
+                    uintptr_t ret = *reinterpret_cast<const uintptr_t*>(ebp + 4);
+                    ebpChain[ebpCount++] = ret;
+                    if (nxt <= ebp || nxt - ebp > 0x20000u)
+                        break;
+                    ebp = nxt;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+
+            __try {
+                const uintptr_t* sp = reinterpret_cast<const uintptr_t*>(ctx.Esp);
+                for (int i = 0; i < maxStackWords; ++i)
+                {
+                    stackVals[i] = sp[i];
+                    stackRead = i + 1;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        ResumeThread(hThread);
+    }
+    CloseHandle(hThread);
+
+    if (!gotCtx)
+        return false;
+
+    char eipStr[160] = {};
+    bool eipCore = false;
+    bool eipValid = IsInterestingModAddr(ctx.Eip, eipStr, sizeof(eipStr), &eipCore);
+
+    if (onlyIfInteresting)
+    {
+        bool anyCore = eipCore;
+        char tmp[160] = {};
+        for (int d = 0; d < ebpCount && !anyCore; ++d)
+        {
+            bool c = false;
+            if (IsInterestingModAddr(ebpChain[d], tmp, sizeof(tmp), &c) && c)
+                anyCore = true;
+        }
+        for (int i = 0; i < stackRead && !anyCore; ++i)
+        {
+            bool c = false;
+            if (IsInterestingModAddr(stackVals[i], tmp, sizeof(tmp), &c) && c)
+                anyCore = true;
+        }
+        if (!anyCore)
+            return false;
+    }
+
+    fprintf(f, "\n--- %s (TID=%lu) ---\n", label, static_cast<unsigned long>(tid));
+    fprintf(f, "EIP: %s | ESP=%08X EBP=%08X EAX=%08X EBX=%08X ECX=%08X EDX=%08X ESI=%08X EDI=%08X\n",
+        eipValid ? eipStr : "?", ctx.Esp, ctx.Ebp, ctx.Eax, ctx.Ebx, ctx.Ecx, ctx.Edx, ctx.Esi, ctx.Edi);
+
+    if (ebpCount > 0)
+    {
+        fprintf(f, "EBP call chain:\n");
+        for (int d = 0; d < ebpCount; ++d)
+        {
+            char frameStr[160] = {};
+            if (IsInterestingModAddr(ebpChain[d], frameStr, sizeof(frameStr)))
+                fprintf(f, "  [%02d] %s\n", d, frameStr);
+            else
+                fprintf(f, "  [%02d] %08X\n", d, static_cast<unsigned>(ebpChain[d]));
+        }
+    }
+
+    fprintf(f, "Stack module hits:\n");
+    int shown = 0;
+    const int maxShown = fullScan ? 32 : 10;
+    for (int i = 0; i < stackRead && shown < maxShown; ++i)
+    {
+        char frameStr[160] = {};
+        bool isCore = false;
+        if (IsInterestingModAddr(stackVals[i], frameStr, sizeof(frameStr), &isCore))
+        {
+            if (fullScan || isCore)
+            {
+                fprintf(f, "  [ESP+%03X] %s\n", i * 4, frameStr);
+                ++shown;
+            }
+        }
+    }
+    return true;
+}
+
+static void WriteHangReport(DWORD stalledMs, LONG lastBeat)
+{
+    char hangPath[MAX_PATH] = {};
+    BuildGtaRootFilePath("moduri_hang.log", hangPath, sizeof(hangPath));
+    FILE* f = fopen(hangPath, "w");
+    if (!f)
+        return;
+
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+    fprintf(f, "=== MODURI.RO Hang / Freeze Report ===\n");
+    fprintf(f, "Time: %04u-%02u-%02u %02u:%02u:%02u | Stalled: %lu ms | Heartbeat: %ld\n",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+        static_cast<unsigned long>(stalledMs), static_cast<long>(lastBeat));
+
+    HMODULE hSamp = GetModuleHandleA("samp.dll");
+    fprintf(f, "SA-MP: %s\n", hSamp ? GetSampVersionName(hSamp) : "Not loaded");
+
+    // Memory stats (dynamic K32GetProcessMemoryInfo so zero extra link dependency)
+    using GetProcMemFn = BOOL(WINAPI*)(HANDLE, ProcessMemCountersLite*, DWORD);
+    auto fnGetMem = reinterpret_cast<GetProcMemFn>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32GetProcessMemoryInfo"));
+    if (fnGetMem)
+    {
+        ProcessMemCountersLite pmc = {};
+        pmc.cb = sizeof(pmc);
+        if (fnGetMem(GetCurrentProcess(), &pmc, sizeof(pmc)))
+        {
+            fprintf(f, "Memory: WS=%.1f MB | PeakWS=%.1f MB | Private=%.1f MB\n",
+                pmc.WorkingSetSize / (1024.0 * 1024.0),
+                pmc.PeakWorkingSetSize / (1024.0 * 1024.0),
+                pmc.PagefileUsage / (1024.0 * 1024.0));
+        }
+    }
+
+    __try {
+        HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+        uint8_t userPause = *reinterpret_cast<const uint8_t*>(0x00B7CB49);
+        uint8_t menuActive = *reinterpret_cast<const uint8_t*>(0x00BA67A4);
+        int32_t currArea = *reinterpret_cast<const int32_t*>(0x00B72914);
+        uint32_t frameCtr = *reinterpret_cast<const uint32_t*>(0x00B7CB4C);
+        const float* camPos = reinterpret_cast<const float*>(0x00B6F9CC);
+        fprintf(f, "State: hwnd=%p(vis=%d,min=%d,hung=%d) pause=%u menu=%u area=%d frame=%u cam=(%.1f, %.1f, %.1f)\n",
+            hwnd,
+            hwnd ? (IsWindowVisible(hwnd) ? 1 : 0) : -1,
+            hwnd ? (IsIconic(hwnd) ? 1 : 0) : -1,
+            hwnd ? (IsHungAppWindow(hwnd) ? 1 : 0) : -1,
+            static_cast<unsigned>(userPause), static_cast<unsigned>(menuActive),
+            currArea, frameCtr, camPos[0], camPos[1], camPos[2]);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+
+    DWORD mainTid = g_mainThreadId;
+    if (mainTid == 0)
+    {
+        __try {
+            HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+            if (hwnd)
+                mainTid = GetWindowThreadProcessId(hwnd, nullptr);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+
+    if (mainTid != 0)
+        DumpThreadSnapshot(f, mainTid, "Main Game Thread", true, false);
+
+    // Snapshot other threads touching D3D9 / NVIDIA / ProperShaders / .asi mods
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap != INVALID_HANDLE_VALUE)
+    {
+        const DWORD selfPid = GetCurrentProcessId();
+        const DWORD selfTid = GetCurrentThreadId();
+        THREADENTRY32 te = {};
+        te.dwSize = sizeof(te);
+        int dumpedWorkers = 0;
+        if (Thread32First(snap, &te))
+        {
+            do {
+                if (te.th32OwnerProcessID == selfPid && te.th32ThreadID != selfTid && te.th32ThreadID != mainTid)
+                {
+                    if (dumpedWorkers < 12 && DumpThreadSnapshot(f, te.th32ThreadID, "Worker/Driver Thread", false, true))
+                        ++dumpedWorkers;
+                }
+            } while (Thread32Next(snap, &te));
+        }
+        CloseHandle(snap);
+    }
+
+    fclose(f);
+    LogAlways("[SampFixes] Freeze detected (%lu ms) -> wrote %s\n",
+        static_cast<unsigned long>(stalledMs), hangPath);
+}
+
+static DWORD WINAPI HangWatchdogThread(LPVOID /*param*/)
+{
+    LONG lastBeat = 0;
+    DWORD lastMoveTick = GetTickCount();
+    bool dumpedThisStall = false;
+
+    while (!g_bShuttingDown)
+    {
+        Sleep(2000);
+        if (g_bShuttingDown)
+            break;
+
+        LONG curBeat = InterlockedCompareExchange(&g_mainLoopHeartbeat, 0, 0);
+        if (curBeat < 30)
+        {
+            lastBeat = curBeat;
+            lastMoveTick = GetTickCount();
+            continue;
+        }
+
+        if (curBeat != lastBeat)
+        {
+            lastBeat = curBeat;
+            lastMoveTick = GetTickCount();
+            dumpedThisStall = false;
+            continue;
+        }
+
+        DWORD stalledMs = GetTickCount() - lastMoveTick;
+        if (stalledMs >= 8000 && !dumpedThisStall)
+        {
+            dumpedThisStall = true;
+            WriteHangReport(stalledMs, lastBeat);
+        }
+    }
+    return 0;
+}
+
 static LONG WINAPI SampFixesCrashLogger(EXCEPTION_POINTERS* ep)
 {
     static volatile LONG s_inCrashLogger = 0;
@@ -774,7 +1080,7 @@ static LONG WINAPI SampFixesCrashLogger(EXCEPTION_POINTERS* ep)
                     for (int i = 0; i < 64 && shown < 12; ++i)
                     {
                         uintptr_t val = sp[i];
-                        if (val < 0x10000u || val > 0x7FFF0000u)
+                        if (val < 0x10000u || val > 0xFFFE0000u)
                             continue;
                         HMODULE hm = nullptr;
                         if (GetModuleHandleExA(
@@ -789,6 +1095,11 @@ static LONG WINAPI SampFixesCrashLogger(EXCEPTION_POINTERS* ep)
                     }
                 }
                 __except (EXCEPTION_EXECUTE_HANDLER) {}
+            }
+
+            if (g_mainThreadId != 0 && GetCurrentThreadId() != g_mainThreadId)
+            {
+                DumpThreadSnapshot(f, g_mainThreadId, "Main Game Thread (at crash time)", true, false);
             }
 
             fprintf(f, "\nLoaded .asi modules:\n");
@@ -927,6 +1238,16 @@ extern "C" __declspec(dllexport) void Moduri_SetInfiniteRunEnabled(bool enabled)
         WritePrivateProfileStringA("GameplayFix", "InfiniteRun", enabled ? "1" : "0", g_iniPath);
 }
 
+extern "C" __declspec(dllexport) int Moduri_GetDrawDistance()
+{
+    return g_nDrawDistance;
+}
+
+extern "C" __declspec(dllexport) void Moduri_SetDrawDistance(int percent)
+{
+    ApplyDrawDistancePercent(percent, true);
+}
+
 
 // ----------------------------------------------------------------------------
 // Initialization Thread & DllMain
@@ -935,6 +1256,8 @@ static DWORD WINAPI InitThread(LPVOID /*param*/)
 {
     // Always install lightweight crash reporter (writes <GTA_Root>\moduri_crash.log only on fatal crash)
     g_prevCrashFilter = SetUnhandledExceptionFilter(SampFixesCrashLogger);
+    if (!g_hHangWatchdogThread)
+        g_hHangWatchdogThread = CreateThread(nullptr, 0, HangWatchdogThread, nullptr, 0, nullptr);
 
     Log("[SampFixes] v1.0 loaded (dir=%s)\n", g_moduleDir);
     EnsureNvidiaThreadedOptDisabled();
@@ -1058,6 +1381,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID /*reserved*/)
         {
             CloseHandle(g_hInitThread);
             g_hInitThread = nullptr;
+        }
+        if (g_hHangWatchdogThread)
+        {
+            CloseHandle(g_hHangWatchdogThread);
+            g_hHangWatchdogThread = nullptr;
         }
     }
     return TRUE;

@@ -2,7 +2,7 @@
 #include "Config.h"
 #include "EnhancedGrass.h"
 #include "SampUtils.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include "ModuriNav.h"
 #include "MenuIcons.h"
 

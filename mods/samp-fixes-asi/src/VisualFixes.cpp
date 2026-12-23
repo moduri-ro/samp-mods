@@ -1109,8 +1109,301 @@ static void __cdecl Hook_CBulletTraces_Render()
 }
 
 
+// ----------------------------------------------------------------------------
+// Extended Static Map & Tree Draw Distance (Tree-Focused FPS-Optimized)
+//
+// Raises GTA SA's hardcoded 300.0m non-LOD cap across CRenderer (SetupEntityVisibility,
+// ScanWorld, RequestObjectsInFrustum/Direction), aggressively boosts trees/palms
+// (which have no LOD meshes) and LOD buildings while keeping non-LOD buildings modest
+// and skipping <80m micro-clutter (saving substantial CPU draw calls), and gently
+// extends exterior FarClip/FogStart while preserving Proper Shaders atmospheric fog.
+// Smooth 0..100% scale (live-switchable via /mods -> Draw distance or /dd).
+// ----------------------------------------------------------------------------
+static constexpr int kMaxTrackedDrawModels = 32768;
+static float   g_origModelDrawDist[kMaxTrackedDrawModels] = {};
+static uint8_t g_origModelDrawKind[kMaxTrackedDrawModels] = {}; // 0=untracked, 1=tree/palm, 2=non-lod map >=80m, 3=lod map
+static int     g_drawDistAppliedPct   = -1;
+static bool    g_drawDistWorldReady   = false;
+static bool    g_drawDistPatched      = false;
+
+static float   g_fDrawDistNonLodCap      = 300.0f;
+static float   g_fDrawDistExtraFarClip   = 0.0f;
+static float   g_fDrawDistExtraFogStart  = 0.0f;
+static void*   g_origCTimeCycleUpdate    = nullptr;
+
+struct DrawDistanceCurve
+{
+    float nonLodCap;
+    float treeMult;
+    float treeMinDist;
+    float mapObjMult;
+    float mapObjCap;
+    float lodMult;
+    float extraFarClip;
+    float extraFogStart;
+};
+
+static DrawDistanceCurve EvalDrawDistanceCurve(int percent)
+{
+    // Non-uniform anchor stops at 0%, 10%, 35%, 65%, 100%:
+    // 10% (Default) boosts trees/palms up to ~325m & LODs 1.35x while leaving non-LOD buildings
+    // at 1.00x and keeping ScanWorld almost identical to stock 300m -> virtually 0 FPS loss.
+    static constexpr int kStopPct[5] = { 0, 10, 35, 65, 100 };
+    static constexpr DrawDistanceCurve kStops[5] = {
+        // 0%: Off (Stock GTA SA)
+        { 300.0f, 1.00f,   0.0f, 1.00f, 300.0f, 1.00f,    0.0f,   0.0f },
+        // 10%: Low / Safe default (fuller trees/palms + LODs, ~0 FPS loss)
+        { 325.0f, 2.00f, 280.0f, 1.00f, 300.0f, 1.35f,  200.0f,  80.0f },
+        // 35%: Balanced (rich distant trees & skyline, light non-LOD building bump)
+        { 450.0f, 2.40f, 340.0f, 1.15f, 360.0f, 1.85f,  700.0f, 240.0f },
+        // 65%: High (dense forests across rivers/highways, strong city skyline)
+        { 580.0f, 2.90f, 440.0f, 1.30f, 420.0f, 2.50f, 1350.0f, 440.0f },
+        // 100%: Ultra (max tree/palm & skyline reach without exposing outer flat ocean edge)
+        { 750.0f, 3.40f, 560.0f, 1.50f, 490.0f, 3.30f, 2000.0f, 650.0f },
+    };
+
+    percent = std::clamp(percent, 0, 100);
+    if (percent == 0)   return kStops[0];
+    if (percent == 100) return kStops[4];
+
+    int idx = 0;
+    while (idx < 3 && percent > kStopPct[idx + 1])
+        ++idx;
+    const float t = static_cast<float>(percent - kStopPct[idx]) /
+                    static_cast<float>(kStopPct[idx + 1] - kStopPct[idx]);
+    const DrawDistanceCurve& a = kStops[idx];
+    const DrawDistanceCurve& b = kStops[idx + 1];
+    auto lerp = [t](float u, float v) { return u + (v - u) * t; };
+
+    return {
+        lerp(a.nonLodCap,     b.nonLodCap),
+        lerp(a.treeMult,      b.treeMult),
+        lerp(a.treeMinDist,   b.treeMinDist),
+        lerp(a.mapObjMult,    b.mapObjMult),
+        lerp(a.mapObjCap,     b.mapObjCap),
+        lerp(a.lodMult,       b.lodMult),
+        lerp(a.extraFarClip,  b.extraFarClip),
+        lerp(a.extraFogStart, b.extraFogStart),
+    };
+}
+
+const char* GetDrawDistanceLabel(int percent)
+{
+    percent = std::clamp(percent, 0, 100);
+    if (percent <= 0)  return "Off (Stock)";
+    if (percent <= 20) return "Low";
+    if (percent <= 50) return "Balanced";
+    if (percent <= 80) return "High";
+    return "Ultra";
+}
+
+static void PatchDrawDistanceRendererCapsOnce()
+{
+    if (g_drawDistPatched)
+        return;
+
+    static constexpr uintptr_t kRenderer300Sites[] = {
+        // CRenderer::SetupEntityVisibility (non-LOD 300m cap & fade range)
+        0x005545E6u, 0x00554600u, 0x0055462Au,
+        // CRenderer::ScanWorld (2D frustum sector scan radius for non-LOD entities)
+        0x00555172u, 0x00555198u, 0x005551BBu,
+        0x0055522Eu, 0x00555238u, 0x00555242u,
+        0x005552F4u, 0x005552FEu, 0x00555308u,
+        0x00555362u, 0x0055537Au, 0x00555388u,
+        // CRenderer::RequestObjectsInFrustum / RequestObjectsInDirection (streaming radius)
+        0x00555A95u, 0x00555AA3u, 0x00555AB1u,
+        0x00555AFBu, 0x00555B05u,
+        0x00555B1Cu, 0x00555B2Au, 0x00555B38u,
+        0x00555B82u, 0x00555B8Cu, 0x00555B9Au,
+    };
+
+    const uintptr_t newFloatPtr = reinterpret_cast<uintptr_t>(&g_fDrawDistNonLodCap);
+    int patched = 0;
+
+    for (uintptr_t site : kRenderer300Sites)
+    {
+        uintptr_t* operand = reinterpret_cast<uintptr_t*>(site + 2u);
+        if (*operand != 0x00858FD8u)
+            continue;
+
+        DWORD oldProt = 0;
+        if (VirtualProtect(operand, sizeof(uintptr_t), PAGE_EXECUTE_READWRITE, &oldProt))
+        {
+            *operand = newFloatPtr;
+            VirtualProtect(operand, sizeof(uintptr_t), oldProt, &oldProt);
+            ++patched;
+        }
+    }
+
+    g_drawDistPatched = (patched > 0);
+    Log("[SampFixes] DrawDistance: repointed %d/%d CRenderer 300m cap sites.\n",
+        patched, static_cast<int>(sizeof(kRenderer300Sites) / sizeof(kRenderer300Sites[0])));
+}
+
+static void ApplyModelDrawDistancesInternal(int percent)
+{
+    percent = std::clamp(percent, 0, 100);
+    const DrawDistanceCurve c = EvalDrawDistanceCurve(percent);
+
+    g_fDrawDistNonLodCap     = c.nonLodCap;
+    g_fDrawDistExtraFarClip  = c.extraFarClip;
+    g_fDrawDistExtraFogStart = c.extraFogStart;
+
+    __try
+    {
+        uint8_t** modelPtrs = *reinterpret_cast<uint8_t***>(0x0040CD67);
+        int modelCount = *reinterpret_cast<const int*>(0x0040CD58);
+        if (!IsValidGamePtr(modelPtrs) || modelCount <= 0)
+            return;
+        if (modelCount > kMaxTrackedDrawModels)
+            modelCount = kMaxTrackedDrawModels;
+
+        int updatedTrees = 0;
+        int updatedMap   = 0;
+        int updatedLod   = 0;
+
+        for (int i = 0; i < modelCount; ++i)
+        {
+            uint8_t* mi = modelPtrs[i];
+            if (!IsValidGamePtr(mi))
+                continue;
+
+            uint8_t kind = g_origModelDrawKind[i];
+            if (kind == 0)
+            {
+                void** vtbl = *reinterpret_cast<void***>(mi);
+                if (!IsValidGamePtr(vtbl) || !IsValidGamePtr(vtbl[4]))
+                    continue;
+
+                using GetModelTypeFn = int8_t(__thiscall*)(void*);
+                const int8_t mtype = reinterpret_cast<GetModelTypeFn>(vtbl[4])(mi);
+                // Only static map models (ATOMIC=1, TIME=3, LOD=8); never vehicles/peds/weapons/clumps
+                if (mtype != 1 && mtype != 3 && mtype != 8)
+                    continue;
+
+                const float origDist = *reinterpret_cast<const float*>(mi + 0x18);
+                if (!(origDist > 5.0f && origDist < 10000.0f))
+                    continue;
+
+                const uint16_t flags = *reinterpret_cast<const uint16_t*>(mi + 0x12);
+                const bool isLod = ((flags & 0x0020u) != 0) || (mtype == 8) || (origDist > 300.0f);
+                const uint8_t specialType = static_cast<uint8_t>((flags >> 11) & 0x0Fu); // 1=TREE, 2=PALM
+
+                if (isLod)
+                    kind = 3;
+                else if (specialType == 1 || specialType == 2)
+                    kind = 1;
+                else if (origDist >= 80.0f)
+                    kind = 2; // Skip <80m small props/fences/poles so distant draw calls stay low
+                else
+                    continue;
+
+                g_origModelDrawDist[i] = origDist;
+                g_origModelDrawKind[i] = kind;
+            }
+
+            const float orig = g_origModelDrawDist[i];
+            float target = orig;
+
+            if (percent > 0)
+            {
+                if (kind == 1) // Trees & palms (no LOD meshes -> push aggressively)
+                {
+                    target = (std::max)(orig * c.treeMult, c.treeMinDist);
+                    if (target > c.nonLodCap) target = c.nonLodCap;
+                    ++updatedTrees;
+                }
+                else if (kind == 2) // Non-LOD buildings (already have LOD meshes -> keep modest)
+                {
+                    target = orig * c.mapObjMult;
+                    if (target > c.mapObjCap) target = c.mapObjCap;
+                    if (target > c.nonLodCap) target = c.nonLodCap;
+                    ++updatedMap;
+                }
+                else if (kind == 3) // LOD buildings & distant mountains (Mount Chiliad, bridges, skyline)
+                {
+                    target = orig * c.lodMult;
+                    if (target > 6000.0f) target = 6000.0f;
+                    ++updatedLod;
+                }
+            }
+
+            *reinterpret_cast<float*>(mi + 0x18) = target;
+        }
+
+        g_drawDistAppliedPct = percent;
+        Log("[SampFixes] DrawDistance -> %d%% (%s): cap=%.0fm, mapCap=%.0fm, trees=%d, map=%d, lod=%d\n",
+            percent, GetDrawDistanceLabel(percent), c.nonLodCap, c.mapObjCap, updatedTrees, updatedMap, updatedLod);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+void ApplyDrawDistancePercent(int percent, bool saveToIni)
+{
+    percent = std::clamp(percent, 0, 100);
+    g_nDrawDistance = percent;
+
+    if (saveToIni && g_iniPath[0] != '\0')
+    {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d", percent);
+        WritePrivateProfileStringA("VisualFix", "DrawDistance", buf, g_iniPath);
+    }
+
+    if (g_drawDistWorldReady)
+    {
+        ApplyModelDrawDistancesInternal(percent);
+    }
+}
+
+typedef void(__cdecl* CTimeCycleUpdateFn)();
+static void __cdecl Hook_CTimeCycle_Update()
+{
+    if (g_origCTimeCycleUpdate)
+        reinterpret_cast<CTimeCycleUpdateFn>(g_origCTimeCycleUpdate)();
+
+    if (!g_drawDistWorldReady)
+    {
+        const bool gameLoaded = (*reinterpret_cast<const uint8_t*>(0x00BA6831) == 0);
+        if (gameLoaded)
+        {
+            using FindPlayerPedFn = void* (__cdecl*)(int);
+            if (reinterpret_cast<FindPlayerPedFn>(0x0056E210)(0) != nullptr)
+            {
+                g_drawDistWorldReady = true;
+                ApplyModelDrawDistancesInternal(g_nDrawDistance);
+            }
+        }
+    }
+    else if (g_drawDistAppliedPct != g_nDrawDistance)
+    {
+        ApplyModelDrawDistancesInternal(g_nDrawDistance);
+    }
+
+    // Gently extend exterior FarClip & FogStart while keeping Proper Shaders' atmospheric haze
+    if (g_nDrawDistance > 0 && *reinterpret_cast<const int*>(0x00B72914) == 0)
+    {
+        float& farClip  = *reinterpret_cast<float*>(0x00B7C4F0); // CTimeCycle::m_CurrentColours.m_fFarClip
+        float& fogStart = *reinterpret_cast<float*>(0x00B7C4F4); // CTimeCycle::m_CurrentColours.m_fFogStart
+        if (farClip > 100.0f && farClip < 3200.0f)
+        {
+            farClip = (std::min)(farClip + g_fDrawDistExtraFarClip, 3200.0f);
+            if (fogStart < farClip * 0.58f)
+                fogStart = (std::min)(fogStart + g_fDrawDistExtraFogStart, farClip * 0.58f);
+        }
+    }
+}
+
 void InstallVisualFixes()
 {
+    // Extended Static Map & Tree Draw Distance (live-switchable via /mods -> Draw distance or /dd)
+    PatchDrawDistanceRendererCapsOnce();
+    if (PatchRel32Call(reinterpret_cast<void*>(0x0053C0DA), &Hook_CTimeCycle_Update, &g_origCTimeCycleUpdate))
+        Log("[SampFixes] Patched CTimeCycle::Update call at 0x0053C0DA -> DrawDistance=%d%% (%s).\n",
+            g_nDrawDistance, GetDrawDistanceLabel(g_nDrawDistance));
+    else
+        Log("[SampFixes] WARN: Could not patch CTimeCycle::Update at 0x0053C0DA.\n");
+
     // CHud help box & vertical mouse sensitivity fix
     if (InstallJumpHook(reinterpret_cast<void*>(0x0058B6E0), &Hook_CHud_DrawHelpText, &g_origCHudDrawHelpText, 5))
         Log("[SampFixes] Hooked CHud::DrawHelpText at 0x0058B6E0 (tramp=%p).\n", g_origCHudDrawHelpText);

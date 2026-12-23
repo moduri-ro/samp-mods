@@ -11,7 +11,7 @@
 #include <algorithm>
 #include "Config.h"
 #include "SettingsMenu.h"
-#include "../../tools/shared/ModuriD3D9ResetHook.h"
+#include "../../../shared/ModuriD3D9ResetHook.h"
 
 // ============================================================================
 // Neon.asi by moduri.ro

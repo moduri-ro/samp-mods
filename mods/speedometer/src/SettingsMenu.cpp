@@ -34,7 +34,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // Compact dark theme palette tokens:
+    // MODURI.RO Compact Menu Tokens:
     constexpr DWORD COL_WIN_BG    = D3DCOLOR_ARGB(252, 14, 15, 22);     // #0B0B12 / #0E0F16 Window Bg
     constexpr DWORD COL_BTN       = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509 (--btn)
     constexpr DWORD COL_BTN_H     = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151F (--btn-h)
@@ -340,13 +340,20 @@ namespace
             return;
         }
 
-        const int style = std::clamp(Config::GetStyle(), 0, 8);
+        const int style = std::clamp(Config::GetStyle(), 0, 9);
         const char* unitStr = "KM/H";
         const char* spdValStr = "132";
         const float cx = x + w * 0.5f;
         const float cy = pvY + pvH * 0.5f;
 
-        if (style == 8)
+        if (style == 9)
+        {
+            const float pvS = 0.65f * s;
+            Speedometer::DrawDigitalBold(pDevice, cx - 96.0f * pvS, cy - 80.0f * pvS, pvS,
+                                         132, 78, 70, false, true, true, 12000.f,
+                                         pTitleFont, pSmallFont, pSmallFont, pSmallFont, pSmallFont);
+        }
+        else if (style == 8)
         {
             Speedometer::DrawPulse(pDevice, cx - 130*s, cy - 54*s, s, 132, 96, 68,
                                    true, true, true, 26721.f, pTitleFont, pSmallFont);
@@ -986,17 +993,18 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const bool lmbReleased = !lmbDown && s_lmbWasDown;
     s_lmbWasDown = lmbDown;
 
-    const int curStyle = std::clamp(Config::GetStyle(), 0, 8);
-    const char* sNames[9] = {
+    const int curStyle = std::clamp(Config::GetStyle(), 0, 9);
+    const char* sNames[10] = {
         "Style: Linear",
         "Style: GTA 6 Digital",
         "Style: Classic Analog",
         "Style: Racing Dial",
         "Style: Lime Arc",
-        "Style: Minimal Arc (Default)",
+        "Style: Minimal Arc",
         "Style: Linear Strip",
         "Style: Plain",
-        "Style: Pulse"
+        "Style: Pulse",
+        "Style: Digital Bold (Default)"
     };
 
     struct ModRailEntry { ModuriNav::ModuriTab tab; const char* name; int icon; };
@@ -1209,7 +1217,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 g_activeDropdown.y = c1y + btnH + 2.0f;
                 g_activeDropdown.w = pageWidth;
                 g_activeDropdown.selectedIdx = curStyle;
-                g_activeDropdown.items = { { sNames[0] }, { sNames[1] }, { sNames[2] }, { sNames[3] }, { sNames[4] }, { sNames[5] }, { sNames[6] }, { sNames[7] }, { sNames[8] } };
+                g_activeDropdown.items = { { sNames[0] }, { sNames[1] }, { sNames[2] }, { sNames[3] }, { sNames[4] }, { sNames[5] }, { sNames[6] }, { sNames[7] }, { sNames[8] }, { sNames[9] } };
             }
         }
         c1y += btnH + gap;

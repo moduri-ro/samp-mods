@@ -86,3 +86,13 @@ The handwritten credit is a fixed indentation at X 2015.8325, Y 766.8953 near gr
 
 ### Locating a rendering issue
 Use `/snowbank` or `/snowbank help` for the live XYZ, bank count and command guide. Repeat to close or wait 45 seconds. Use `/snowbank pos` to print XYZ and area in chat and append them to SnowTrails.log. Copy the line before restarting the game, since the log resets on startup.
+
+## Recording permanent tire/foot tracks (`/snowbank rec`)
+
+To add natural, permanent driven tire tracks (or footpaths) in selected locations:
+
+- **`/snowbank rec [10-100]`**: Start recording (default `30%` depth for weathered older road tracks; use `15-25` for subtle sidewalk footprints, `100` for deep fresh tracks). Recorded strokes automatically receive deterministic wind-drift fade-outs with zero pop-in. Drive naturally in any vehicle (or walk on foot), then type **`/snowbank rec`** again to save the stroke into `SnowTrails-tracks.bin`.
+- **`/snowbank rec undo`**: Remove the last recorded stroke.
+- **`/snowbank rec cancel`**: Discard the active recording without saving.
+- **`/snowbank rec clear`** / **`/snowbank rec status`**: Clear user strokes or inspect stroke/segment counts.
+Run `python embed-heights.py --bake-tracks "<path-to-recording>"` from this folder, then rebuild the resource script and plugin. Back up the loose recording outside the game folder to avoid loading it twice.

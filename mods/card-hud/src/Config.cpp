@@ -102,7 +102,7 @@ bool Config::Load()
     if (s_language < 0 || s_language > 1) s_language = 0;
 
     s_hudStyle = GetPrivateProfileIntA("Settings", "HudStyle", 3, path.c_str());
-    if (s_hudStyle < 0 || s_hudStyle > 3) s_hudStyle = 0;
+    if (s_hudStyle < 0 || s_hudStyle > 4) s_hudStyle = 0;
 
     s_minShowArmour = GetPrivateProfileIntA("Settings", "MinShowArmour", 1, path.c_str()) != 0;
     s_hpArmourBarMode = GetPrivateProfileIntA("Settings", "HpArmourBarMode", -1, path.c_str());
@@ -161,9 +161,9 @@ bool Config::Load()
     s_showStars = GetPrivateProfileIntA("Settings", "ShowStars", 1, path.c_str()) != 0;
     s_showWeapon = GetPrivateProfileIntA("Settings", "ShowWeapon", 1, path.c_str()) != 0;
 
-    const char* defaultScale = (s_hudStyle == 3) ? "1.52" : "1.20";
-    const char* defaultOffX = (s_hudStyle == 3) ? "18.0" : "38.0";
-    const char* defaultOffY = (s_hudStyle == 3) ? "12.0" : "24.0";
+    const char* defaultScale = (s_hudStyle == 3) ? "1.52" : ((s_hudStyle == 4) ? "1.00" : "1.20");
+    const char* defaultOffX = (s_hudStyle == 3) ? "18.0" : ((s_hudStyle == 4) ? "24.0" : "38.0");
+    const char* defaultOffY = (s_hudStyle == 3) ? "12.0" : ((s_hudStyle == 4) ? "18.0" : "24.0");
 
     GetPrivateProfileStringA("Settings", "Scale", defaultScale, buf, sizeof(buf), path.c_str());
     s_scale = static_cast<float>(atof(buf));

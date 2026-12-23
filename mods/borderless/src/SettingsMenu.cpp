@@ -9,7 +9,7 @@
 #include "ModuriWelcome.h"
 #include "SampUtils.h"
 #include "d3d9/device_hooks.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -483,7 +483,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float gap = 12.0f * uiScale;
     const float titleH = 48.0f * uiScale;
 
-    const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Borderless, 5);
+    const int minRows = (Config::GetMode() == 0) ? 7 : 5;
+    const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Borderless, minRows);
     const float winH =  22.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
 
     if (g_winPosX < 0.0f || g_winPosY < 0.0f || g_winPosX > screenW - 80.0f || g_winPosY > screenH - 80.0f)
@@ -707,6 +708,108 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         }
     }
     c1y += btnH + gap;
+
+    // Prominent warning when Fullscreen (Mode=0) is selected
+    if (Config::GetMode() == 0)
+    {
+        const char* warnHdr  = "WARNING: Fullscreen + Proper Shaders";
+        const char* warnBody = "The game may stop starting in Fullscreen (known Proper Shaders issue). Restart required to apply.\nIf it stops starting, edit this file and set Mode=1:";
+        const char* pathDir  = "modloader\\ASI mods (by moduri.ro)\\Borderless\\";
+        const char* pathFile = "Borderless.ini";
+        const char* pathVal  = "  ->  Mode=1";
+
+        const float padL = 16.0f * uiScale;
+        const float padR = 14.0f * uiScale;
+        const float innerW = pageWidth - padL - padR;
+        float bodyH = 42.0f * uiScale;
+        float dirW = 0.0f, fileW = 0.0f, valW = 0.0f, lineH = 20.0f * uiScale;
+        if (g_pSmallFont)
+        {
+            RECT rcCalc = { 0, 0, static_cast<LONG>(innerW), 0 };
+            ModuriNav::Text(g_pSmallFont, nullptr, warnBody, -1, &rcCalc, DT_CALCRECT | DT_LEFT | DT_TOP | DT_WORDBREAK, 0);
+            bodyH = static_cast<float>(rcCalc.bottom - rcCalc.top);
+
+            auto measureSingle = [&](const char* s, float& outW) {
+                RECT r = { 0, 0, 0, 0 };
+                g_pSmallFont->DrawTextA(nullptr, s, -1, &r, DT_CALCRECT | DT_SINGLELINE, 0);
+                outW = static_cast<float>(r.right - r.left);
+                lineH = (std::max)(lineH, static_cast<float>(r.bottom - r.top));
+            };
+            measureSingle(pathDir, dirW);
+            measureSingle(pathFile, fileW);
+            measureSingle(pathVal, valW);
+        }
+
+        const float pillPadX = 10.0f * uiScale;
+        const float pillPadY = 6.0f * uiScale;
+        const bool  twoLinePill = (dirW + fileW + valW > innerW - pillPadX * 2.0f);
+        const float pillH = twoLinePill ? (lineH * 2.0f + pillPadY * 2.0f + 2.0f * uiScale)
+                                        : (lineH + pillPadY * 2.0f);
+
+        const float hdrH  = 24.0f * uiScale;
+        const float cardH = (std::max)(112.0f * uiScale, 10.0f * uiScale + hdrH + 5.0f * uiScale + bodyH + 8.0f * uiScale + pillH + 12.0f * uiScale);
+        const float rad   = 3.0f * uiScale;
+
+        DrawUtils::DrawRoundedRect(pDevice, col1X, c1y, pageWidth, cardH, rad, D3DCOLOR_ARGB(220, 38, 16, 18));
+        DrawUtils::DrawRoundedBorder(pDevice, col1X, c1y, pageWidth, cardH, rad, 1.0f * uiScale, D3DCOLOR_ARGB(185, 245, 158, 11));
+        DrawUtils::DrawFilledBox(pDevice, col1X, c1y + 1.0f, 4.0f * uiScale, cardH - 2.0f, COL_RED);
+
+        if (g_pFont)
+        {
+            RECT rcHdr = {
+                static_cast<LONG>(col1X + padL),
+                static_cast<LONG>(c1y + 10.0f * uiScale),
+                static_cast<LONG>(col1X + pageWidth - padR),
+                static_cast<LONG>(c1y + 10.0f * uiScale + hdrH)
+            };
+            ModuriNav::Text(g_pFont, nullptr, warnHdr, -1, &rcHdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_AMBER);
+        }
+        const float bodyY = c1y + 10.0f * uiScale + hdrH + 5.0f * uiScale;
+        if (g_pSmallFont)
+        {
+            RECT rcBody = {
+                static_cast<LONG>(col1X + padL),
+                static_cast<LONG>(bodyY),
+                static_cast<LONG>(col1X + pageWidth - padR),
+                static_cast<LONG>(bodyY + bodyH + 4.0f * uiScale)
+            };
+            ModuriNav::Text(g_pSmallFont, nullptr, warnBody, -1, &rcBody, DT_LEFT | DT_TOP | DT_WORDBREAK, COL_TEXT);
+        }
+
+        // Highlighted path box with colored filename + Mode=1
+        const float pillX = col1X + padL;
+        const float pillY = bodyY + bodyH + 8.0f * uiScale;
+        DrawUtils::DrawRoundedRect(pDevice, pillX, pillY, innerW, pillH, 3.0f * uiScale, D3DCOLOR_ARGB(225, 12, 13, 20));
+        DrawUtils::DrawRoundedBorder(pDevice, pillX, pillY, innerW, pillH, 3.0f * uiScale, 1.0f * uiScale, D3DCOLOR_ARGB(90, 255, 255, 255));
+
+        if (g_pSmallFont)
+        {
+            const DWORD colFile = D3DCOLOR_ARGB(255, 56, 189, 248);  // #38BDF8 Bright sky blue for Borderless.ini
+            const float tx = pillX + pillPadX;
+            const float ty1 = pillY + pillPadY;
+
+            RECT rcDir = { static_cast<LONG>(tx), static_cast<LONG>(ty1), static_cast<LONG>(pillX + innerW - pillPadX), static_cast<LONG>(ty1 + lineH) };
+            g_pSmallFont->DrawTextA(nullptr, pathDir, -1, &rcDir, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT2);
+
+            if (!twoLinePill)
+            {
+                RECT rcFile = { static_cast<LONG>(tx + dirW), static_cast<LONG>(ty1), static_cast<LONG>(pillX + innerW), static_cast<LONG>(ty1 + lineH) };
+                g_pSmallFont->DrawTextA(nullptr, pathFile, -1, &rcFile, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, colFile);
+
+                RECT rcVal = { static_cast<LONG>(tx + dirW + fileW), static_cast<LONG>(ty1), static_cast<LONG>(pillX + innerW), static_cast<LONG>(ty1 + lineH) };
+                g_pSmallFont->DrawTextA(nullptr, pathVal, -1, &rcVal, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_GREEN);
+            }
+            else
+            {
+                const float ty2 = ty1 + lineH + 2.0f * uiScale;
+                RECT rcFile = { static_cast<LONG>(tx), static_cast<LONG>(ty2), static_cast<LONG>(pillX + innerW), static_cast<LONG>(ty2 + lineH) };
+                g_pSmallFont->DrawTextA(nullptr, pathFile, -1, &rcFile, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, colFile);
+
+                RECT rcVal = { static_cast<LONG>(tx + fileW), static_cast<LONG>(ty2), static_cast<LONG>(pillX + innerW), static_cast<LONG>(ty2 + lineH) };
+                g_pSmallFont->DrawTextA(nullptr, pathVal, -1, &rcVal, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_GREEN);
+            }
+        }
+    }
 
     // =========================================================================
     // 3. Column 2: Status / Restart Notice Card

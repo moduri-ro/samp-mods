@@ -283,6 +283,8 @@ bool RadarRenderer::Initialize(LPDIRECT3DDEVICE9 pDevice)
 
 void RadarRenderer::Shutdown()
 {
+    m_bMapRtValid = false;
+    m_bBlipsMergedInMapRt = false;
     ReleaseRadarStateBlock();
 
     if (m_pDraw)
@@ -1004,8 +1006,8 @@ void RadarRenderer::RenderRadarOverlays(float circleX, float circleY, float size
             }
         }
 
-        // Disc blips under border (The-Definitive-UI: border covers rim; orbit sprites stay after EndZone).
-        if (m_bSettingsPreview || GameState::ShouldDrawRadarMap())
+        // Disc blips under border (skipped when already merged into m_pRenderTarget).
+        if (!m_bBlipsMergedInMapRt && (m_bSettingsPreview || GameState::ShouldDrawRadarMap()))
         {
             LPDIRECT3DTEXTURE9 blipRt = GetBlipRenderTargetTexture();
             if (blipRt && (UsesCircularBlipRenderTarget() || m_bSettingsPreview))
@@ -1465,7 +1467,10 @@ void RadarRenderer::Render()
     if (rtW < 1) rtW = 1;
     if (rtH < 1) rtH = 1;
     if (m_pRenderTarget && (m_pRenderTarget->GetWidth() != rtW || m_pRenderTarget->GetHeight() != rtH))
+    {
         m_pRenderTarget->dxCreateRenderTarget(rtW, rtH);
+        m_bMapRtValid = false;
+    }
 
     UpdateDrawResources();
 
@@ -1476,13 +1481,79 @@ void RadarRenderer::Render()
             m_pMapChunkManager->EnsureStockChunks();
     }
 
-    if (m_pRenderTarget && m_pRenderTarget->GetSurface() && GameState::ShouldDrawRadarMap())
+    const bool drawMap = m_pRenderTarget && m_pRenderTarget->GetSurface() && GameState::ShouldDrawRadarMap();
+    // Keep disc blips in m_pBlipRenderTarget so they render at full 100% opacity above the
+    // semi-transparent map disc (circleColorA = 217) without punching alpha holes into m_pRenderTarget.
+    m_bBlipsMergedInMapRt = false;
+
+    if (drawMap)
     {
-        const LARGE_INTEGER tMap = MinimapPerfLog::Now();
-        if (m_pRenderTarget->dxSetRenderTarget(m_pRenderTarget->GetSurface()))
-            RenderRadarTargetContents(circleX, circleY, sizeX, sizeY);
-        m_pRenderTarget->dxSetRenderTarget(nullptr);
-        MinimapPerfLog::AddTicks(MinimapPerfLog::g_acc.mapRT, tMap);
+        const DWORD nowMs = GetTickCount();
+        const int styleKey =
+            (static_cast<int>(RadarConfig::GetMapStyle()) & 0xF) |
+            ((static_cast<int>(RadarConfig::GetRadarShape()) & 0xF) << 4) |
+            ((RadarConfig::GetRadar3D() ? 1 : 0) << 8) |
+            ((RadarConfig::GetShowGangZones() ? 1 : 0) << 9) |
+            ((RadarConfig::GetGps() ? 1 : 0) << 10) |
+            ((RadarConfig::GetDeIcons() ? 1 : 0) << 11) |
+            ((RadarConfig::GetCustomRadarTxd() ? 1 : 0) << 12);
+
+        float curX = 0.0f, curY = 0.0f, curYaw = 0.0f, curCamZ = 0.0f;
+        if (m_pCameraController)
+        {
+            const CameraController::CameraState& cs = m_pCameraController->GetState();
+            curX = cs.posX;
+            curY = cs.posY;
+            curYaw = cs.yaw;
+            float ox = 0.0f, oy = 0.0f;
+            D3DXVECTOR3 cPos, cRot;
+            m_pCameraController->GetCachedCalculations(ox, oy, cPos, cRot);
+            curCamZ = cPos.z;
+        }
+
+        const bool moved =
+            fabsf(curX - m_lastRtPosX) > 0.04f ||
+            fabsf(curY - m_lastRtPosY) > 0.04f ||
+            fabsf(curYaw - m_lastRtYaw) > 0.001f ||
+            fabsf(curCamZ - m_lastRtCamZ) > 0.04f;
+
+        const DWORD elapsed = nowMs - m_lastMapRtMs;
+        const bool needRtRebuild =
+            !m_bMapRtValid ||
+            m_bSettingsPreview ||
+            moved ||
+            (rtW != m_lastRtW) ||
+            (rtH != m_lastRtH) ||
+            (styleKey != m_lastRtStyleKey) ||
+            (elapsed >= 80u);
+
+        if (needRtRebuild)
+        {
+            const LARGE_INTEGER tMap = MinimapPerfLog::Now();
+            if (m_pRenderTarget->dxSetRenderTarget(m_pRenderTarget->GetSurface()))
+            {
+                RenderRadarTargetContents(circleX, circleY, sizeX, sizeY);
+                m_pRenderTarget->dxSetRenderTarget(nullptr);
+                m_bMapRtValid = true;
+                m_lastMapRtMs = nowMs;
+                m_lastRtW = rtW;
+                m_lastRtH = rtH;
+                m_lastRtStyleKey = styleKey;
+                m_lastRtPosX = curX;
+                m_lastRtPosY = curY;
+                m_lastRtYaw = curYaw;
+                m_lastRtCamZ = curCamZ;
+            }
+            else
+            {
+                m_pRenderTarget->dxSetRenderTarget(nullptr);
+            }
+            MinimapPerfLog::AddTicks(MinimapPerfLog::g_acc.mapRT, tMap);
+        }
+    }
+    else
+    {
+        m_bMapRtValid = false;
     }
 
     {

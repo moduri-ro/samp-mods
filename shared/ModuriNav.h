@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <unordered_map>
 #include <string>
+#include <vector>
 #include <tlhelp32.h>
 #include <d3d9.h>
 #include <d3dx9.h>
@@ -96,6 +97,23 @@ namespace ModuriNav
 
     inline HMODULE GetModModule(ModuriTab tab)
     {
+        const int idx = static_cast<int>(tab);
+        if (idx < 0 || idx >= static_cast<int>(ModuriTab::Count))
+            return NULL;
+
+        static HMODULE s_cache[static_cast<int>(ModuriTab::Count)] = {};
+        static DWORD   s_lastMissTick[static_cast<int>(ModuriTab::Count)] = {};
+        static uint8_t s_missCount[static_cast<int>(ModuriTab::Count)] = {};
+
+        if (s_cache[idx])
+            return s_cache[idx];
+
+        const DWORD now = GetTickCount();
+        // After 2 failed lookups spaced 5s apart, stop hitting GetModuleHandleA every frame
+        if (s_missCount[idx] >= 2 || (s_lastMissTick[idx] != 0 && (now - s_lastMissTick[idx]) < 5000u))
+            return NULL;
+
+        HMODULE h = NULL;
         if (tab == ModuriTab::Overwatch)
         {
             const char* owNames[] = {
@@ -106,63 +124,68 @@ namespace ModuriNav
             };
             for (const char* name : owNames)
             {
-                HMODULE h = GetModuleHandleA(name);
-                if (h) return h;
+                h = GetModuleHandleA(name);
+                if (h) break;
             }
-            return NULL;
         }
-
-        if (tab == ModuriTab::Fixes)
+        else if (tab == ModuriTab::Fixes)
         {
             const char* fixesNames[] = {
                 "PoliceLights.asi", "PoliceLights"
             };
             for (const char* name : fixesNames)
             {
-                HMODULE h = GetModuleHandleA(name);
-                if (h) return h;
+                h = GetModuleHandleA(name);
+                if (h) break;
             }
-            return NULL;
+        }
+        else
+        {
+            const char* namesWithExt[] = {
+                "CardHUD.asi",
+                "DefinitiveMinimap.asi",
+                "Speedometer.asi",
+                "MapaPeM.asi",
+                "overwatch.asi",
+                "Dialogs.asi",
+                "EnhancedGrass.asi",
+                "SampFixes.asi",
+                "Neon.asi",
+                "Borderless.asi",
+                "DamageInformer.asi",
+                "ModManager.asi",
+                "ModManager.asi",
+                "ModManager.asi"
+            };
+            const char* namesNoExt[] = {
+                "CardHUD",
+                "DefinitiveMinimap",
+                "Speedometer",
+                "MapaPeM",
+                "overwatch",
+                "Dialogs",
+                "EnhancedGrass",
+                "SampFixes",
+                "Neon",
+                "Borderless",
+                "DamageInformer",
+                "ModManager",
+                "ModManager",
+                "ModManager"
+            };
+            h = GetModuleHandleA(namesWithExt[idx]);
+            if (!h)
+                h = GetModuleHandleA(namesNoExt[idx]);
         }
 
-        const char* namesWithExt[] = {
-            "CardHUD.asi",
-            "DefinitiveMinimap.asi",
-            "Speedometer.asi",
-            "MapaPeM.asi",
-            "overwatch.asi",
-            "Dialogs.asi",
-            "EnhancedGrass.asi",
-            "SampFixes.asi",
-            "Neon.asi",
-            "Borderless.asi",
-            "DamageInformer.asi",
-            "ModManager.asi",
-            "ModManager.asi",
-            "ModManager.asi"
-        };
-        const char* namesNoExt[] = {
-            "CardHUD",
-            "DefinitiveMinimap",
-            "Speedometer",
-            "MapaPeM",
-            "overwatch",
-            "Dialogs",
-            "EnhancedGrass",
-            "SampFixes",
-            "Neon",
-            "Borderless",
-            "DamageInformer",
-            "ModManager",
-            "ModManager",
-            "ModManager"
-        };
-        int idx = static_cast<int>(tab);
-        if (idx < 0 || idx >= static_cast<int>(ModuriTab::Count))
-            return NULL;
-        HMODULE h = GetModuleHandleA(namesWithExt[idx]);
-        if (!h)
-            h = GetModuleHandleA(namesNoExt[idx]);
+        if (h)
+            s_cache[idx] = h;
+        else
+        {
+            s_lastMissTick[idx] = now ? now : 1u;
+            if (s_missCount[idx] < 255)
+                s_missCount[idx]++;
+        }
         return h;
     }
 
@@ -190,13 +213,19 @@ namespace ModuriNav
     {
         static constexpr int kMaxDyn = 16;
         static DynamicModEntry s_cache[kMaxDyn] = {};
-        static int   s_cacheCount = 0;
-        static DWORD s_lastScanTick = 0;
+        static int     s_cacheCount = 0;
+        static DWORD   s_lastScanTick = 0;
+        static uint8_t s_scanPasses = 0;
 
         const DWORD now = GetTickCount();
-        if (s_lastScanTick == 0 || (now - s_lastScanTick) > 2500)
+        // Scan once at first query, and once more 5s later for any late-initialized .asi plugins.
+        // Avoid calling CreateToolhelp32Snapshot every 2.5s forever on the main render thread.
+        const bool needScan = (s_scanPasses == 0) ||
+                              (s_scanPasses == 1 && (now - s_lastScanTick) >= 5000u);
+        if (needScan)
         {
-            s_lastScanTick = now;
+            s_lastScanTick = now ? now : 1u;
+            s_scanPasses++;
             s_cacheCount = 0;
 
             HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
@@ -328,7 +357,12 @@ namespace ModuriNav
 
     inline bool IsAnyMenuOpen(ModuriTab excludeMod = ModuriTab::Count)
     {
-        const char* checkProcs[] = {
+        typedef bool(*tIsOpen)();
+        static constexpr int kTabCount = static_cast<int>(ModuriTab::Count);
+        static HMODULE s_resolvedMod[kTabCount] = {};
+        static tIsOpen s_resolvedProc[kTabCount] = {};
+
+        static const char* const checkProcs[] = {
             "Moduri_IsHudSettingsOpen",
             "Moduri_IsMinimapSettingsOpen",
             "Moduri_IsSpeedoSettingsOpen",
@@ -344,20 +378,22 @@ namespace ModuriNav
             "Moduri_IsModManagerSettingsOpen",
             "Moduri_IsModManagerSettingsOpen"
         };
-        for (int i = 0; i < static_cast<int>(ModuriTab::Count); ++i)
+        for (int i = 0; i < kTabCount; ++i)
         {
             if (static_cast<ModuriTab>(i) == excludeMod || static_cast<ModuriTab>(i) == ModuriTab::LowFps || static_cast<ModuriTab>(i) == ModuriTab::FixesAntiAfk)
                 continue;
             HMODULE h = GetModModule(static_cast<ModuriTab>(i));
             if (h)
             {
-                typedef bool(*tIsOpen)();
-                tIsOpen pCheck = reinterpret_cast<tIsOpen>(GetProcAddress(h, checkProcs[i]));
-                if (!pCheck && static_cast<ModuriTab>(i) == ModuriTab::Fixes)
+                if (s_resolvedMod[i] != h)
                 {
-                    pCheck = reinterpret_cast<tIsOpen>(GetProcAddress(h, "Moduri_IsPoliceLightsSettingsOpen"));
+                    s_resolvedMod[i] = h;
+                    tIsOpen pCheck = reinterpret_cast<tIsOpen>(GetProcAddress(h, checkProcs[i]));
+                    if (!pCheck && static_cast<ModuriTab>(i) == ModuriTab::Fixes)
+                        pCheck = reinterpret_cast<tIsOpen>(GetProcAddress(h, "Moduri_IsPoliceLightsSettingsOpen"));
+                    s_resolvedProc[i] = pCheck;
                 }
-                if (pCheck && pCheck())
+                if (s_resolvedProc[i] && s_resolvedProc[i]())
                     return true;
             }
         }
@@ -634,9 +670,11 @@ namespace ModuriNav
             static IDirect3DDevice9* s_dev = nullptr;
             return s_dev;
         }
+        inline void ClearFontAtlases();
         inline void Shutdown()
         {
             NotifyMenuClosed();
+            ClearFontAtlases();
             if (BrandMarkTex()) { BrandMarkTex()->Release(); BrandMarkTex() = nullptr; }
             BrandMarkDev() = nullptr;
         }
@@ -751,15 +789,25 @@ namespace ModuriNav
         std::string s(path);
         return s.substr(0,s.find_last_of("\\/")+1)+"MenuLanguage.ini";
     }
+    inline bool& CachedRomanianVal(){ static bool v=false; return v; }
+    inline DWORD& CachedRomanianTick(){ static DWORD t=0; return t; }
     inline bool Romanian(){
-        char lang[8]={};
-        if(!GetEnvironmentVariableA("MODURI_UI_LANG",lang,sizeof lang)){
-            GetPrivateProfileStringA("Menu","Language","EN",lang,sizeof lang,Preferences().c_str());
-            SetEnvironmentVariableA("MODURI_UI_LANG",lang);
+        DWORD& lastTick=CachedRomanianTick();
+        const DWORD now=GetTickCount();
+        if(!lastTick || now-lastTick>=500){
+            lastTick=now?now:1;
+            char lang[8]={};
+            if(!GetEnvironmentVariableA("MODURI_UI_LANG",lang,sizeof lang)){
+                GetPrivateProfileStringA("Menu","Language","EN",lang,sizeof lang,Preferences().c_str());
+                SetEnvironmentVariableA("MODURI_UI_LANG",lang);
+            }
+            CachedRomanianVal()=_stricmp(lang,"EN")!=0;
         }
-        return _stricmp(lang,"EN")!=0;
+        return CachedRomanianVal();
     }
     inline void SetRomanian(bool ro){
+        CachedRomanianVal()=ro;
+        CachedRomanianTick()=GetTickCount()?GetTickCount():1;
         const char* lang=ro?"RO":"EN";
         SetEnvironmentVariableA("MODURI_UI_LANG",lang);
         WritePrivateProfileStringA("Menu","Language",lang,Preferences().c_str());
@@ -772,9 +820,353 @@ namespace ModuriNav
         auto it=labels.find(en);
         return it==labels.end()?en:it->second;
     }
+    namespace detail {
+        struct FastGlyph {
+            float u0, v0, u1, v1;
+            float w, h;
+            float advance;
+        };
+        struct FastFontAtlas {
+            IDirect3DDevice9* dev = nullptr;
+            IDirect3DTexture9* tex = nullptr;
+            int height = 0, weight = 0;
+            bool italic = false;
+            char face[32] = {};
+            float lineH = 16.f;
+            FastGlyph g[96] = {}; // ASCII 32..127
+        };
+        struct FastFontMapEntry { ID3DXFont* font = nullptr; int height = 0; int weight = 0; FastFontAtlas* atlas = nullptr; };
+
+        inline std::vector<FastFontAtlas*>& FontAtlases() { static std::vector<FastFontAtlas*> v; return v; }
+        inline std::vector<FastFontMapEntry>& FontMap() { static std::vector<FastFontMapEntry> v; return v; }
+
+        inline void ClearFontAtlases()
+        {
+            for (auto* a : FontAtlases())
+            {
+                if (a->tex) a->tex->Release();
+                delete a;
+            }
+            FontAtlases().clear();
+            FontMap().clear();
+        }
+
+        inline FastFontAtlas* GetOrBuildAtlas(ID3DXFont* f)
+        {
+            if (!f) return nullptr;
+            D3DXFONT_DESCA desc{};
+            if (FAILED(f->GetDescA(&desc))) return nullptr;
+
+            auto& fmap = FontMap();
+            for (auto& e : fmap)
+            {
+                if (e.font == f && e.height == desc.Height && e.weight == static_cast<int>(desc.Weight))
+                    return e.atlas;
+            }
+
+            IDirect3DDevice9* dev = nullptr;
+            if (FAILED(f->GetDevice(&dev)) || !dev) return nullptr;
+            dev->Release(); // we don't hold a refcount so device teardown never blocks
+
+            for (auto* a : FontAtlases())
+            {
+                if (a->dev == dev && a->height == desc.Height && a->weight == static_cast<int>(desc.Weight) &&
+                    a->italic == (desc.Italic != 0) && _stricmp(a->face, desc.FaceName) == 0)
+                {
+                    if (fmap.size() > 64) fmap.clear();
+                    fmap.push_back({ f, desc.Height, static_cast<int>(desc.Weight), a });
+                    return a;
+                }
+            }
+
+            // Build a single 512x512 D3DPOOL_MANAGED grayscale AA atlas for ASCII 32..126
+            constexpr int TW = 512, TH = 512;
+            HDC hdc = CreateCompatibleDC(nullptr);
+            if (!hdc) return nullptr;
+
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = TW;
+            bmi.bmiHeader.biHeight = -TH;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            HBITMAP hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (!hbm || !bits) { DeleteDC(hdc); return nullptr; }
+            HGDIOBJ oldBm = SelectObject(hdc, hbm);
+            memset(bits, 0, TW * TH * 4);
+
+            HFONT hFont = CreateFontA(
+                desc.Height, 0, 0, 0, static_cast<int>(desc.Weight),
+                desc.Italic ? TRUE : FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, desc.FaceName);
+            HGDIOBJ oldF = SelectObject(hdc, hFont);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(255, 255, 255));
+
+            TEXTMETRICA tm{};
+            GetTextMetricsA(hdc, &tm);
+            const int cellH = (std::max)(8, static_cast<int>(tm.tmHeight));
+
+            auto* atlas = new FastFontAtlas();
+            atlas->dev = dev;
+            atlas->height = desc.Height;
+            atlas->weight = static_cast<int>(desc.Weight);
+            atlas->italic = (desc.Italic != 0);
+            strncpy_s(atlas->face, desc.FaceName, _TRUNCATE);
+            atlas->lineH = static_cast<float>(cellH);
+
+            int penX = 2, penY = 2;
+            for (int c = 32; c <= 126; ++c)
+            {
+                char ch = static_cast<char>(c);
+                SIZE sz{};
+                GetTextExtentPoint32A(hdc, &ch, 1, &sz);
+                int cw = (std::max)(1, static_cast<int>(sz.cx));
+                int padW = cw + 4;
+                if (penX + padW + 2 >= TW)
+                {
+                    penX = 2;
+                    penY += cellH + 4;
+                }
+                if (penY + cellH + 2 >= TH)
+                    break;
+
+                TextOutA(hdc, penX + 1, penY, &ch, 1);
+
+                FastGlyph& gl = atlas->g[c - 32];
+                gl.u0 = static_cast<float>(penX) / static_cast<float>(TW);
+                gl.v0 = static_cast<float>(penY) / static_cast<float>(TH);
+                gl.u1 = static_cast<float>(penX + cw + 2) / static_cast<float>(TW);
+                gl.v1 = static_cast<float>(penY + cellH) / static_cast<float>(TH);
+                gl.w = static_cast<float>(cw + 2);
+                gl.h = static_cast<float>(cellH);
+                gl.advance = static_cast<float>(cw);
+
+                penX += padW + 2;
+            }
+            GdiFlush();
+
+            IDirect3DTexture9* tex = nullptr;
+            if (SUCCEEDED(dev->CreateTexture(TW, TH, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr)) && tex)
+            {
+                D3DLOCKED_RECT lr{};
+                if (SUCCEEDED(tex->LockRect(0, &lr, nullptr, 0)))
+                {
+                    const uint8_t* src = reinterpret_cast<const uint8_t*>(bits);
+                    for (int y = 0; y < TH; ++y)
+                    {
+                        const uint32_t* srow = reinterpret_cast<const uint32_t*>(src + y * TW * 4);
+                        uint32_t* drow = reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(lr.pBits) + y * lr.Pitch);
+                        for (int x = 0; x < TW; ++x)
+                        {
+                            // Grayscale luminance from GDI antialiased text -> alpha, white RGB for vertex color tinting
+                            const uint32_t px = srow[x];
+                            const uint32_t a = (px >> 16) & 0xFFu;
+                            drow[x] = (a << 24) | 0x00FFFFFFu;
+                        }
+                    }
+                    tex->UnlockRect(0);
+                }
+                atlas->tex = tex;
+            }
+
+            SelectObject(hdc, oldF);
+            SelectObject(hdc, oldBm);
+            DeleteObject(hFont);
+            DeleteObject(hbm);
+            DeleteDC(hdc);
+
+            if (!atlas->tex) { delete atlas; return nullptr; }
+            FontAtlases().push_back(atlas);
+            if (fmap.size() > 64) fmap.clear();
+            fmap.push_back({ f, desc.Height, static_cast<int>(desc.Weight), atlas });
+            return atlas;
+        }
+
+        inline float MeasureFastString(const FastFontAtlas* a, const char* s, int len)
+        {
+            float w = 0.f;
+            for (int i = 0; (len < 0 ? s[i] != '\0' : i < len); ++i)
+            {
+                unsigned char uc = static_cast<unsigned char>(s[i]);
+                if (uc >= 32 && uc <= 126) w += a->g[uc - 32].advance;
+            }
+            return w;
+        }
+
+        struct GlyphVtx { float x, y, z, rhw; DWORD col; float u, v; };
+        inline std::vector<GlyphVtx>& GlyphBatch() { static std::vector<GlyphVtx> b; return b; }
+
+        inline void AppendFastLine(std::vector<GlyphVtx>& out, const FastFontAtlas* a, const char* s, int len,
+                                   float x, float y, DWORD col, const RECT* clipRc)
+        {
+            float cx = floorf(x) - 0.5f;
+            const float cy = floorf(y) - 0.5f;
+            for (int i = 0; (len < 0 ? s[i] != '\0' : i < len); ++i)
+            {
+                unsigned char uc = static_cast<unsigned char>(s[i]);
+                if (uc < 32 || uc > 126) continue;
+                const FastGlyph& gl = a->g[uc - 32];
+                if (uc != 32)
+                {
+                    const float x0 = cx - 1.f, y0 = cy;
+                    const float x1 = x0 + gl.w, y1 = y0 + gl.h;
+                    if (!clipRc || (x1 >= clipRc->left && x0 <= clipRc->right && y1 >= clipRc->top && y0 <= clipRc->bottom))
+                    {
+                        out.push_back({ x0, y0, 0.f, 1.f, col, gl.u0, gl.v0 });
+                        out.push_back({ x1, y0, 0.f, 1.f, col, gl.u1, gl.v0 });
+                        out.push_back({ x0, y1, 0.f, 1.f, col, gl.u0, gl.v1 });
+                        out.push_back({ x1, y0, 0.f, 1.f, col, gl.u1, gl.v0 });
+                        out.push_back({ x1, y1, 0.f, 1.f, col, gl.u1, gl.v1 });
+                        out.push_back({ x0, y1, 0.f, 1.f, col, gl.u0, gl.v1 });
+                    }
+                }
+                cx += gl.advance;
+            }
+        }
+
+        inline void EmitFastTextToBatch(std::vector<GlyphVtx>& out, const FastFontAtlas* a,
+                                        const char* s, int len, const RECT& r, DWORD flags, DWORD col)
+        {
+            const bool doClip = ((flags & DT_NOCLIP) == 0);
+            const RECT* clipRc = doClip ? &r : nullptr;
+            const float boxW = static_cast<float>(r.right - r.left);
+            const float boxH = static_cast<float>(r.bottom - r.top);
+
+            if (flags & DT_WORDBREAK)
+            {
+                const int n = (len >= 0) ? len : static_cast<int>(strlen(s));
+                float y = static_cast<float>(r.top);
+                int pos = 0;
+                while (pos < n)
+                {
+                    while (pos < n && s[pos] == ' ') ++pos;
+                    if (pos >= n) break;
+                    int lineStart = pos, lastFit = pos;
+                    float curW = 0.f;
+                    while (pos < n)
+                    {
+                        if (s[pos] == '\n') { lastFit = pos; ++pos; break; }
+                        int wStart = pos;
+                        while (pos < n && s[pos] != ' ' && s[pos] != '\n') ++pos;
+                        float wordW = MeasureFastString(a, s + wStart, pos - wStart);
+                        float spW = (lastFit > lineStart) ? a->g[0].advance : 0.f;
+                        if (lastFit > lineStart && curW + spW + wordW > boxW)
+                        {
+                            pos = wStart;
+                            break;
+                        }
+                        curW += spW + wordW;
+                        lastFit = pos;
+                        if (pos < n && s[pos] == ' ') ++pos;
+                    }
+                    if (lastFit == lineStart) { lastFit = pos; }
+                    AppendFastLine(out, a, s + lineStart, lastFit - lineStart, static_cast<float>(r.left), y, col, clipRc);
+                    y += a->lineH;
+                    if (doClip && y >= static_cast<float>(r.bottom)) break;
+                }
+                return;
+            }
+
+            const float tw = MeasureFastString(a, s, len);
+            float x = static_cast<float>(r.left);
+            if (flags & DT_CENTER)      x = static_cast<float>(r.left) + (boxW - tw) * 0.5f;
+            else if (flags & DT_RIGHT)  x = static_cast<float>(r.right) - tw;
+
+            float y = static_cast<float>(r.top);
+            if (flags & DT_VCENTER)     y = static_cast<float>(r.top) + (boxH - a->lineH) * 0.5f;
+            else if (flags & DT_BOTTOM) y = static_cast<float>(r.bottom) - a->lineH;
+
+            AppendFastLine(out, a, s, len, x, y, col, clipRc);
+        }
+
+        inline void DrawGlyphBatch(IDirect3DDevice9* dev, IDirect3DTexture9* tex, const std::vector<GlyphVtx>& batch)
+        {
+            if (!dev || !tex || batch.empty()) return;
+            dev->SetTexture(0, tex);
+            dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+            dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+            dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+            dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+            dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+            dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+            dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+            dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+            dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(batch.size() / 3), batch.data(), sizeof(GlyphVtx));
+            BeginFlat(dev);
+        }
+    }
+
+    struct QueuedTextItem { ID3DXFont* f; std::string s; RECT r; DWORD flags; DWORD col; };
+    inline std::vector<QueuedTextItem>& TextQueue(){ static std::vector<QueuedTextItem> q; return q; }
+    inline bool& DeferTextEnabled(){ static bool on=false; return on; }
+    inline ID3DXSprite*& TextSprite(){ static ID3DXSprite* s=nullptr; return s; }
+    inline DWORD& TextSpriteTick(){ static DWORD t=0; return t; }
+    inline void BeginDeferredText(ID3DXSprite* sp){
+        TextSprite()=sp;
+        TextSpriteTick()=GetTickCount();
+        DeferTextEnabled()=true;
+        TextQueue().clear();
+    }
+    inline void FlushDeferredText(){
+        auto& q=TextQueue();
+        if(q.empty()) return;
+        detail::FastFontAtlas* seen[8]={};
+        int nSeen=0;
+        for(const auto& it : q){
+            auto* a=detail::GetOrBuildAtlas(it.f);
+            if(!a) continue;
+            bool dup=false;
+            for(int k=0;k<nSeen;++k) if(seen[k]==a){ dup=true; break; }
+            if(!dup && nSeen<8) seen[nSeen++]=a;
+        }
+        auto& batch=detail::GlyphBatch();
+        for(int k=0;k<nSeen;++k){
+            batch.clear();
+            for(const auto& it : q){
+                auto* a=detail::GetOrBuildAtlas(it.f);
+                if(a==seen[k])
+                    detail::EmitFastTextToBatch(batch,a,it.s.c_str(),static_cast<int>(it.s.size()),it.r,it.flags,it.col);
+            }
+            detail::DrawGlyphBatch(seen[k]->dev,seen[k]->tex,batch);
+        }
+        q.clear();
+    }
+    inline void EndDeferredText(){
+        FlushDeferredText();
+        DeferTextEnabled()=false;
+        TextSprite()=nullptr;
+    }
     inline int Text(ID3DXFont* f,ID3DXSprite* sprite,const char* en,int len,RECT* r,DWORD flags,DWORD color){
         if(!f || !en) return 0;
         const char* str=len==-1?Label(en):en;
+        if(!sprite && r){
+            if(auto* a=detail::GetOrBuildAtlas(f)){
+                if(flags & DT_CALCRECT){
+                    const float w=detail::MeasureFastString(a,str,len);
+                    r->right=r->left+static_cast<LONG>(ceilf(w));
+                    r->bottom=r->top+static_cast<LONG>(ceilf(a->lineH));
+                    return static_cast<int>(ceilf(a->lineH));
+                }
+                if(DeferTextEnabled()){
+                    std::string s=(len>=0)?std::string(str,static_cast<size_t>(len)):std::string(str);
+                    TextQueue().push_back({f,std::move(s),*r,flags,color});
+                    return 0;
+                }
+                auto& batch=detail::GlyphBatch();
+                batch.clear();
+                detail::EmitFastTextToBatch(batch,a,str,len,*r,flags,color);
+                detail::DrawGlyphBatch(a->dev,a->tex,batch);
+                return static_cast<int>(a->lineH);
+            }
+        }
         return f->DrawTextA(sprite,str,len,r,flags,color);
     }
     inline void Background(IDirect3DDevice9* dev,float edge,float scale){
@@ -791,7 +1183,7 @@ namespace ModuriNav
         fade(edge,w,0x700B0C11,0x060B0C11);
     }
     inline bool Sidebar(IDirect3DDevice9* dev,ID3DXFont* font,ID3DXFont* smallFont,
-        ModuriTab current,float mx,float my,bool click,float u,void (*close)(),bool snow=false,float offsetX=0.f){
+        ModuriTab current,float mx,float my,bool click,float u,void (*close)(),bool snow=false,float offsetX=0.f,bool drawDist=false){
         using Tab=ModuriTab;
         EnsureEscPauseHook();
         if (!GetModuleHandleA("SampFixes.asi") && !GetModuleHandleA("FakeESC.asi") && !GetModuleHandleA("ModManager.asi"))
@@ -802,6 +1194,9 @@ namespace ModuriNav
         } else if (GetSelfModule() != GetModModule(Tab::ModManager)) {
             SetStockChatHidden(true);
         }
+        // Batch all sidebar text into 1 D3DPOOL_MANAGED glyph-atlas DrawPrimitiveUP per font
+        const bool ownDefer=!DeferTextEnabled();
+        if(ownDefer) BeginDeferredText(nullptr);
         D3DVIEWPORT9 vp{}; dev->GetViewport(&vp);
         const float H=vp.Height/u,R=RailWidth;
         constexpr DWORD ink=0xFFF9F8FA,dim=0xFFC7CAD4;
@@ -849,7 +1244,7 @@ namespace ModuriNav
             if(active) box(sx,pillY+2.f,27.f,pillH-4.f,Accent);
             else if(over) box(sx,pillY+2.f,27.f,pillH-4.f,0x18FFFFFF);
             RECT lr={LONG((offsetX+sx)*u),LONG((pillY+2.f)*u),LONG((offsetX+sx+27.f)*u),LONG((pillY+pillH-2.f)*u)};
-            smallFont->DrawTextA(nullptr,i?"EN":"RO",-1,&lr,DT_SINGLELINE|DT_VCENTER|DT_CENTER,active?0xFFFFFFFF:(over?ink:dim));
+            Text(smallFont,nullptr,i?"EN":"RO",2,&lr,DT_SINGLELINE|DT_VCENTER|DT_CENTER,active?0xFFFFFFFF:(over?ink:dim));
             if(over&&click) SetRomanian(!i);
         }
         box(14,56,R-28,1,0x1AFFFFFF);
@@ -866,13 +1261,14 @@ namespace ModuriNav
             using Remember=void(__cdecl*)(int,const char*,bool);
             auto remember=reinterpret_cast<Remember>(GetProcAddress(manager,"Moduri_RememberPage"));
             if(remember){
-                if(snow || current!=Tab::Count) remember(int(current),nullptr,snow);
+                if(drawDist) remember(int(Tab::Count),"drawdist",false);
+                else if(snow || current!=Tab::Count) remember(int(current),nullptr,snow);
                 else for(int i=0;i<n;++i)
                     if(dyn[i].hMod==GetSelfModule() && dyn[i].info && !privateTool(dyn[i]))
                         remember(int(current),dyn[i].info->id,false);
             }
         }
-        enum Kind{Builtin,Winter,Dynamic,Group};
+        enum Kind{Builtin,Winter,DrawDist,Dynamic,Group};
         struct Entry {Tab tab;const char* title;Kind kind;const DynamicModEntry* plugin;bool child;};
         Entry entries[36] = {};
         int count=0;
@@ -882,6 +1278,8 @@ namespace ModuriNav
         add(Tab::Hud,"Card HUD");add(Tab::Minimap,"Minimap (3D)");add(Tab::Map,"Map (M)");
         add(Tab::Speedo,"Speedometer");add(Tab::Dialogs,"Dialogs");add(Tab::DamageInformer,"Damage informer");
         add(Tab::Grass,"3D Grass");
+        if(GetModModule(Tab::ModManager) && (GetModuleHandleA("SampFixes.asi") || GetModuleHandleA("SampFixes")))
+            entries[count++]={Tab::Count,"Draw distance",DrawDist};
         add(Tab::Borderless,"Borderless");add(Tab::Overwatch,"Overwatch");
         for(int i=0;i<n;++i)if(&dyn[i]!=hd && !privateTool(dyn[i]) && dyn[i].info && dyn[i].info->openFn)
             entries[count++]={Tab::Count,dyn[i].info->label,Dynamic,&dyn[i]};
@@ -925,11 +1323,14 @@ namespace ModuriNav
             s_railScrollDrag=false;
         }
         DWORD prevScissor=0; RECT prevScissorRc{};
-        dev->GetRenderState(D3DRS_SCISSORTESTENABLE,&prevScissor);
-        dev->GetScissorRect(&prevScissorRc);
-        RECT listScissor{LONG(offsetX*u),LONG(listTop*u),LONG((offsetX+R-1.f)*u),LONG(listBot*u)};
-        dev->SetScissorRect(&listScissor);
-        dev->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE);
+        if(needsScroll){
+            dev->GetRenderState(D3DRS_SCISSORTESTENABLE,&prevScissor);
+            dev->GetScissorRect(&prevScissorRc);
+            RECT listScissor{LONG(offsetX*u),LONG(listTop*u),LONG((offsetX+R-1.f)*u),LONG(listBot*u)};
+            if(DeferTextEnabled()) FlushDeferredText();
+            dev->SetScissorRect(&listScissor);
+            dev->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE);
+        }
         const float rightPad=needsScroll?14.f:0.f;
         for(int i=0;i<count;++i){
             auto& e=entries[i];
@@ -937,8 +1338,8 @@ namespace ModuriNav
             if(y+step<listTop || y>listBot) continue;
             bool inListView=my>=listTop*u && my<listBot*u && (!needsScroll || mx<(offsetX+sbX-4.f)*u);
             bool over=inListView && hit(0,y,R-rightPad,step);
-            bool active=e.kind==Winter?snow:e.plugin?e.plugin->hMod==GetSelfModule():
-                !snow && e.tab==current && !(children && e.kind==Group);
+            bool active=e.kind==Winter?snow:e.kind==DrawDist?drawDist:e.plugin?e.plugin->hMod==GetSelfModule():
+                !snow && !drawDist && e.tab==current && !(children && e.kind==Group);
             if(active||over) box(0,y,R-1-rightPad,step-1,active?0x2AFF505E:0x14FFFFFF);
             if(active)box(0,y,4,step-1,Accent);
             float x=e.child?35.f:20.f;
@@ -947,12 +1348,18 @@ namespace ModuriNav
             if(!over||!click||active)continue;
             if(e.kind==Winter){
                 auto open=reinterpret_cast<void(*)(float,float)>(GetProcAddress(GetModModule(Tab::ModManager),"Moduri_OpenSnowSettings"));
-                if(open){close();open(-1,-1);return true;}
-            }else if(e.plugin)return SwitchToDynamic(e.plugin,close,-1,-1);
-            else return SwitchTo(e.tab,snow?Tab::Count:current,close,-1,-1);
+                if(open){if(ownDefer){DeferTextEnabled()=false;TextQueue().clear();}close();open(-1,-1);return true;}
+            }else if(e.kind==DrawDist){
+                auto open=reinterpret_cast<void(*)(float,float)>(GetProcAddress(GetModModule(Tab::ModManager),"Moduri_OpenDrawDistanceSettings"));
+                if(open){if(ownDefer){DeferTextEnabled()=false;TextQueue().clear();}close();open(-1,-1);return true;}
+            }else if(e.plugin){if(ownDefer){DeferTextEnabled()=false;TextQueue().clear();}return SwitchToDynamic(e.plugin,close,-1,-1);}
+            else{if(ownDefer){DeferTextEnabled()=false;TextQueue().clear();}return SwitchTo(e.tab,(snow||drawDist)?Tab::Count:current,close,-1,-1);}
         }
-        dev->SetScissorRect(&prevScissorRc);
-        dev->SetRenderState(D3DRS_SCISSORTESTENABLE,prevScissor);
+        if(needsScroll){
+            if(DeferTextEnabled()) FlushDeferredText();
+            dev->SetScissorRect(&prevScissorRc);
+            dev->SetRenderState(D3DRS_SCISSORTESTENABLE,prevScissor);
+        }
         if(needsScroll){
             const float thumbH=(std::max)(28.f,availH*(availH/totalH));
             const float thumbY=listTop+(s_railScroll/maxScroll)*(availH-thumbH);
@@ -963,6 +1370,10 @@ namespace ModuriNav
         bool back=hit(0,H-52,R,48);
         text(font,"Back to game",16,H-52,R-72,46,back?Accent:ink);
         text(smallFont,"ESC",R-54,H-52,42,46,dim);
+        if(ownDefer){
+            FlushDeferredText();
+            DeferTextEnabled()=false;
+        }
         if(back&&click){close();return true;}
         return false;
     }

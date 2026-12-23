@@ -33,7 +33,7 @@ namespace
     };
     constexpr DWORD FVF_MENU2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
 
-    // Moduri menu palette
+    // MODURI.RO HUD Mods Menu Palette
     constexpr DWORD COL_BG          = D3DCOLOR_ARGB(245, 14, 15, 22);     // #0e0f16
     constexpr DWORD COL_BTN         = D3DCOLOR_ARGB(255, 5, 5, 9);        // #050509
     constexpr DWORD COL_BTN_H       = D3DCOLOR_ARGB(255, 21, 21, 31);     // #15151f
@@ -148,6 +148,16 @@ namespace
         pDevice->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
         pDevice->SetFVF(FVF_MENU2D);
         pDevice->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, numSegments, verts.data(), sizeof(MenuVertex2D));
+    }
+
+    bool sliderDirty = false;
+
+    bool FlushSliderSettings()
+    {
+        if (!sliderDirty) return false;
+        Config::Save();
+        sliderDirty = false;
+        return true;
     }
 
     void TriggerSavedToast()
@@ -559,6 +569,7 @@ static IDirect3DDevice9*     s_menuSbDev = nullptr;
 
 void SettingsMenu::Shutdown()
 {
+    FlushSliderSettings();
     if (s_pMenuSB) { s_pMenuSB->Release(); s_pMenuSB = nullptr; }
     s_menuSbDev = nullptr;
     if (s_opened)
@@ -628,6 +639,7 @@ void SettingsMenu::Open(float x, float y)
 
 void SettingsMenu::Close()
 {
+    FlushSliderSettings();
     if (s_opened)
     {
         s_opened = false;
@@ -1065,6 +1077,7 @@ void SettingsMenu::Render()
     const float winY = g_winPosY;
     const bool uiClicked = lmbClicked && !uiBlocked && !g_dragging && (s_resizingEdge == 0);
     const bool uiDown    = lmbDown && !uiBlocked && !g_dragging && (s_resizingEdge == 0);
+    if (!lmbDown && FlushSliderSettings()) TriggerSavedToast();
 
     // Outer Shadow & Window Shell (6px rounded)
     ModuriNav::Background(pDevice,winW,g_uiScale);
@@ -1188,6 +1201,7 @@ void SettingsMenu::Render()
         float next = ModuriNav::SettingsRows::slider(pDevice,s_pFont,labelText,valBuf,x,yPos,w,btnH,t,mouseX,mouseY,uiDown,uiClicked,s_activeSlider,sliderId);
         yPos += btnH + gapY;
         if(next==t) return false;
+        sliderDirty = true;
         val = minVal+next*(maxVal-minVal);
         return true;
     };

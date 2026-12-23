@@ -33,7 +33,9 @@ static CPed* runner;
 static DWORD stamp,start;
 static Watch watch;
 static short throttle;
-static float target,health;
+static int target;
+static float health;
+static SpeedHold hold;
 static CVehicle* armed;
 static bool requestRun;
 void Cancel(){
@@ -129,7 +131,10 @@ static void tick(){
     int type=v->GetVehicleAppearance();
     if(type!=VEHICLE_APPEARANCE_AUTOMOBILE&&type!=VEHICLE_APPEARANCE_BIKE)return Cancel();
     auto f=v->GetForward(), vel=v->m_vecMoveSpeed;
-    float speed=(f.x*vel.x+f.y*vel.y+f.z*vel.z)*180.f;
+    // Match Speedometer / Bugged GetPlayerSpeed(playerid, 0) horizontal km/h while rejecting reverse.
+    float horiz=sqrtf(vel.x*vel.x+vel.y*vel.y);
+    float fwd=f.x*vel.x+f.y*vel.y;
+    float speed=(fwd<0.f?-horiz:horiz)*100.f*1.6f;
     auto pos=v->GetPosition();
     const auto action=inputAction(car!=nullptr,armed!=nullptr,g_cfg.autoW,pressed,tap,released);
     if(action==Action::Cancel)return Cancel();
@@ -146,14 +151,14 @@ static void tick(){
             if(pressed && g_cfg.indicator)SettingsMenu::ShowToast("Below minimum speed");
             return;
         }
-        car=v; target=speed; health=v->m_fHealth; armed=nullptr;
+        car=v; target=lockSpeed(speed); hold={65.f,now}; health=v->m_fHealth; armed=nullptr;
         watch={now,pos.x,pos.y,speed};
     }
     if(speed<2.5f||v->m_fHealth<health-.1f||watch.blocked(now,pos.x,pos.y,speed,false)||
        (v->m_pDamageEntity&&v->m_fDamageIntensity>1.f&&
         fabsf(v->m_vecLastCollisionImpactVelocity.z)<.65f))return Cancel();
     health=v->m_fHealth;
-    throttle=demand(target,speed,g_cfg.full);
+    throttle=hold.update(target,speed,g_cfg.full,now);
 }
 static void render(){
     bool show=g_cfg.indicator&&(car||runner);
@@ -166,7 +171,7 @@ static void render(){
         DrawUtils::Setup2DRenderState(d);
         if(SettingsMenu::IsOpen())SettingsMenu::Render(d);
         else if(show){
-            char label[48]; sprintf_s(label,"CRUISE  %.0f KM/H",target);
+            char label[48]; sprintf_s(label,"CRUISE  %d KM/H",target);
             SettingsMenu::Indicator(d,runner?"AUTO RUN":g_cfg.full?"HOLD W":label);
         }else SettingsMenu::RenderToastOnly(d);
         state->Apply(); DrawUtils::InvalidateRwCache();

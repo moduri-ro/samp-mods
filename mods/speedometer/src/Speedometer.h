@@ -35,6 +35,9 @@ public:
     static void DrawPulse(IDirect3DDevice9* dev, float x, float y, float s, int speed,
                           int hp, int fuel, bool locked, bool lights, bool engine, float distance,
                           ID3DXFont* number, ID3DXFont* smallFont);
+    static void DrawDigitalBold(IDirect3DDevice9* dev, float x, float y, float s, int speed,
+                                int hp, int fuel, bool locked, bool lights, bool engine, float distance,
+                                ID3DXFont* spdFont, ID3DXFont* unitFont, ID3DXFont* hpFont, ID3DXFont* odoFont, ID3DXFont* kmFont);
 private:
     static ID3DXFont* s_pFontSpeed;
     static ID3DXFont* s_pFontSpeedLight;
@@ -56,6 +59,13 @@ private:
     static ID3DXFont* s_pFontPlainUnit;
     static ID3DXFont* s_pFontPlainOdo;
     static ID3DXFont* s_pFontPlainLabel;
+
+    // Dedicated fonts for Digital Bold (Style 9)
+    static ID3DXFont* s_pFontBoldSpd;
+    static ID3DXFont* s_pFontBoldUnit;
+    static ID3DXFont* s_pFontBoldHp;
+    static ID3DXFont* s_pFontBoldOdo;
+    static ID3DXFont* s_pFontBoldKm;
 
     static bool s_fontsLoaded;
     static float s_lastFontScale;

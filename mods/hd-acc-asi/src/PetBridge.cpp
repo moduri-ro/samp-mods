@@ -67,7 +67,7 @@ namespace
     bool IsUserPtr(const void* p)
     {
         uintptr_t v = reinterpret_cast<uintptr_t>(p);
-        return (v >= 0x00100000u && v < 0x7FFF0000u);
+        return (v >= 0x00010000u && v < 0xFFFE0000u);
     }
 
     uint64_t MakeKey(int skinId, int modelId)
@@ -410,6 +410,12 @@ namespace PetBridge
         Initialize();
         if (g_isEditing)
             return;
+
+        static DWORD s_lastProcessTick = 0;
+        const DWORD now = GetTickCount();
+        if (s_lastProcessTick != 0 && (now - s_lastProcessTick) < 250u)
+            return;
+        s_lastProcessTick = now;
 
         uintptr_t addAccAddr = 0;
         int skinId = -1;

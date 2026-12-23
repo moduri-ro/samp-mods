@@ -14,7 +14,7 @@ public:
     static int GetLanguage() { return s_language; }
     static void SetLanguage(int v) { s_language = v; Save(); }
 
-    static int GetHudStyle() { return s_hudStyle; } // 0 = Standard, 1 = Minimalist (Arizona), 2 = GTA 6 (Vice City), 3 = RPG Compact
+    static int GetHudStyle() { return s_hudStyle; } // 0 = Standard, 1 = Minimalist (Arizona), 2 = GTA 6 (Vice City), 3 = RPG Compact, 4 = RPG 2
     static void SetHudStyle(int v, bool saveNow = true) { s_hudStyle = v; if (saveNow) Save(); }
 
     static bool MinShowArmour() { return true; }

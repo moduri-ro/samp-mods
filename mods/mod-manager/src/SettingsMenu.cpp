@@ -67,6 +67,8 @@ namespace
     bool g_lowFpsView = false;
     bool g_fixesView = false;
     bool g_winterView = false;
+    bool g_drawDistView = false;
+    int  g_drawDistSliderActive = 0;
     bool g_fixesRestartDirty = false;
     bool g_psInitialCaptured = false;
     bool g_psInitialEnabled = true;
@@ -76,10 +78,9 @@ namespace
     bool g_psSnowSupported = false;
     bool g_winterActive = false;
     bool g_snowfallEnabled = true;
-    bool g_roofShelterEnabled = true;
     bool g_parkedCarsSnow = true;
-    bool g_autoDisableGrass = true;
     bool g_grassBeforeWinter = true;
+    int  g_drawDistBeforeWinter = 10;
     bool g_winterHudMap = true;
     bool g_winterDecorEnabled = true;
     int  g_prevFistStyle = 0;
@@ -87,7 +88,6 @@ namespace
     int  g_prevMapStyle = 4;
     int  g_prevMinimapStyle = 3;
     bool g_winterBootSynced = false;
-    int  g_snowAmountPreset = 2; // 0=Off, 1=Light (0.35), 2=Normal (0.50), 3=Heavy (0.85)
     DWORD lastSidebarFrame = 0;
     bool  otherSidebarVisible = false;
 
@@ -158,6 +158,15 @@ namespace
         g_toastTick = GetTickCount();
     }
 
+    std::wstring GetGameRootDirW()
+    {
+        wchar_t exePath[MAX_PATH] = { 0 };
+        GetModuleFileNameW(NULL, exePath, MAX_PATH);
+        wchar_t* slash = wcsrchr(exePath, L'\\');
+        if (slash) *(slash + 1) = L'\0';
+        return std::wstring(exePath);
+    }
+
     std::string GetGameRootDir()
     {
         char exePath[MAX_PATH] = { 0 };
@@ -165,6 +174,39 @@ namespace
         char* slash = strrchr(exePath, '\\');
         if (slash) *(slash + 1) = '\0';
         return std::string(exePath);
+    }
+
+    std::wstring GetProperShadersBaseIniPathW()
+    {
+        // 1. Prefer the exact folder of the loaded ProperShaders.asi (handles renamed/nested modloader folders & Unicode paths)
+        HMODULE hPs = GetModuleHandleW(L"ProperShaders.asi");
+        if (hPs)
+        {
+            wchar_t psPath[MAX_PATH] = { 0 };
+            if (GetModuleFileNameW(hPs, psPath, MAX_PATH) > 0)
+            {
+                wchar_t* slash = wcsrchr(psPath, L'\\');
+                if (slash)
+                {
+                    *(slash + 1) = L'\0';
+                    std::wstring p = std::wstring(psPath) + L"settings\\ProperShaders - Base.ini";
+                    if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES)
+                        return p;
+                }
+            }
+        }
+
+        const std::wstring root = GetGameRootDirW();
+        const std::wstring candidates[] = {
+            root + L"modloader\\Proper Shaders\\settings\\ProperShaders - Base.ini",
+            root + L"Proper Shaders\\settings\\ProperShaders - Base.ini"
+        };
+        for (const auto& p : candidates)
+        {
+            if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES)
+                return p;
+        }
+        return L"";
     }
 
     std::string GetProperShadersBaseIniPath()
@@ -358,39 +400,39 @@ namespace
         return false;
     }
 
-    std::string GetModManagerIniPath()
+    std::wstring GetModManagerIniPathW()
     {
         HMODULE hSelf = nullptr;
-        GetModuleHandleExA(
+        GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCSTR>(&GetModManagerIniPath),
+            reinterpret_cast<LPCWSTR>(&GetModManagerIniPathW),
             &hSelf);
         if (hSelf)
         {
-            char modPath[MAX_PATH] = { 0 };
-            if (GetModuleFileNameA(hSelf, modPath, MAX_PATH) > 0)
+            wchar_t modPath[MAX_PATH] = { 0 };
+            if (GetModuleFileNameW(hSelf, modPath, MAX_PATH) > 0)
             {
-                char* slash = strrchr(modPath, '\\');
+                wchar_t* slash = wcsrchr(modPath, L'\\');
                 if (slash)
                 {
-                    *(slash + 1) = '\0';
-                    return std::string(modPath) + "ModManager.ini";
+                    *(slash + 1) = L'\0';
+                    return std::wstring(modPath) + L"ModManager.ini";
                 }
             }
         }
-        return GetGameRootDir() + "modloader\\ASI mods (by moduri.ro)\\ModManager\\ModManager.ini";
+        return GetGameRootDirW() + L"modloader\\ASI mods (by moduri.ro)\\ModManager\\ModManager.ini";
     }
 
-    std::string GetProperShadersSettingsDir()
+    std::wstring GetProperShadersSettingsDirW()
     {
-        std::string baseIni = GetProperShadersBaseIniPath();
-        if (baseIni.empty()) return "";
-        size_t pos = baseIni.find_last_of("\\/");
-        if (pos == std::string::npos) return "";
+        std::wstring baseIni = GetProperShadersBaseIniPathW();
+        if (baseIni.empty()) return L"";
+        size_t pos = baseIni.find_last_of(L"\\/");
+        if (pos == std::wstring::npos) return L"";
         return baseIni.substr(0, pos + 1);
     }
 
-    std::string ReadProperShadersIniValue(const std::string& path, const char* section, const char* key, const char* defVal)
+    std::string ReadProperShadersIniValue(const std::wstring& path, const char* section, const char* key, const char* defVal)
     {
         if (path.empty()) return defVal ? defVal : "";
         std::ifstream in(path);
@@ -448,7 +490,14 @@ namespace
         return defVal ? defVal : "";
     }
 
-    bool UpdateProperShadersIniKey(const std::string& path, const char* section, const char* key, const char* newVal)
+    void ClearReadOnlyAttrW(const std::wstring& path)
+    {
+        DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY))
+            SetFileAttributesW(path.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+    }
+
+    bool UpdateProperShadersIniKey(const std::wstring& path, const char* section, const char* key, const char* newVal)
     {
         if (path.empty() || !section || !key || !newVal) return false;
         std::vector<std::string> lines;
@@ -521,6 +570,7 @@ namespace
         }
 
         if (!updated) return false;
+        ClearReadOnlyAttrW(path);
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) return false;
         for (const auto& l : lines)
@@ -530,9 +580,9 @@ namespace
 
     bool HasProperShadersSnowSupport()
     {
-        const std::string dir = GetProperShadersSettingsDir();
+        const std::wstring dir = GetProperShadersSettingsDirW();
         if (dir.empty()) return false;
-        const std::string extrasPath = dir + "ProperShaders - Extras.ini";
+        const std::wstring extrasPath = dir + L"ProperShaders - Extras.ini";
         std::ifstream in(extrasPath);
         if (!in.is_open()) return false;
         std::string line;
@@ -556,13 +606,14 @@ namespace
 
     void SaveModManagerSeasonIni()
     {
-        const std::string mmIni = GetModManagerIniPath();
+        const std::wstring mmIni = GetModManagerIniPathW();
         if (mmIni.empty()) return;
+        ClearReadOnlyAttrW(mmIni);
         std::ofstream out(mmIni, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) return;
         out << "[Season]\r\n"
-            << "AutoDisableGrass=" << (g_autoDisableGrass ? 1 : 0) << "\r\n"
             << "GrassBeforeWinter=" << (g_grassBeforeWinter ? 1 : 0) << "\r\n"
+            << "DrawDistBeforeWinter=" << g_drawDistBeforeWinter << "\r\n"
             << "WinterHudMap=" << (g_winterHudMap ? 1 : 0) << "\r\n"
             << "WinterDecor=" << (g_winterDecorEnabled ? 1 : 0) << "\r\n"
             << "PrevFistStyle=" << g_prevFistStyle << "\r\n"
@@ -573,10 +624,10 @@ namespace
 
     void LoadModManagerSeasonIni()
     {
-        const std::string mmIni = GetModManagerIniPath();
+        const std::wstring mmIni = GetModManagerIniPathW();
         if (mmIni.empty()) return;
-        g_autoDisableGrass  = (ReadProperShadersIniValue(mmIni, "Season", "AutoDisableGrass",  "1") != "0");
         g_grassBeforeWinter = (ReadProperShadersIniValue(mmIni, "Season", "GrassBeforeWinter", "1") != "0");
+        g_drawDistBeforeWinter = (std::clamp)(atoi(ReadProperShadersIniValue(mmIni, "Season", "DrawDistBeforeWinter", "10").c_str()), 0, 100);
         g_winterHudMap      = (ReadProperShadersIniValue(mmIni, "Season", "WinterHudMap",      "1") != "0");
         g_winterDecorEnabled = (ReadProperShadersIniValue(mmIni, "Season", "WinterDecor",      "1") != "0");
         g_prevFistStyle     = atoi(ReadProperShadersIniValue(mmIni, "Season", "PrevFistStyle",    "0").c_str());
@@ -648,31 +699,60 @@ namespace
         g_psSnowSupported = HasProperShadersSnowSupport();
         LoadModManagerSeasonIni();
 
-        const std::string dir = GetProperShadersSettingsDir();
+        const std::wstring dir = GetProperShadersSettingsDirW();
         if (!dir.empty() && g_psSnowSupported)
         {
-            const std::string extrasIni = dir + "ProperShaders - Extras.ini";
-            const std::string lightIni  = dir + "ProperShaders - Lighting.ini";
+            const std::wstring extrasIni = dir + L"ProperShaders - Extras.ini";
 
             const bool covOn     = (ReadProperShadersIniValue(extrasIni, "SnowCoverage", "Enabled", "0") != "0");
             const bool fallOn    = (ReadProperShadersIniValue(extrasIni, "Snowfall", "Enabled", "0") != "0");
             g_winterActive       = covOn || fallOn;
             g_snowfallEnabled    = !g_winterActive || fallOn;
             g_parkedCarsSnow     = (ReadProperShadersIniValue(extrasIni, "SnowCoverage", "ParkedCars", "1") != "0");
-            g_roofShelterEnabled = (ReadProperShadersIniValue(lightIni,  "Skylight", "Enabled", "1") != "0");
-
-            const float amt = static_cast<float>(atof(ReadProperShadersIniValue(extrasIni, "SnowCoverage", "Amount", "0.5").c_str()));
-            if (g_winterActive && (!covOn || amt <= 0.01f)) g_snowAmountPreset = 0;
-            else if (amt < 0.42f)                            g_snowAmountPreset = 1;
-            else if (amt > 0.68f)                            g_snowAmountPreset = 3;
-            else                                             g_snowAmountPreset = 2;
         }
         g_seasonStateSynced = true;
     }
 
+    HMODULE GetSampFixesModule()
+    {
+        HMODULE h = GetModuleHandleA("SampFixes.asi");
+        return h ? h : GetModuleHandleA("SampFixes");
+    }
+
+    bool IsDrawDistanceAvailable()
+    {
+        HMODULE h = GetSampFixesModule();
+        return h && GetProcAddress(h, "Moduri_GetDrawDistance") && GetProcAddress(h, "Moduri_SetDrawDistance");
+    }
+
+    int GetDrawDistancePercent()
+    {
+        if (HMODULE h = GetSampFixesModule())
+        {
+            using GetFn = int(__cdecl*)();
+            if (auto fn = reinterpret_cast<GetFn>(GetProcAddress(h, "Moduri_GetDrawDistance")))
+                return (std::clamp)(fn(), 0, 100);
+        }
+        return 0;
+    }
+
+    bool SetDrawDistancePercent(int pct)
+    {
+        if (HMODULE h = GetSampFixesModule())
+        {
+            using SetFn = void(__cdecl*)(int);
+            if (auto fn = reinterpret_cast<SetFn>(GetProcAddress(h, "Moduri_SetDrawDistance")))
+            {
+                fn((std::clamp)(pct, 0, 100));
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool ApplySeasonSettings(bool winter, const char* toastMsg = nullptr, bool announceChat = false)
     {
-        const std::string dir = GetProperShadersSettingsDir();
+        const std::wstring dir = GetProperShadersSettingsDirW();
         if (!g_seasonStateSynced)
             SyncSeasonStateFromIni();
 
@@ -682,44 +762,65 @@ namespace
             return false;
         }
 
-        const std::string extrasIni = dir + "ProperShaders - Extras.ini";
-        const std::string lightIni  = dir + "ProperShaders - Lighting.ini";
+        const std::wstring extrasIni = dir + L"ProperShaders - Extras.ini";
+        const std::wstring lightIni  = dir + L"ProperShaders - Lighting.ini";
 
+        bool savedOk = false;
         if (winter)
         {
-            // Remember user's grass state before entering Winter so Summer restores it cleanly
-            if (!g_winterActive && IsGrassModAvailable())
-            {
-                g_grassBeforeWinter = IsGrassModEnabled();
-            }
-            if (g_autoDisableGrass && IsGrassModAvailable())
-                SetGrassModEnabled(false);
-
-            if (g_snowAmountPreset == 0)
-            {
-                UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "Enabled", "0");
-            }
-            else
-            {
-                const char* amtStr = (g_snowAmountPreset == 1) ? "0.35" : ((g_snowAmountPreset == 3) ? "0.85" : "0.50");
-                UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "Enabled", "1");
-                UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "Amount", amtStr);
-            }
-            UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "UseSkylightMask", g_roofShelterEnabled ? "1" : "0");
+            const bool covOk  = UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "Enabled", "1");
+            UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "Amount", "0.50");
+            UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "UseSkylightMask", "0");
             UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "ParkedCars", g_parkedCarsSnow ? "1" : "0");
-            UpdateProperShadersIniKey(extrasIni, "Snowfall", "Enabled", g_snowfallEnabled ? "1" : "0");
-            UpdateProperShadersIniKey(lightIni,  "Skylight", "Enabled", g_roofShelterEnabled ? "1" : "0");
+            UpdateProperShadersIniKey(extrasIni, "Snowfall", "UseSkylightMask", "0");
+            const bool fallOk = UpdateProperShadersIniKey(extrasIni, "Snowfall", "Enabled", g_snowfallEnabled ? "1" : "0");
+            UpdateProperShadersIniKey(lightIni,  "Skylight", "Enabled", "0");
+            UpdateProperShadersIniKey(lightIni,  "Skylight", "CellsXY", "16");
+            UpdateProperShadersIniKey(lightIni,  "Skylight", "CellsZ", "8");
+            UpdateProperShadersIniKey(lightIni,  "Skylight", "DirectionsPerFrame", "1");
+            UpdateProperShadersIniKey(lightIni,  "Skylight", "HeightFieldResolution", "256");
+            UpdateProperShadersIniKey(lightIni,  "Skylight", "HeightFieldRefreshDistance", "160.0");
+            UpdateProperShadersIniKey(lightIni,  "Skylight", "MarchSteps", "4");
+            savedOk = covOk && fallOk;
+            if (savedOk && !g_winterActive && IsGrassModAvailable())
+            {
+                // A manual Grass override survives edits within the same season.
+                g_grassBeforeWinter = IsGrassModEnabled();
+                SetGrassModEnabled(false);
+            }
+            if (savedOk && !g_winterActive && IsDrawDistanceAvailable())
+            {
+                // Auto-disable Draw Distance in Winter to preserve FPS; user can still re-enable it manually.
+                g_drawDistBeforeWinter = GetDrawDistancePercent();
+                if (g_drawDistBeforeWinter > 0)
+                    SetDrawDistancePercent(0);
+            }
         }
         else
         {
-            UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "Enabled", "0");
-            UpdateProperShadersIniKey(extrasIni, "Snowfall", "Enabled", "0");
+            const bool covOk  = UpdateProperShadersIniKey(extrasIni, "SnowCoverage", "Enabled", "0");
+            const bool fallOk = UpdateProperShadersIniKey(extrasIni, "Snowfall", "Enabled", "0");
             UpdateProperShadersIniKey(lightIni,  "Skylight", "Enabled", "0");
+            savedOk = covOk && fallOk;
 
-            if (g_autoDisableGrass && IsGrassModAvailable() && g_grassBeforeWinter)
+            if (savedOk && g_winterActive && IsGrassModAvailable())
+                SetGrassModEnabled(g_grassBeforeWinter);
+            if (savedOk && g_winterActive && IsDrawDistanceAvailable() && g_drawDistBeforeWinter > 0)
+                SetDrawDistancePercent(g_drawDistBeforeWinter);
+        }
+
+        if (!savedOk)
+        {
+            ShowToast("Save failed");
+            if (announceChat)
             {
-                SetGrassModEnabled(true);
+                SampUtils::AddChatMessage(
+                    ModuriNav::Romanian()
+                        ? "{FF505E}[moduri.ro] {E8E8F0}Nu s-a putut salva setarea de iarna. Muta folderul GTA SA din Program Files / OneDrive si debifeaza Read-only."
+                        : "{FF505E}[moduri.ro] {E8E8F0}Could not save season settings. Move GTA SA out of Program Files / OneDrive and check folder write permissions.",
+                    0xFFFFFFFF);
             }
+            return false;
         }
 
         SaveModManagerSeasonIni();
@@ -960,7 +1061,7 @@ namespace
 
     void CmdModManager(const char*)
     {
-        if (SettingsMenu::IsOpen() && !g_winterView)
+        if (SettingsMenu::IsOpen() && !g_winterView && !g_drawDistView)
         {
             SettingsMenu::Close();
         }
@@ -969,6 +1070,7 @@ namespace
             g_lowFpsView = false;
             g_fixesView = false;
             g_winterView = false;
+            g_drawDistView = false;
             ModuriNav::CloseAnyOpenMenu(ModuriNav::ModuriTab::ModManager);
             SettingsMenu::Open();
         }
@@ -982,7 +1084,7 @@ namespace
 
     bool RestoreLastPage()
     {
-        if (lastWinter) return false;
+        if (lastWinter || lastPlugin == "drawdist") return false;
         if (lastPage != Page::Count)
             return lastPage != Page::ModManager &&
                 ModuriNav::SwitchTo(lastPage, Page::Count, nullptr, -1, -1);
@@ -1010,6 +1112,7 @@ namespace
             g_lowFpsView = false;
             g_fixesView = false;
             g_winterView = lastWinter;
+            g_drawDistView = (!lastWinter && lastPlugin == "drawdist");
             SettingsMenu::Open();
         }
     }
@@ -1061,6 +1164,7 @@ namespace
             g_lowFpsView = false;
             g_fixesView = false;
             g_winterView = true;
+            g_drawDistView = false;
             SettingsMenu::Open();
         }
     }
@@ -1154,11 +1258,31 @@ void SettingsMenu::RecordFpsFrame()
 
 static IDirect3DStateBlock9* g_pMenuSB = nullptr;
 static IDirect3DDevice9*     g_menuSbDev = nullptr;
+static ID3DXSprite*          g_pTextSprite = nullptr;
+static IDirect3DDevice9*     g_textSpriteDev = nullptr;
+
+extern "C" __declspec(dllexport) ID3DXSprite* __cdecl Moduri_GetSharedTextSprite(IDirect3DDevice9* pDevice)
+{
+    if (!pDevice) return nullptr;
+    if (g_pTextSprite && g_textSpriteDev != pDevice)
+    {
+        g_pTextSprite->Release();
+        g_pTextSprite = nullptr;
+        g_textSpriteDev = nullptr;
+    }
+    if (!g_pTextSprite)
+    {
+        if (SUCCEEDED(D3DXCreateSprite(pDevice, &g_pTextSprite)) && g_pTextSprite)
+            g_textSpriteDev = pDevice;
+    }
+    return g_pTextSprite;
+}
 
 void SettingsMenu::OnLostDevice()
 {
     if (g_pMenuSB) { g_pMenuSB->Release(); g_pMenuSB = nullptr; }
     g_menuSbDev = nullptr;
+    if (g_pTextSprite) g_pTextSprite->OnLostDevice();
     if (g_pFont)      g_pFont->OnLostDevice();
     if (g_pTitleFont) g_pTitleFont->OnLostDevice();
     if (g_pSmallFont) g_pSmallFont->OnLostDevice();
@@ -1166,6 +1290,7 @@ void SettingsMenu::OnLostDevice()
 
 void SettingsMenu::OnResetDevice()
 {
+    if (g_pTextSprite) g_pTextSprite->OnResetDevice();
     if (g_pFont)      g_pFont->OnResetDevice();
     if (g_pTitleFont) g_pTitleFont->OnResetDevice();
     if (g_pSmallFont) g_pSmallFont->OnResetDevice();
@@ -1176,6 +1301,8 @@ void SettingsMenu::Toggle()
     if (g_isOpen) Close();
     else Open();
 }
+
+static DWORD g_lastCursorAssertTick = 0;
 
 void SettingsMenu::Open(float x, float y)
 {
@@ -1190,6 +1317,7 @@ void SettingsMenu::Open(float x, float y)
     g_winPosX = (x >= 0.0f && y >= 0.0f) ? x : -1.0f;
     g_winPosY = (x >= 0.0f && y >= 0.0f) ? y : -1.0f;
     g_openTick = GetTickCount();
+    g_lastCursorAssertTick = g_openTick;
     g_isOpen = true;
     g_dragging = false;
     SampUtils::ToggleCursor(true);
@@ -1252,6 +1380,7 @@ extern "C" __declspec(dllexport) void Moduri_OpenModManagerSettings(float x, flo
     g_lowFpsView = false;
     g_fixesView = false;
     g_winterView = false;
+    g_drawDistView = false;
     SettingsMenu::Open(x, y);
 }
 
@@ -1260,6 +1389,7 @@ extern "C" __declspec(dllexport) void Moduri_OpenFixesAntiAfkSettings(float x, f
     g_lowFpsView = false;
     g_fixesView = true;
     g_winterView = false;
+    g_drawDistView = false;
     SettingsMenu::Open(x, y);
 }
 
@@ -1268,6 +1398,7 @@ extern "C" __declspec(dllexport) void Moduri_OpenLowFpsSettings(float x, float y
     g_lowFpsView = true;
     g_fixesView = false;
     g_winterView = false;
+    g_drawDistView = false;
     SettingsMenu::Open(x, y);
 }
 
@@ -1276,6 +1407,16 @@ extern "C" __declspec(dllexport) void Moduri_OpenSnowSettings(float x, float y)
     g_lowFpsView = false;
     g_fixesView = false;
     g_winterView = true;
+    g_drawDistView = false;
+    SettingsMenu::Open(x, y);
+}
+
+extern "C" __declspec(dllexport) void Moduri_OpenDrawDistanceSettings(float x, float y)
+{
+    g_lowFpsView = false;
+    g_fixesView = false;
+    g_winterView = false;
+    g_drawDistView = true;
     SettingsMenu::Open(x, y);
 }
 
@@ -1294,7 +1435,8 @@ extern "C" __declspec(dllexport) bool Moduri_IsLowFps()
         return false;
     const bool psOn = IsProperShadersIniAvailable() && IsProperShadersEnabled();
     const bool grassOn = IsGrassModAvailable() && IsGrassModEnabled();
-    return psOn || grassOn;
+    const bool ddOn = IsDrawDistanceAvailable() && GetDrawDistancePercent() > 0;
+    return psOn || grassOn || ddOn;
 }
 
 extern "C" __declspec(dllexport) void Moduri_CloseModManagerSettings()
@@ -1322,7 +1464,11 @@ void SettingsMenu::Process()
         return;
     }
 
-    SampUtils::ToggleCursor(true);
+    if (now - g_lastCursorAssertTick >= 500)
+    {
+        g_lastCursorAssertTick = now;
+        SampUtils::ToggleCursor(true);
+    }
     SampUtils::FreezeGameControls(true);
 }
 
@@ -1374,16 +1520,10 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         if(selected) text(g_pSmallFont,"ACTIVE",x+card-92,172,76,48,ink,DT_RIGHT);
         box(x,229,card,3,selected?red:over?ink:line);
         if(over && click && !selected){
-            if(i!=0 && g_snowAmountPreset==0) g_snowAmountPreset=2;
             ApplySeasonSettings(i!=0,i?"Winter active":"Summer active",true);
         }
     }
     const ModuriNav::SettingsRows rows{dev,g_pFont,g_pSmallFont,u,left,right,mx,my,click};
-    auto labels=[&](float y,const char* name,const char* hint,float space){
-        text(g_pFont,name,left,y+4,span-space,32,ink);
-        text(g_pSmallFont,hint,left,y+36,span-space,26,dim);
-        box(left,y+72,span,1,line);
-    };
     auto apply=[](){
         if(g_winterActive) ApplySeasonSettings(true,"Saved");
         else ShowToast("Ready for winter");
@@ -1398,111 +1538,356 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
     {
         RECT rcEmpty = { LONG(left * u), LONG(262 * u), LONG(right * u), LONG(316 * u) };
         if (g_pSmallFont)
-            ModuriNav::Text(g_pSmallFont, nullptr, "Select Winter above to configure ground snow, snowfall, and holiday options.", -1, &rcEmpty, DT_LEFT | DT_TOP | DT_WORDBREAK, dim);
+            ModuriNav::Text(g_pSmallFont, nullptr, "Select Winter to enable falling snow and 3D snow in marked areas.", -1, &rcEmpty, DT_LEFT | DT_TOP | DT_WORDBREAK, dim);
         bottomY = 324.f;
     }
     else
     {
-        rows.section("PROPER SHADERS",264);
-        text(g_pSmallFont,"Est. loss: 30+ FPS",left+span*.5f,264,span*.5f,40,dim,DT_RIGHT);
-        labels(310,"Ground coverage","Surface snow",260);
-        const char* levels[]={"Off","Light","Normal","Heavy"};
-        for(int i=0;i<4;++i){
-            float x=right-260+i*65;
-            bool hover=hit(x,321,65,48),selected=i==g_snowAmountPreset;
-            text(g_pFont,levels[i],x,321,65,48,selected?ink:hover?red:dim,DT_CENTER);
-            box(x+5,368,55,selected?3.f:1.f,selected?red:line);
-            if(hover && click && !selected){g_snowAmountPreset=i;apply();}
-        }
+        rows.section("WINTER EFFECTS",254);
+        text(g_pSmallFont,"Proper Shaders",left+span*.5f,254,span*.5f,40,dim,DT_RIGHT);
         auto toggle=[&](float y,const char* name,const char* hint,bool& value){
-            if (!rows.toggle(y,name,hint,value)) return false;
+            if (!rows.toggle(y,name,hint,value,true,76.f)) return false;
             value=!value;
             return true;
         };
-        if(toggle(383,"Falling snow","Use /setw 0 for calmer snowfall.",g_snowfallEnabled)) apply();
-        if(toggle(456,"Roof & bridge shelter","Keep covered areas clear of snow.",g_roofShelterEnabled)) apply();
-        if(toggle(529,"Parked cars","Let snow settle on parked vehicles.",g_parkedCarsSnow)) apply();
-        rows.section("WORLD & INTERFACE",616);
-        if(toggle(660,"Hide 3D grass","Restore your grass setting when summer returns.",g_autoDisableGrass)){
-            if(g_winterActive && IsGrassModAvailable()){
-                if(g_autoDisableGrass){g_grassBeforeWinter=IsGrassModEnabled();SetGrassModEnabled(false);}
-                else if(g_grassBeforeWinter) SetGrassModEnabled(true);
-            }
-            SaveModManagerSeasonIni(); ShowToast("Saved");
-        }
-        if(toggle(730,"Winter HUD & map","Use winter artwork on the HUD, map and minimap.",g_winterHudMap)){
+        if(toggle(298,"Falling snow","Show snowflakes while you play.",g_snowfallEnabled)) apply();
+        if(toggle(374,"Parked cars","Let snow settle on parked vehicles.",g_parkedCarsSnow)) apply();
+        rows.section("WORLD & INTERFACE",478);
+        if(toggle(522,"Winter HUD & map","Use winter artwork on the HUD, map and minimap.",g_winterHudMap)){
             SaveModManagerSeasonIni(); SyncWinterThemeToMods(g_winterActive && g_winterHudMap); ShowToast("Saved");
         }
-        if(toggle(800,"Holiday decorations","Show festive trees, lights and snowmen.",g_winterDecorEnabled)){
+        if(toggle(598,"Holiday decorations","Show festive trees, lights and snowmen.",g_winterDecorEnabled)){
             SaveModManagerSeasonIni(); ShowToast("Saved");
         }
         const bool hasSnowTrails = IsSnowTrailsAvailable();
         bool snowTrailsOn = hasSnowTrails && IsSnowTrailsEnabled();
-        if(rows.toggle(870,"Interactive 3D snow","moduri.ro  /  Very low FPS cost",snowTrailsOn,hasSnowTrails)){
+        rows.section("SNOWTRAILS",702);
+        if(rows.toggle(746,"Interactive 3D snow","Footprints and tire tracks in marked areas.",snowTrailsOn,hasSnowTrails,76.f)){
             const bool next = !snowTrailsOn;
             if(SetSnowTrailsEnabled(next)) ShowToast(next ? "3D snow enabled" : "3D snow disabled");
             else ShowToast("Save failed");
         }
-        const int brightness=getBrightness && setBrightness ? getBrightness() : -1;
+        const int brightness=snowTrailsOn && getBrightness && setBrightness ? getBrightness() : -1;
         if(brightness>=0){
-            text(g_pSmallFont,"Snow brightness",left,940,span,26,dim);
+            text(g_pSmallFont,"Snow brightness",left,834,span,26,dim);
             const char* presets[]={"Dark","Natural","Bright","Pure white"};
             const float slot=span/4.f;
             for(int i=0;i<4;++i){
                 const float x=left+i*slot;
-                bool selected=brightness==i,hover=hit(x,967,slot,39);
-                text(g_pFont,presets[i],x,967,slot,37,selected?ink:hover?red:dim,DT_CENTER);
-                box(x+5,1004,slot-10,selected?3.f:1.f,selected?red:line);
+                bool selected=brightness==i,hover=hit(x,864,slot,39);
+                text(g_pFont,presets[i],x,864,slot,37,selected?ink:hover?red:dim,DT_CENTER);
+                box(x+5,901,slot-10,selected?3.f:1.f,selected?red:line);
                 if(hover && click && !selected) ShowToast(setBrightness(i)?"Saved":"Save failed");
             }
         }
-        // Highlighted eye-comfort tip with red /sett & /setw commands
-        if (g_pSmallFont)
-        {
-            struct Seg { const char* s; DWORD col; };
-            const Seg segs[] = {
-                { "Tip: For your eyes, use ", dim },
-                { "/sett 19", red },
-                { " or ", dim },
-                { "/sett 20", red },
-                { " and ", dim },
-                { "/setw 0", red },
-                { ".", dim }
-            };
-            float cx = left;
-            const float ty = brightness>=0 ? 1012.f : 940.f;
-            for (const auto& sg : segs)
-            {
-                RECT rcCalc = { 0, 0, 0, 0 };
-                g_pSmallFont->DrawTextA(nullptr, sg.s, -1, &rcCalc, DT_CALCRECT | DT_SINGLELINE, 0);
-                const float sw = static_cast<float>(rcCalc.right - rcCalc.left) / u;
-                const size_t slen = strlen(sg.s);
-                const float pad = (slen > 0 && sg.s[slen - 1] == ' ') ? 5.0f : 0.0f;
-                RECT rcSeg = { LONG(cx * u), LONG(ty * u), LONG((cx + sw + pad + 2.f) * u), LONG((ty + 26.f) * u) };
-                g_pSmallFont->DrawTextA(nullptr, sg.s, -1, &rcSeg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, sg.col);
-                cx += sw + pad;
-            }
+        const float tipY=brightness>=0 ? 926.f : 848.f;
+        const float tipX=left+14, tipW=span-28;
+        auto measureTip=[&](const char* key){
+            RECT rc{};
+            ModuriNav::Text(g_pSmallFont,nullptr,key,-1,&rc,DT_SINGLELINE|DT_CALCRECT,0);
+            return float(rc.right-rc.left)/u;
+        };
+        const char* hints[]={"Snow too bright? Try warmer light","For calmer snowfall, try"};
+        const char* commands[]={"/sett 19 or /sett 20","/setw 0"};
+        const float widths[]={measureTip(hints[0]),measureTip(hints[1])};
+        const bool stacked=widths[0]+8+measureTip(commands[0])>tipW ||
+                           widths[1]+8+measureTip(commands[1])>tipW;
+        const float rowH=stacked ? 44.f : 26.f;
+        const float top=stacked ? tipY-16 : tipY;
+        box(left,top,span,36+2*rowH,0x0FFFFFFF);
+        text(g_pSmallFont,"RECOMMENDATIONS",tipX,top+4,tipW,24,dim);
+        for(int i=0;i<2;++i){
+            const float y=top+30+i*rowH;
+            const float offset=stacked ? 0.f : widths[i]+6.f;
+            text(g_pSmallFont,hints[i],tipX,y,tipW,21,ink);
+            text(g_pSmallFont,commands[i],tipX+offset,y+(stacked?20.f:0.f),tipW-offset,21,red);
         }
-        bottomY = brightness>=0 ? 1044.f : 978.f;
+        bottomY=top+44+2*rowH;
     }
     const float btnGap = 14.f, btnW = (span - btnGap) * 0.5f, btnH = 50.f;
     if (DrawSnowyButton(dev, g_pFont, "Reset to Defaults", left * u, bottomY * u, btnW * u, btnH * u, mx, my, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, click, u))
     {
-        g_snowAmountPreset   = 2;
         g_snowfallEnabled    = true;
-        g_roofShelterEnabled = true;
         g_parkedCarsSnow     = true;
-        g_autoDisableGrass   = true;
         g_winterHudMap       = true;
         g_winterDecorEnabled = true;
         if (IsSnowTrailsAvailable()) SetSnowTrailsEnabled(true);
         bool resetBrightness=!setBrightness || setBrightness(1);
+        if (g_winterActive && IsGrassModAvailable()) SetGrassModEnabled(false);
         ApplySeasonSettings(g_winterActive, resetBrightness ? "Reset!" : "Save failed");
     }
     if (DrawSnowyButton(dev, g_pFont, "Close", (left + btnW + btnGap) * u, bottomY * u, btnW * u, btnH * u, mx, my, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, click, u))
     {
         SettingsMenu::Close();
     }
+    text(g_pSmallFont,"Auto-saved to .ini | /winter  /mods",left,bottomY+54,span,28,dim,DT_CENTER);
+}
+
+static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float height, float mx, float my, bool down, bool click)
+{
+    using Tab = ModuriNav::ModuriTab;
+    const float u = ModuriNav::Scale(width, height);
+    const float W = width / u;
+    const float rail = ModuriNav::RailWidth;
+    const float end = (std::min)(740.f, W - 18.f);
+    const float left = rail + 32.f, right = end - 32.f, span = right - left;
+    constexpr DWORD red = 0xFFFF505E, ink = 0xFFF9F8FA, dim = 0xFFBEC0CA, line = 0x29FFFFFF;
+
+    auto hit = [&](float x, float y, float w, float h) {
+        return mx >= x * u && mx < (x + w) * u && my >= y * u && my < (y + h) * u;
+    };
+    auto box = [&](float x, float y, float w, float h, DWORD c) {
+        DrawUtils::DrawFilledBox(dev, x * u, y * u, w * u, h * u, c);
+    };
+    auto text = [&](ID3DXFont* font, const char* str, float x, float y, float w, float h, DWORD col, DWORD align = DT_LEFT) {
+        RECT r = { LONG(x * u), LONG(y * u), LONG((x + w) * u), LONG((y + h) * u) };
+        if (!font || !str) return;
+        ModuriNav::Text(font, nullptr, str, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOCLIP | align, col);
+    };
+
+    ModuriNav::Background(dev, end * u, u);
+    if (ModuriNav::Sidebar(dev, g_pFont, g_pSmallFont, Tab::Count, mx, my, click, u, SettingsMenu::Close, false, 0.f, true))
+        return;
+
+    {
+        const float closeW = 42.f;
+        const bool closeHov = hit(end - closeW, 36.f, closeW, 50.f);
+        DrawUtils::DrawIconCross(dev, (end - closeW * 0.5f) * u, 61.f * u, 6.0f * u, 1.8f * u, closeHov ? 0xFFFFFFFF : COL_MUTED);
+        if (closeHov && click) { SettingsMenu::Close(); return; }
+    }
+
+    text(g_pTitleFont, "Draw distance", left, 36.f, span * 0.55f, 50.f, ink);
+    text(g_pSmallFont, "LIVE PREVIEW", left + span * 0.50f, 36.f, span * 0.50f - 24.f, 50.f, dim, DT_RIGHT);
+    text(g_pSmallFont, "Extend trees, palms and distant buildings without restarting.", left, 74.f, span, 30.f, dim);
+
+    const ModuriNav::SettingsRows rows{ dev, g_pFont, g_pSmallFont, u, left, right, mx, my, click };
+    ModuriNav::SettingsRows::scale = u;
+    ModuriNav::SettingsRows::pageCaption = g_pSmallFont;
+
+    const bool avail = IsDrawDistanceAvailable();
+    int pct = avail ? GetDrawDistancePercent() : 0;
+
+    // Live vector horizon preview (batched into 1 DrawPrimitiveUP call for minimal overhead)
+    {
+        const float px = left, py = 112.f, pw = span, ph = 132.f;
+        const float t = static_cast<float>(pct) / 100.0f;
+
+        struct TriVtx { float x, y, z, rhw; DWORD col; };
+        TriVtx batch[512];
+        int nVtx = 0;
+        auto pushTri = [&](float x0, float y0, float x1, float y1, float x2, float y2, DWORD col) {
+            if (nVtx + 3 > 512) return;
+            batch[nVtx++] = { (px + x0) * u, (py + y0) * u, 0.f, 1.f, col };
+            batch[nVtx++] = { (px + x1) * u, (py + y1) * u, 0.f, 1.f, col };
+            batch[nVtx++] = { (px + x2) * u, (py + y2) * u, 0.f, 1.f, col };
+        };
+        auto pushRectV = [&](float rx, float ry, float rw, float rh, DWORD cTop, DWORD cBot) {
+            if (nVtx + 6 > 512) return;
+            const float x0 = (px + rx) * u, y0 = (py + ry) * u;
+            const float x1 = (px + rx + rw) * u, y1 = (py + ry + rh) * u;
+            batch[nVtx++] = { x0, y0, 0.f, 1.f, cTop };
+            batch[nVtx++] = { x1, y0, 0.f, 1.f, cTop };
+            batch[nVtx++] = { x0, y1, 0.f, 1.f, cBot };
+            batch[nVtx++] = { x1, y0, 0.f, 1.f, cTop };
+            batch[nVtx++] = { x1, y1, 0.f, 1.f, cBot };
+            batch[nVtx++] = { x0, y1, 0.f, 1.f, cBot };
+        };
+        auto drawPine = [&](float cx, float baseY, float sz, DWORD col) {
+            pushRectV(cx - sz * 0.08f, baseY - sz * 0.25f, sz * 0.16f, sz * 0.25f, col, col);
+            pushTri(cx, baseY - sz * 1.00f, cx - sz * 0.30f, baseY - sz * 0.56f, cx + sz * 0.30f, baseY - sz * 0.56f, col);
+            pushTri(cx, baseY - sz * 0.78f, cx - sz * 0.38f, baseY - sz * 0.34f, cx + sz * 0.38f, baseY - sz * 0.34f, col);
+            pushTri(cx, baseY - sz * 0.54f, cx - sz * 0.45f, baseY - sz * 0.14f, cx + sz * 0.45f, baseY - sz * 0.14f, col);
+        };
+        auto lerpA = [](float vis, uint8_t maxA) -> DWORD {
+            return static_cast<DWORD>((std::clamp)(vis, 0.f, 1.f) * static_cast<float>(maxA));
+        };
+
+        const float horY = ph * 0.68f;
+        pushRectV(0.f, 0.f, pw, horY, 0xFF0E1424, 0xFF282B42);
+        pushRectV(0.f, ph * 0.46f, pw, ph * 0.28f, 0x00FF505E, 0x26FF6B74);
+        pushRectV(0.f, horY, pw, ph - horY, 0xFF141720, 0xFF0B0D14);
+
+        const float farVis = (std::clamp)((t - 0.10f) / 0.65f, 0.f, 1.f);
+        if (farVis > 0.02f)
+        {
+            const DWORD mtnCol = (lerpA(farVis, 215) << 24) | 0x2E354D;
+            const DWORD capCol = (lerpA(farVis, 130) << 24) | 0x525D7D;
+            pushTri(pw * 0.24f, horY - 52.f, pw * 0.04f, horY, pw * 0.44f, horY, mtnCol);
+            pushTri(pw * 0.37f, horY - 38.f, pw * 0.20f, horY, pw * 0.56f, horY, mtnCol);
+            pushTri(pw * 0.24f, horY - 52.f, pw * 0.19f, horY - 36.f, pw * 0.29f, horY - 36.f, capCol);
+
+            const float skyVis = (std::clamp)((t - 0.25f) / 0.55f, 0.f, 1.f);
+            if (skyVis > 0.02f)
+            {
+                const DWORD bldCol = (lerpA(skyVis, 200) << 24) | 0x283048;
+                const float bldSpec[][3] = {
+                    {0.62f, 14.f, 24.f}, {0.66f, 10.f, 36.f}, {0.70f, 16.f, 20.f},
+                    {0.75f, 12.f, 42.f}, {0.80f, 15.f, 28.f}, {0.85f, 11.f, 32.f}, {0.90f, 14.f, 18.f}
+                };
+                for (const auto& b : bldSpec)
+                    pushRectV(pw * b[0], horY - b[2], b[1], b[2], bldCol, bldCol);
+            }
+        }
+
+        const float midFarVis = (std::clamp)((t - 0.03f) / 0.50f, 0.f, 1.f);
+        if (midFarVis > 0.02f)
+        {
+            const DWORD hillCol = (lerpA(midFarVis, 230) << 24) | 0x1F2739;
+            pushTri(pw * 0.58f, horY - 18.f, pw * 0.32f, horY + 4.f, pw * 0.92f, horY + 4.f, hillCol);
+            pushTri(pw * 0.16f, horY - 14.f, 0.f, horY + 4.f, pw * 0.42f, horY + 4.f, hillCol);
+
+            const float farTrees[][3] = {
+                {0.10f, 16.f, 0.05f}, {0.16f, 19.f, 0.12f}, {0.23f, 17.f, 0.22f}, {0.31f, 21.f, 0.32f},
+                {0.39f, 18.f, 0.45f}, {0.48f, 22.f, 0.30f}, {0.56f, 19.f, 0.20f}, {0.64f, 20.f, 0.52f},
+                {0.73f, 18.f, 0.62f}, {0.82f, 21.f, 0.40f}, {0.91f, 17.f, 0.70f}
+            };
+            for (const auto& ft : farTrees)
+            {
+                const float tv = (std::clamp)((t - ft[2] * 0.75f) / 0.25f, 0.f, 1.f);
+                if (tv > 0.03f)
+                    drawPine(pw * ft[0], horY + 4.f, ft[1], (lerpA(tv, 235) << 24) | 0x223340);
+            }
+        }
+
+        const float nearTrees[][3] = {
+            {0.06f, 34.f, 0.00f}, {0.14f, 28.f, 0.00f}, {0.27f, 31.f, 0.05f},
+            {0.44f, 27.f, 0.12f}, {0.79f, 33.f, 0.00f}, {0.89f, 38.f, 0.00f}, {0.95f, 29.f, 0.05f}
+        };
+        for (const auto& nt : nearTrees)
+        {
+            const float tv = (nt[2] <= 0.f) ? 1.f : (std::clamp)((t - nt[2] * 0.5f) / 0.20f, 0.f, 1.f);
+            if (tv > 0.03f)
+                drawPine(pw * nt[0], horY + 18.f, nt[1], (lerpA(tv, 250) << 24) | 0x16222C);
+        }
+
+        const uint8_t fogAlpha = static_cast<uint8_t>(185.f * (1.0f - t * 0.82f));
+        const DWORD fogTop = (static_cast<DWORD>(fogAlpha / 3) << 24) | 0x1A2033;
+        const DWORD fogMid = (static_cast<DWORD>(fogAlpha) << 24) | 0x242C42;
+        pushRectV(0.f, horY - 40.f, pw, 42.f, fogTop, fogMid);
+        pushRectV(0.f, horY + 2.f, pw, 22.f, fogMid, 0x00141720);
+
+        pushTri(pw * 0.50f, horY + 6.f, pw * 0.42f, ph, pw * 0.58f, ph, 0xCC161922);
+        pushTri(pw * 0.50f, horY + 10.f, pw * 0.494f, ph, pw * 0.506f, ph, 0x44FF505E);
+
+        if (nVtx >= 3)
+        {
+            ModuriNav::detail::BeginFlat(dev);
+            dev->SetRenderState(D3DRS_SHADEMODE, D3DSHADE_GOURAUD);
+            dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, nVtx / 3, batch, sizeof(TriVtx));
+        }
+
+        DrawUtils::DrawRoundedBorder(dev, px * u, py * u, pw * u, ph * u, 4.0f * u, 1.0f * u, 0x2EFFFFFF);
+        const int treeMeters = (pct == 0) ? 300 : static_cast<int>(300.f + t * 450.f);
+        const float horizonKm = 1.0f + (pct == 0 ? 0.0f : (t * 2.0f));
+        char reachBuf[64];
+        snprintf(reachBuf, sizeof(reachBuf), "~%dm trees  |  ~%.1f km horizon", treeMeters, horizonKm);
+        text(g_pSmallFont, reachBuf, px + 12.f, py + ph - 26.f, pw - 24.f, 22.f, 0xDDE8ECF5, DT_RIGHT);
+    }
+
+    rows.section("VISIBILITY", 258.f);
+
+    char valBuf[32];
+    snprintf(valBuf, sizeof(valBuf), "%d%%", pct);
+
+    const float prevPos = static_cast<float>(pct) / 100.0f;
+    const float newPos = ModuriNav::SettingsRows::slider(
+        dev, g_pFont, "Draw distance", valBuf,
+        left * u, 302.f * u, span * u, 62.f * u,
+        prevPos, mx, my, down && avail, click && avail, g_drawDistSliderActive, 1, 0);
+
+    if (avail && fabsf(newPos - prevPos) > 0.001f)
+    {
+        int snapped = static_cast<int>(roundf(newPos * 20.0f)) * 5;
+        snapped = (std::clamp)(snapped, 0, 100);
+        if (snapped != pct)
+        {
+            SetDrawDistancePercent(snapped);
+            pct = snapped;
+        }
+    }
+
+    // Quick preset selector strip
+    text(g_pSmallFont, "Quick presets", left, 378.f, span, 26.f, dim);
+    const char* presetLabels[5] = { "Off", "Low", "Balanced", "High", "Ultra" };
+    const int   presetVals[5]   = { 0, 10, 35, 65, 100 };
+    const float slotW = span / 5.f;
+    for (int i = 0; i < 5; ++i)
+    {
+        const float x = left + i * slotW;
+        const bool selected = (pct == presetVals[i]);
+        const bool over = avail && hit(x, 408.f, slotW, 40.f);
+        text(g_pFont, presetLabels[i], x, 408.f, slotW, 38.f, selected ? ink : (over ? red : dim), DT_CENTER);
+        box(x + 4.f, 446.f, slotW - 8.f, selected ? 3.f : 1.f, selected ? red : line);
+        if (over && click && !selected)
+        {
+            if (SetDrawDistancePercent(presetVals[i]))
+            {
+                pct = presetVals[i];
+                ShowToast("Saved");
+            }
+        }
+    }
+
+    // Dynamic FPS impact notice card
+    const char* impactTitle = "FPS impact: None (GTA SA default)";
+    const char* impactDesc  = "Original game view distance. Best option for maximum FPS.";
+    DWORD impactCol = COL_GREEN;
+    DWORD impactBg  = D3DCOLOR_ARGB(255, 14, 24, 18);
+    DWORD impactBor = D3DCOLOR_ARGB(170, 34, 197, 94);
+    if (pct > 0 && pct <= 20)
+    {
+        impactTitle = "FPS impact: Minimal (safe default)";
+        impactDesc  = "Extends distant trees, palms and skyline with almost no FPS drop.";
+        impactCol   = COL_GREEN;
+        impactBg    = D3DCOLOR_ARGB(255, 14, 24, 18);
+        impactBor   = D3DCOLOR_ARGB(170, 34, 197, 94);
+    }
+    else if (pct > 20 && pct <= 55)
+    {
+        impactTitle = "FPS impact: Moderate";
+        impactDesc  = "Renders more distant trees and buildings. May lower FPS in dense cities.";
+        impactCol   = COL_AMBER;
+        impactBg    = D3DCOLOR_ARGB(255, 28, 22, 12);
+        impactBor   = D3DCOLOR_ARGB(185, 245, 158, 11);
+    }
+    else if (pct > 55)
+    {
+        impactTitle = "FPS impact: High";
+        impactDesc  = "Pushes trees and skyline far out. Lower this slider if your FPS drops.";
+        impactCol   = COL_RED;
+        impactBg    = D3DCOLOR_ARGB(255, 28, 14, 18);
+        impactBor   = D3DCOLOR_ARGB(195, 239, 68, 68);
+    }
+
+    const float cardY = 472.f;
+    const float cardH = 82.f;
+    DrawUtils::DrawRoundedRect(dev, left * u, cardY * u, span * u, cardH * u, 4.0f * u, impactBg);
+    DrawUtils::DrawRoundedBorder(dev, left * u, cardY * u, span * u, cardH * u, 4.0f * u, 1.0f * u, impactBor);
+    DrawUtils::DrawRoundedRect(dev, (left + 14.f) * u, (cardY + 18.f) * u, 10.f * u, 10.f * u, 5.f * u, impactCol);
+    if (g_pFont)
+    {
+        RECT rcIT = { LONG((left + 32.f) * u), LONG((cardY + 10.f) * u), LONG((right - 14.f) * u), LONG((cardY + 34.f) * u) };
+        ModuriNav::Text(g_pFont, nullptr, impactTitle, -1, &rcIT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, impactCol);
+    }
+    if (g_pSmallFont)
+    {
+        RECT rcID = { LONG((left + 14.f) * u), LONG((cardY + 38.f) * u), LONG((right - 14.f) * u), LONG((cardY + cardH - 6.f) * u) };
+        ModuriNav::Text(g_pSmallFont, nullptr, impactDesc, -1, &rcID, DT_LEFT | DT_TOP | DT_WORDBREAK, COL_TEXT2);
+    }
+
+    // Bottom 2-column action row
+    const float bottomY = 578.f;
+    const float btnGap = 14.f, btnW = (span - btnGap) * 0.5f, btnH = 50.f;
+    if (DrawSnowyButton(dev, g_pFont, "Reset to Defaults", left * u, bottomY * u, btnW * u, btnH * u, mx, my, down, click, u))
+    {
+        if (avail) SetDrawDistancePercent(10);
+        ShowToast("Reset!");
+    }
+    if (DrawSnowyButton(dev, g_pFont, "Close", (left + btnW + btnGap) * u, bottomY * u, btnW * u, btnH * u, mx, my, down, click, u))
+    {
+        SettingsMenu::Close();
+    }
+    text(g_pSmallFont, "Auto-saved to .ini | /dd  /mods", left, bottomY + 54.f, span, 28.f, dim, DT_CENTER);
 }
 
 // Other plugins draw independently. Restore chat when the last sidebar stops drawing.
@@ -1537,7 +1922,6 @@ void SettingsMenu::Render()
 
 void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 {
-    Process();
     if (!g_isOpen || !pDevice)
         return;
 
@@ -1554,6 +1938,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     {
         g_pMenuSB->Release();
         g_pMenuSB = nullptr;
+        if (g_pTextSprite) { g_pTextSprite->Release(); g_pTextSprite = nullptr; }
         g_menuSbDev = nullptr;
     }
     if (!g_pMenuSB)
@@ -1562,7 +1947,10 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             return;
         g_menuSbDev = pDevice;
     }
+    if (!g_pTextSprite || g_textSpriteDev != pDevice)
+        Moduri_GetSharedTextSprite(pDevice);
     g_pMenuSB->Capture();
+    ModuriNav::BeginDeferredText(g_pTextSprite);
 
     D3DMATRIX matWorld{}, matView{}, matProj{};
     pDevice->GetTransform(D3DTS_WORLD, &matWorld);
@@ -1570,6 +1958,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     pDevice->GetTransform(D3DTS_PROJECTION, &matProj);
 
     auto cleanupAndExit = [&]() {
+        ModuriNav::EndDeferredText();
         g_pMenuSB->Apply();
         pDevice->SetTransform(D3DTS_WORLD, &matWorld);
         pDevice->SetTransform(D3DTS_VIEW, &matView);
@@ -1629,12 +2018,22 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 ModuriNav::Text(g_pSmallFont,nullptr, g_toastText.c_str(), -1, &rcToast, DT_CENTER | DT_VCENTER | DT_SINGLELINE, COL_TEXT);
         }
 
+        // Flush all batched menu text in 1 D3DXSprite pass before drawing the cursor on top!
+        ModuriNav::FlushDeferredText();
+
         // Custom Vector Cursor on Top
         DrawUtils::DrawCursor(pDevice, mouseX, mouseY, uiScale);
 
     };
     if(g_winterView){
         DrawWinterPage(pDevice,screenW,screenH,mouseX,mouseY,lmbClicked);
+        if(!g_isOpen) SampUtils::SetMenuChatHidden(false);
+        if(g_isOpen) finishMenu();
+        cleanupAndExit();
+        return;
+    }
+    if(g_drawDistView){
+        DrawDrawDistancePage(pDevice,screenW,screenH,mouseX,mouseY,lmbDown,lmbClicked);
         if(!g_isOpen) SampUtils::SetMenuChatHidden(false);
         if(g_isOpen) finishMenu();
         cleanupAndExit();
@@ -1825,8 +2224,11 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     {
         const bool hasPs = IsProperShadersIniAvailable();
         const bool hasGrass = IsGrassModAvailable();
+        const bool hasDd = IsDrawDistanceAvailable();
         const bool psEnabled = hasPs && IsProperShadersEnabled();
         const bool grassEnabled = hasGrass && IsGrassModEnabled();
+        const int  ddPercent = hasDd ? GetDrawDistancePercent() : 0;
+        const bool ddEnabled = hasDd && (ddPercent > 0);
 
         // Top status banner across full right area
         const bool isLowFps = (g_currentFps > 0 && g_currentFps < 50);
@@ -1905,14 +2307,27 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             }
         }
 
-        if (!hasPs && !hasGrass)
+        if (hasDd)
+        {
+            const char* ddDesc = "Applies live. Lowering this increases FPS in open areas.";
+            if (drawPerfToggleRow("Draw distance", ddDesc, ddEnabled, false))
+            {
+                const int nextPct = ddEnabled ? 0 : 10;
+                if (SetDrawDistancePercent(nextPct))
+                    ShowToast(nextPct > 0 ? "Draw distance enabled" : "Draw distance disabled");
+                else
+                    ShowToast("Save failed");
+            }
+        }
+
+        if (!hasPs && !hasGrass && !hasDd)
         {
             DrawUtils::DrawRoundedRect(pDevice, rightX, curY, rightAreaW, rowH, 4.0f * uiScale, COL_PANEL);
             DrawUtils::DrawRoundedBorder(pDevice, rightX, curY, rightAreaW, rowH, 4.0f * uiScale, 1.0f * uiScale, COL_BORDER);
             if (g_pSmallFont)
             {
                 RECT rcNone = { static_cast<LONG>(rightX + 14.0f * uiScale), static_cast<LONG>(curY), static_cast<LONG>(rightX + rightAreaW - 14.0f * uiScale), static_cast<LONG>(curY + rowH) };
-                ModuriNav::Text(g_pSmallFont,nullptr, "No heavy graphics mods (Proper Shaders / 3D Grass) detected.", -1, &rcNone, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+                ModuriNav::Text(g_pSmallFont,nullptr, "No heavy graphics mods (Proper Shaders / 3D Grass / Draw distance) detected.", -1, &rcNone, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
             }
             curY += rowH + 10.0f * uiScale;
         }
@@ -1955,6 +2370,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             }
             if (hasGrass)
                 SetGrassModEnabled(true);
+            if (hasDd)
+                SetDrawDistancePercent(10);
             ShowToast(changedRestart ? "Reset - Restart game" : "Reset!");
         }
 

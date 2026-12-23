@@ -129,14 +129,14 @@ namespace
     {
         if (!f || !txt) return;
         RECT rc = { static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + w), static_cast<LONG>(y + h) };
-        f->DrawTextA(nullptr, txt, -1, &rc, fmt, col);
+        ModuriNav::Text(f, nullptr, txt, static_cast<int>(strlen(txt)), &rc, fmt, col);
     }
 
     float MeasureTextRaw(ID3DXFont* f, const char* txt)
     {
         if (!f || !txt || !txt[0]) return 0.0f;
         RECT rc = { 0, 0, 0, 0 };
-        f->DrawTextA(nullptr, txt, -1, &rc, DT_CALCRECT | DT_SINGLELINE, 0);
+        ModuriNav::Text(f, nullptr, txt, static_cast<int>(strlen(txt)), &rc, DT_CALCRECT | DT_SINGLELINE, 0);
         return static_cast<float>(rc.right - rc.left);
     }
 
@@ -550,7 +550,7 @@ namespace
         }
         else
         {
-            // TAB 1: ACCOUNTS ??? Structured Password Editor Card + Framed Scrollable Accounts List
+            // TAB 1: ACCOUNTS — Structured Password Editor Card + Framed Scrollable Accounts List
             const float edCardY = rowsTopY;
             const float edCardH = 84.0f * uiScale;
             const float innerPad = 12.0f * uiScale;
