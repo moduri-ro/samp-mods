@@ -507,13 +507,25 @@ namespace
 
     void* FindUpdatePlayersAddr(void* sbDrawAddr)
     {
-        if (!sbDrawAddr) return nullptr;
+        if (!sbDrawAddr || !g_sampBase) return nullptr;
+        PoolOffsets o;
+        const bool hasNetGameOff = GetPoolOffsets(g_sampVer, o);
+        const uint32_t expectedNetGameVa = hasNetGameOff
+            ? static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_sampBase + o.netGameRva))
+            : 0;
+
         const uint8_t* p = reinterpret_cast<const uint8_t*>(sbDrawAddr);
         // CScoreboard::Draw: scan for 8B 0D <pNetGame> E8 <rel32 CNetGame::UpdatePlayers>
-        for (size_t i = 0x20; i < 0x70; ++i)
+        for (size_t i = 0x18; i < 0xC0; ++i)
         {
             if (p[i] == 0x8B && p[i + 1] == 0x0D && p[i + 6] == 0xE8)
             {
+                if (expectedNetGameVa != 0)
+                {
+                    const uint32_t loadedVa = *reinterpret_cast<const uint32_t*>(p + i + 2);
+                    if (loadedVa != expectedNetGameVa)
+                        continue;
+                }
                 int32_t rel = *reinterpret_cast<const int32_t*>(p + i + 7);
                 return const_cast<uint8_t*>(p + i + 11 + rel);
             }
@@ -1133,6 +1145,9 @@ namespace
 
         bool tabVisible = sbWantOpen;
         bool menuOpen   = SettingsMenu::IsOpen();
+
+        if (!menuOpen && !tabVisible && !SettingsMenu::HasActiveToast())
+            return;
 
         HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
         if (hwnd && IsIconic(hwnd)) return;

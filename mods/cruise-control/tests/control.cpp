@@ -1,7 +1,20 @@
 #include "../src/Control.h"
 #include <cassert>
+#include <initializer_list>
 int main(){
     using namespace Cruise;
+    assert(lockSpeed(60.49f)==60 && lockSpeed(60.5f)==61);
+    assert(lockSpeed(79.49f)==79 && lockSpeed(79.5f)==80);
+    for(int dt : {8,16,33}) for(int load : {12,65,155}){
+        SpeedHold hold;
+        float speed=79.49f;
+        for(int t=dt;t<=6000;t+=dt){
+            short pedal=hold.update(79,speed,false,t);
+            speed+=(pedal-load)*dt*.00008f;
+        }
+        assert(std::abs(speed-79.f)<.1f);
+        assert(hold.update(79,81,true,6100)==255 && hold.base==65.f);
+    }
     assert(demand(120,116,false)==255);
     assert(demand(120,122,false)==0);
     assert(demand(120,150,true)==255);

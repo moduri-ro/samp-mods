@@ -42,6 +42,7 @@ private:
     static void RenderMinimalistHud(IDirect3DDevice9* pDevice, class CPlayerPed* pPed, float scale, float screenW);
     static void RenderGta6Hud(IDirect3DDevice9* pDevice, class CPlayerPed* pPed, float scale, float screenW);
     static void RenderRpgHud(IDirect3DDevice9* pDevice, class CPlayerPed* pPed, float scale, float screenW);
+    static void RenderDigitalBoldHud(IDirect3DDevice9* pDevice, class CPlayerPed* pPed, float scale, float screenW);
     static void RenderAdminReportsBadge(IDirect3DDevice9* pDevice, float rightEdge, float curY, float scale);
     static void RenderFPSCounter(IDirect3DDevice9* pDevice, float scale);
 
@@ -71,6 +72,7 @@ private:
     static void DrawTexturedRect(IDirect3DDevice9* pDevice, IDirect3DTexture9* pTexture, float x, float y, float w, float h, DWORD color = 0xFFFFFFFF);
     static void DrawTextWithOutline(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, DWORD outlineColor = 0xFF000000, DWORD format = DT_LEFT | DT_SINGLELINE, float outlineDist = 1.5f);
     static void DrawTextWithShadow(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, DWORD format = DT_LEFT | DT_SINGLELINE);
+    static void DrawTextWithSoftShadow(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, BYTE shadowAlpha = 140, DWORD format = DT_LEFT | DT_SINGLELINE);
     static void DrawTextWithCrispOutline(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, DWORD outlineColor = D3DCOLOR_ARGB(235, 0, 0, 0), DWORD format = DT_LEFT | DT_SINGLELINE);
 
     static int GetPlayerWantedLevelSafe(class CPlayerPed* pPed);
@@ -83,6 +85,11 @@ private:
     static ID3DXFont* s_pFontMetaVal;
     static ID3DXFont* s_pFontSmall;
     static ID3DXFont* s_pFontFps[3];
+    static ID3DXFont* s_pFontBoldTime;
+    static ID3DXFont* s_pFontBoldCash;
+    static ID3DXFont* s_pFontBoldHp;
+    static ID3DXFont* s_pFontBoldInfo;
+    static ID3DXFont* s_pFontBoldMicro;
 
     static IDirect3DTexture9* s_pFistTextures[Config::NUM_FIST_STYLES];
     static constexpr int MAX_CUSTOM_WEAPONS = 70;
@@ -106,7 +113,14 @@ private:
     static IDirect3DTexture9* s_pRpgStarTexture;
     static IDirect3DTexture9* s_pRpgCashTexture;
     static IDirect3DTexture9* s_pRpgOxygenTexture;
+    static IDirect3DTexture9* s_pRpgFistCleanTexture;
+    static IDirect3DTexture9* s_pBoldAvatarCircleTex;
+    static IDirect3DTexture9* s_pBoldGlassBoxTex;
+    static IDirect3DTexture9* s_pBoldHeartTex;
+    static IDirect3DTexture9* s_pBoldCashCoinTex;
+    static IDirect3DTexture9* s_pBoldSoftGlowTex;
     static void EnsureRpgTextures(IDirect3DDevice9* pDevice);
+    static void EnsureBoldHudTextures(IDirect3DDevice9* pDevice);
     static void ReleaseRpgTextures();
 
     static bool s_fontsLoaded;

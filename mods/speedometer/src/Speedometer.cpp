@@ -60,7 +60,275 @@ ID3DXFont* Speedometer::s_pFontPlainUnit = nullptr;
 ID3DXFont* Speedometer::s_pFontPlainOdo = nullptr;
 ID3DXFont* Speedometer::s_pFontPlainLabel = nullptr;
 
+ID3DXFont* Speedometer::s_pFontBoldSpd = nullptr;
+ID3DXFont* Speedometer::s_pFontBoldUnit = nullptr;
+ID3DXFont* Speedometer::s_pFontBoldHp = nullptr;
+ID3DXFont* Speedometer::s_pFontBoldOdo = nullptr;
+ID3DXFont* Speedometer::s_pFontBoldKm = nullptr;
+
+static constexpr float kDigitalBoldScale = 1.12f;
+
 static constexpr float kMinimalSvgScale = 0.92f;
+static bool s_inHudRender = false;
+static bool s_showFuelForVeh = true;
+
+static IDirect3DStateBlock9* s_pCachedStateBlock = nullptr;
+static IDirect3DDevice9*     s_pCachedSbDevice   = nullptr;
+static ID3DXSprite*          s_pTextSprite       = nullptr;
+static IDirect3DDevice9*     s_pSpriteDevice     = nullptr;
+static IDirect3DTexture9*    s_pBoldIconTex      = nullptr;
+static IDirect3DDevice9*     s_pBoldIconDev      = nullptr;
+
+struct SpeedoTexVertex2D
+{
+    float x, y, z, rhw;
+    DWORD color;
+    float u, v;
+};
+#define FVF_SPEEDO2D_TEX (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1)
+
+// Build a 6-slot 64x64 (384x64) 16x supersampled analytic-SDF icon atlas in D3DPOOL_MANAGED.
+// Slots: 0=Wrench, 1=FuelPump, 2=Headlights, 3=Padlock, 4=Engine, 5=Warning.
+static IDirect3DTexture9* EnsureBoldIconAtlas(IDirect3DDevice9* pDevice)
+{
+    if (!pDevice) return nullptr;
+    if (s_pBoldIconTex && s_pBoldIconDev != pDevice)
+    {
+        s_pBoldIconTex->Release();
+        s_pBoldIconTex = nullptr;
+        s_pBoldIconDev = nullptr;
+    }
+    if (s_pBoldIconTex) return s_pBoldIconTex;
+
+    constexpr int kTile = 64;
+    constexpr int kSlots = 6;
+    constexpr int kTexW = kTile * kSlots;
+    constexpr int kTexH = kTile;
+    constexpr float kPi = 3.14159265f;
+
+    if (FAILED(pDevice->CreateTexture(kTexW, kTexH, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &s_pBoldIconTex, nullptr)) || !s_pBoldIconTex)
+        return nullptr;
+    s_pBoldIconDev = pDevice;
+
+    auto sdSeg = [](float px, float py, float ax, float ay, float bx, float by) -> float {
+        const float pax = px - ax, pay = py - ay;
+        const float bax = bx - ax, bay = by - ay;
+        const float denom = bax * bax + bay * bay;
+        const float h = (denom > 1e-6f) ? std::clamp((pax * bax + pay * bay) / denom, 0.0f, 1.0f) : 0.0f;
+        const float dx = pax - bax * h;
+        const float dy = pay - bay * h;
+        return sqrtf(dx * dx + dy * dy);
+    };
+
+    auto sdRoundRectOutline = [](float px, float py, float cx, float cy, float hw, float hh, float r) -> float {
+        const float qx = fabsf(px - cx) - (hw - r);
+        const float qy = fabsf(py - cy) - (hh - r);
+        const float ox = (std::max)(qx, 0.0f);
+        const float oy = (std::max)(qy, 0.0f);
+        const float outside = sqrtf(ox * ox + oy * oy);
+        const float inside = (std::min)((std::max)(qx, qy), 0.0f);
+        return fabsf(outside + inside - r);
+    };
+
+    // Exact distance to circular arc centered at (cx,cy), radius r, angle [a0, a1] (a1 > a0)
+    auto sdArc = [&](float px, float py, float cx, float cy, float r, float a0, float a1) -> float {
+        float ang = atan2f(py - cy, px - cx);
+        while (ang < a0) ang += 2.0f * kPi;
+        while (ang > a0 + 2.0f * kPi) ang -= 2.0f * kPi;
+        if (ang >= a0 && ang <= a1)
+        {
+            const float dx = px - cx, dy = py - cy;
+            return fabsf(sqrtf(dx * dx + dy * dy) - r);
+        }
+        const float x0 = cx + cosf(a0) * r, y0 = cy + sinf(a0) * r;
+        const float x1 = cx + cosf(a1) * r, y1 = cy + sinf(a1) * r;
+        const float d0 = sqrtf((px - x0) * (px - x0) + (py - y0) * (py - y0));
+        const float d1 = sqrtf((px - x1) * (px - x1) + (py - y1) * (py - y1));
+        return (std::min)(d0, d1);
+    };
+
+    auto evalIcon = [&](int slot, float x, float y, float& outHalfStroke) -> float {
+        float d = 1e6f;
+        auto addSeg = [&](float ax, float ay, float bx, float by) {
+            d = (std::min)(d, sdSeg(x, y, ax, ay, bx, by));
+        };
+        auto addPoly = [&](const float (*pts)[2], int n, bool closed) {
+            const int cnt = closed ? n : (n - 1);
+            for (int i = 0; i < cnt; ++i)
+            {
+                const int j = (i + 1) % n;
+                addSeg(pts[i][0], pts[i][1], pts[j][0], pts[j][1]);
+            }
+        };
+
+        if (slot == 0) // Wrench
+        {
+            outHalfStroke = 1.0f;
+            static const float kWrench[][2] = {
+                { 14.7f,  6.3f }, { 14.7f,  7.7f }, { 16.3f,  9.3f }, { 17.7f,  9.3f },
+                { 21.5f,  5.5f }, { 21.8f,  8.3f }, { 20.4f, 11.4f }, { 17.4f, 13.5f },
+                { 13.6f, 13.4f }, {  6.7f, 20.3f }, {  4.4f, 20.6f }, {  3.2f, 19.2f },
+                {  3.7f, 17.3f }, { 10.6f, 10.4f }, { 10.4f,  7.0f }, { 12.1f,  3.9f },
+                { 15.2f,  2.3f }, { 18.5f,  2.5f }
+            };
+            addPoly(kWrench, static_cast<int>(sizeof(kWrench) / sizeof(kWrench[0])), true);
+        }
+        else if (slot == 1) // Fuel Pump
+        {
+            outHalfStroke = 1.0f;
+            d = (std::min)(d, sdRoundRectOutline(x, y, 9.0f, 12.0f, 5.0f, 9.0f, 2.0f));
+            addSeg(7.0f, 7.0f, 11.0f, 7.0f);
+            addSeg(14.0f, 9.0f, 16.0f, 9.0f);
+            d = (std::min)(d, sdArc(x, y, 16.0f, 11.0f, 2.0f, -0.5f * kPi, 0.0f));
+            addSeg(18.0f, 11.0f, 18.0f, 17.0f);
+            d = (std::min)(d, sdArc(x, y, 19.5f, 17.0f, 1.5f, 0.0f, kPi));
+            addSeg(21.0f, 17.0f, 21.0f, 8.0f);
+            addSeg(21.0f, 8.0f, 18.0f, 5.0f);
+        }
+        else if (slot == 2) // Headlights
+        {
+            outHalfStroke = 1.05f;
+            addSeg(9.0f, 5.0f, 9.0f, 19.0f);
+            addSeg(9.0f, 5.0f, 11.0f, 5.0f);
+            addSeg(9.0f, 19.0f, 11.0f, 19.0f);
+            d = (std::min)(d, sdArc(x, y, 11.0f, 12.0f, 7.0f, -0.5f * kPi, 0.5f * kPi));
+            addSeg(3.0f, 8.0f, 6.0f, 8.0f);
+            addSeg(3.0f, 12.0f, 6.0f, 12.0f);
+            addSeg(3.0f, 16.0f, 6.0f, 16.0f);
+        }
+        else if (slot == 3) // Padlock
+        {
+            outHalfStroke = 1.05f;
+            d = (std::min)(d, sdRoundRectOutline(x, y, 12.0f, 15.5f, 7.0f, 4.5f, 2.0f));
+            addSeg(8.0f, 11.0f, 8.0f, 8.0f);
+            addSeg(16.0f, 11.0f, 16.0f, 8.0f);
+            d = (std::min)(d, sdArc(x, y, 12.0f, 8.0f, 4.0f, kPi, 2.0f * kPi));
+        }
+        else if (slot == 4) // Engine (clean symmetric check-engine dashboard outline)
+        {
+            outHalfStroke = 0.88f;
+            static const float kEngBody[][2] = {
+                {  7.8f,  8.2f }, { 16.2f,  8.2f }, { 16.2f, 10.2f }, { 18.8f, 10.2f },
+                { 18.8f,  8.6f }, { 21.4f,  8.6f }, { 21.4f, 18.0f }, { 18.8f, 18.0f },
+                { 18.8f, 16.4f }, { 16.8f, 16.4f }, { 16.8f, 19.0f }, {  9.6f, 19.0f },
+                {  7.6f, 17.0f }, {  5.6f, 17.0f }, {  5.6f, 10.2f }
+            };
+            addPoly(kEngBody, static_cast<int>(sizeof(kEngBody) / sizeof(kEngBody[0])), true);
+            addSeg(8.6f, 5.2f, 15.4f, 5.2f);   // Top T-cap bar
+            addSeg(12.0f, 5.2f, 12.0f, 8.2f);  // Top T-cap stem
+            addSeg(5.6f, 13.4f, 2.6f, 13.4f);  // Left intake neck
+            addSeg(2.6f, 9.6f, 2.6f, 17.0f);   // Left intake flange
+        }
+        else // Slot 5: Warning Triangle
+        {
+            outHalfStroke = 1.02f;
+            addSeg(12.0f, 4.2f, 21.2f, 20.2f);
+            addSeg(21.2f, 20.2f, 2.8f, 20.2f);
+            addSeg(2.8f, 20.2f, 12.0f, 4.2f);
+            addSeg(12.0f, 9.8f, 12.0f, 14.3f);
+            const float dx = x - 12.0f, dy = y - 17.3f;
+            d = (std::min)(d, sqrtf(dx * dx + dy * dy));
+        }
+        return d;
+    };
+
+    D3DLOCKED_RECT lr{};
+    if (SUCCEEDED(s_pBoldIconTex->LockRect(0, &lr, nullptr, 0)))
+    {
+        // Map 24x24 SVG box with 2-unit padding on each side (-2..26 -> 28 units across 64px)
+        constexpr float kSvgMin = -2.0f;
+        constexpr float kSvgSpan = 28.0f;
+        constexpr float kUnitsPerPx = kSvgSpan / static_cast<float>(kTile);
+        constexpr int kSS = 4; // 4x4 = 16x supersampling
+
+        for (int slot = 0; slot < kSlots; ++slot)
+        {
+            for (int py = 0; py < kTile; ++py)
+            {
+                DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + py * lr.Pitch);
+                for (int px = 0; px < kTile; ++px)
+                {
+                    float cov = 0.0f;
+                    for (int sy = 0; sy < kSS; ++sy)
+                    {
+                        const float uy = kSvgMin + (static_cast<float>(py) + (static_cast<float>(sy) + 0.5f) / static_cast<float>(kSS)) * kUnitsPerPx;
+                        for (int sx = 0; sx < kSS; ++sx)
+                        {
+                            const float ux = kSvgMin + (static_cast<float>(px) + (static_cast<float>(sx) + 0.5f) / static_cast<float>(kSS)) * kUnitsPerPx;
+                            float halfSw = 1.0f;
+                            const float dist = evalIcon(slot, ux, uy, halfSw);
+                            const float edge = halfSw - dist;
+                            const float aa = kUnitsPerPx * 0.45f;
+                            const float a = std::clamp((edge + aa) / (2.0f * aa), 0.0f, 1.0f);
+                            cov += a;
+                        }
+                    }
+                    cov /= static_cast<float>(kSS * kSS);
+                    const DWORD alpha = static_cast<DWORD>(std::clamp(static_cast<int>(roundf(cov * 255.0f)), 0, 255));
+                    row[slot * kTile + px] = (alpha << 24) | 0x00FFFFFFu;
+                }
+            }
+        }
+        s_pBoldIconTex->UnlockRect(0);
+    }
+
+    return s_pBoldIconTex;
+}
+
+static void EnsureTextSprite(IDirect3DDevice9* pDevice)
+{
+    if (!pDevice) return;
+    if (s_pTextSprite && s_pSpriteDevice != pDevice)
+    {
+        s_pTextSprite->Release();
+        s_pTextSprite = nullptr;
+        s_pSpriteDevice = nullptr;
+    }
+    if (!s_pTextSprite)
+    {
+        if (SUCCEEDED(D3DXCreateSprite(pDevice, &s_pTextSprite)) && s_pTextSprite)
+            s_pSpriteDevice = pDevice;
+    }
+}
+
+static void Restore2DStatesAfterSprite(IDirect3DDevice9* pDevice)
+{
+    if (!pDevice) return;
+    pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    pDevice->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+    pDevice->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    pDevice->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    pDevice->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    pDevice->SetVertexShader(nullptr);
+    pDevice->SetPixelShader(nullptr);
+    pDevice->SetTexture(0, nullptr);
+}
+
+static bool IsNonFuelVehicleModel(int modelId)
+{
+    switch (modelId)
+    {
+    // Planes
+    case 460: case 476: case 511: case 512: case 513: case 519: case 520:
+    case 553: case 577: case 592: case 593:
+    // Helicopters (487 = Maverick, 488 = News Chopper, 497 = Police Maverick, etc.)
+    case 417: case 425: case 447: case 469: case 487: case 488: case 497:
+    case 548: case 563:
+    // Bicycles
+    case 481: case 509: case 510:
+    // Boats
+    case 430: case 446: case 452: case 453: case 454: case 472: case 473:
+    case 484: case 493: case 595:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static inline bool ShouldShowFuel()
+{
+    return Config::ShowFuel() && (!s_inHudRender || s_showFuelForVeh);
+}
 
 bool Speedometer::s_fontsLoaded = false;
 float Speedometer::s_lastFontScale = 0.0f;
@@ -80,6 +348,9 @@ void Speedometer::Initialize()
 void Speedometer::Shutdown()
 {
     SettingsMenu::Shutdown();
+    if (s_pCachedStateBlock) { s_pCachedStateBlock->Release(); s_pCachedStateBlock = nullptr; s_pCachedSbDevice = nullptr; }
+    if (s_pTextSprite)       { s_pTextSprite->Release();       s_pTextSprite = nullptr;       s_pSpriteDevice = nullptr; }
+    if (s_pBoldIconTex)      { s_pBoldIconTex->Release();      s_pBoldIconTex = nullptr;      s_pBoldIconDev = nullptr; }
     ReleaseFonts();
 }
 
@@ -214,12 +485,39 @@ void Speedometer::EnsureFonts(IDirect3DDevice9* pDevice)
         OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
         "Segoe UI", &s_pFontPlainLabel);
 
+    // Digital Bold (Style 9) fonts: Segoe UI Bold/SemiBold matching compact FPlayT-inspired layout
+    const float boldS = kDigitalBoldScale * scale;
+    const int hBoldSpd  = -std::max(1, static_cast<int>(roundf(62.0f * boldS)));
+    const int hBoldUnit = -std::max(1, static_cast<int>(roundf(18.0f * boldS)));
+    const int hBoldHp   = -std::max(1, static_cast<int>(roundf(16.5f * boldS)));
+    const int hBoldOdo  = -std::max(1, static_cast<int>(roundf(15.5f * boldS)));
+    const int hBoldKm   = -std::max(1, static_cast<int>(roundf(11.0f * boldS)));
+
+    D3DXCreateFontA(pDevice, hBoldSpd, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        "Segoe UI", &s_pFontBoldSpd);
+    D3DXCreateFontA(pDevice, hBoldUnit, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        "Segoe UI", &s_pFontBoldUnit);
+    D3DXCreateFontA(pDevice, hBoldHp, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        "Segoe UI", &s_pFontBoldHp);
+    D3DXCreateFontA(pDevice, hBoldOdo, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        "Segoe UI", &s_pFontBoldOdo);
+    D3DXCreateFontA(pDevice, hBoldKm, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        "Segoe UI", &s_pFontBoldKm);
+
+    EnsureTextSprite(pDevice);
+
     s_lastFontScale = scale;
     s_fontsLoaded = true;
 }
 
 void Speedometer::ReleaseFonts()
 {
+    if (s_pTextSprite)     { s_pTextSprite->Release();     s_pTextSprite = nullptr; s_pSpriteDevice = nullptr; }
     if (s_pFontSpeed)      { s_pFontSpeed->Release();      s_pFontSpeed = nullptr; }
     if (s_pFontSpeedLight) { s_pFontSpeedLight->Release(); s_pFontSpeedLight = nullptr; }
     if (s_pFontMedium) { s_pFontMedium->Release(); s_pFontMedium = nullptr; }
@@ -236,11 +534,18 @@ void Speedometer::ReleaseFonts()
     if (s_pFontPlainUnit)  { s_pFontPlainUnit->Release();  s_pFontPlainUnit = nullptr; }
     if (s_pFontPlainOdo)   { s_pFontPlainOdo->Release();   s_pFontPlainOdo = nullptr; }
     if (s_pFontPlainLabel) { s_pFontPlainLabel->Release(); s_pFontPlainLabel = nullptr; }
+    if (s_pFontBoldSpd)    { s_pFontBoldSpd->Release();    s_pFontBoldSpd = nullptr; }
+    if (s_pFontBoldUnit)   { s_pFontBoldUnit->Release();   s_pFontBoldUnit = nullptr; }
+    if (s_pFontBoldHp)     { s_pFontBoldHp->Release();     s_pFontBoldHp = nullptr; }
+    if (s_pFontBoldOdo)    { s_pFontBoldOdo->Release();    s_pFontBoldOdo = nullptr; }
+    if (s_pFontBoldKm)     { s_pFontBoldKm->Release();     s_pFontBoldKm = nullptr; }
     s_fontsLoaded = false;
 }
 
 void Speedometer::OnLostDevice()
 {
+    if (s_pCachedStateBlock) { s_pCachedStateBlock->Release(); s_pCachedStateBlock = nullptr; s_pCachedSbDevice = nullptr; }
+    if (s_pTextSprite)       s_pTextSprite->OnLostDevice();
     if (s_pFontSpeed)      s_pFontSpeed->OnLostDevice();
     if (s_pFontSpeedLight) s_pFontSpeedLight->OnLostDevice();
     if (s_pFontMedium) s_pFontMedium->OnLostDevice();
@@ -257,11 +562,17 @@ void Speedometer::OnLostDevice()
     if (s_pFontPlainUnit)  s_pFontPlainUnit->OnLostDevice();
     if (s_pFontPlainOdo)   s_pFontPlainOdo->OnLostDevice();
     if (s_pFontPlainLabel) s_pFontPlainLabel->OnLostDevice();
+    if (s_pFontBoldSpd)    s_pFontBoldSpd->OnLostDevice();
+    if (s_pFontBoldUnit)   s_pFontBoldUnit->OnLostDevice();
+    if (s_pFontBoldHp)     s_pFontBoldHp->OnLostDevice();
+    if (s_pFontBoldOdo)    s_pFontBoldOdo->OnLostDevice();
+    if (s_pFontBoldKm)     s_pFontBoldKm->OnLostDevice();
     SettingsMenu::OnLostDevice();
 }
 
 void Speedometer::OnResetDevice()
 {
+    if (s_pTextSprite)     s_pTextSprite->OnResetDevice();
     if (s_pFontSpeed)      s_pFontSpeed->OnResetDevice();
     if (s_pFontSpeedLight) s_pFontSpeedLight->OnResetDevice();
     if (s_pFontMedium) s_pFontMedium->OnResetDevice();
@@ -278,6 +589,11 @@ void Speedometer::OnResetDevice()
     if (s_pFontPlainUnit)  s_pFontPlainUnit->OnResetDevice();
     if (s_pFontPlainOdo)   s_pFontPlainOdo->OnResetDevice();
     if (s_pFontPlainLabel) s_pFontPlainLabel->OnResetDevice();
+    if (s_pFontBoldSpd)    s_pFontBoldSpd->OnResetDevice();
+    if (s_pFontBoldUnit)   s_pFontBoldUnit->OnResetDevice();
+    if (s_pFontBoldHp)     s_pFontBoldHp->OnResetDevice();
+    if (s_pFontBoldOdo)    s_pFontBoldOdo->OnResetDevice();
+    if (s_pFontBoldKm)     s_pFontBoldKm->OnResetDevice();
     SettingsMenu::OnResetDevice();
 }
 
@@ -599,6 +915,11 @@ void Speedometer::DrawVectorFuelPump(IDirect3DDevice9* pDevice, float cx, float 
     DrawFilledRect(pDevice, hoseTopX + hoseW - 3.5f, hoseTopY + bodyH * 0.50f - 1.5f, 3.5f, 1.5f, color);
 }
 
+static bool ShouldShowOdometer(float distanceKm)
+{
+    return distanceKm >= 0.0f && Config::ShowOdometer();
+}
+
 static void FormatOdometer(float distanceKm, char* out, size_t outSize, bool useMiles)
 {
     if (!out || outSize == 0) return;
@@ -707,6 +1028,10 @@ void Speedometer::DrawTextWithOutline(ID3DXFont* pFont, const char* text, float 
         { -d, -d }, { d, -d }, { -d, d }, { d, d }
     };
 
+    const bool useSprite = (s_pTextSprite != nullptr) &&
+        SUCCEEDED(s_pTextSprite->Begin(D3DXSPRITE_ALPHABLEND | D3DXSPRITE_DONOTSAVESTATE));
+    ID3DXSprite* spr = useSprite ? s_pTextSprite : nullptr;
+
     for (int i = 0; i < 8; ++i)
     {
         RECT rOut = {
@@ -715,7 +1040,7 @@ void Speedometer::DrawTextWithOutline(ID3DXFont* pFont, const char* text, float 
             static_cast<LONG>(ceil(x + w + offsets[i][0])),
             static_cast<LONG>(ceil(y + h + offsets[i][1]))
         };
-        pFont->DrawTextA(nullptr, text, -1, &rOut, drawFormat, outlineColor);
+        pFont->DrawTextA(spr, text, -1, &rOut, drawFormat, outlineColor);
     }
 
     RECT r = {
@@ -724,7 +1049,13 @@ void Speedometer::DrawTextWithOutline(ID3DXFont* pFont, const char* text, float 
         static_cast<LONG>(ceil(x + w)),
         static_cast<LONG>(ceil(y + h))
     };
-    pFont->DrawTextA(nullptr, text, -1, &r, drawFormat, color);
+    pFont->DrawTextA(spr, text, -1, &r, drawFormat, color);
+
+    if (useSprite)
+    {
+        s_pTextSprite->End();
+        Restore2DStatesAfterSprite(s_pSpriteDevice);
+    }
 }
 
 void Speedometer::DrawTextWithShadow(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, DWORD format)
@@ -733,13 +1064,17 @@ void Speedometer::DrawTextWithShadow(ID3DXFont* pFont, const char* text, float x
 
     const DWORD drawFormat = format | DT_NOCLIP;
 
+    const bool useSprite = (s_pTextSprite != nullptr) &&
+        SUCCEEDED(s_pTextSprite->Begin(D3DXSPRITE_ALPHABLEND | D3DXSPRITE_DONOTSAVESTATE));
+    ID3DXSprite* spr = useSprite ? s_pTextSprite : nullptr;
+
     RECT rShadow = {
         static_cast<LONG>(floor(x + 1.5f)),
         static_cast<LONG>(floor(y + 1.5f)),
         static_cast<LONG>(ceil(x + w + 1.5f)),
         static_cast<LONG>(ceil(y + h + 1.5f))
     };
-    pFont->DrawTextA(nullptr, text, -1, &rShadow, drawFormat, D3DCOLOR_ARGB(220, 0, 0, 0));
+    pFont->DrawTextA(spr, text, -1, &rShadow, drawFormat, D3DCOLOR_ARGB(220, 0, 0, 0));
 
     RECT r = {
         static_cast<LONG>(floor(x)),
@@ -747,7 +1082,13 @@ void Speedometer::DrawTextWithShadow(ID3DXFont* pFont, const char* text, float x
         static_cast<LONG>(ceil(x + w)),
         static_cast<LONG>(ceil(y + h))
     };
-    pFont->DrawTextA(nullptr, text, -1, &r, drawFormat, color);
+    pFont->DrawTextA(spr, text, -1, &r, drawFormat, color);
+
+    if (useSprite)
+    {
+        s_pTextSprite->End();
+        Restore2DStatesAfterSprite(s_pSpriteDevice);
+    }
 }
 
 void Speedometer::Render()
@@ -775,11 +1116,20 @@ void Speedometer::Render()
 
     PerfScope perf("Speedometer::Render", 1.5);
 
-    // D3D9 State block capture
-    IDirect3DStateBlock9* pStateBlock = nullptr;
-    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pStateBlock)) || !pStateBlock)
-        return;
-    pStateBlock->Capture();
+    // Cached D3D9 State block capture (avoid CreateStateBlock + Release every frame)
+    if (s_pCachedStateBlock && s_pCachedSbDevice != pDevice)
+    {
+        s_pCachedStateBlock->Release();
+        s_pCachedStateBlock = nullptr;
+        s_pCachedSbDevice = nullptr;
+    }
+    if (!s_pCachedStateBlock)
+    {
+        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pCachedStateBlock)) || !s_pCachedStateBlock)
+            return;
+        s_pCachedSbDevice = pDevice;
+    }
+    s_pCachedStateBlock->Capture();
 
     D3DMATRIX matWorld, matView, matProj;
     pDevice->GetTransform(D3DTS_WORLD, &matWorld);
@@ -805,9 +1155,9 @@ void Speedometer::Render()
     // ----------------------------------------------------
     // Vehicle Telemetry Calculations
     // ----------------------------------------------------
-    CVector vel = pVeh->m_vecMoveSpeed;
-    float speedUnits = vel.Magnitude();
-    float rawKmh = speedUnits * 180.0f;
+    // Bugged calls GetPlayerSpeed(playerid, 0), excluding vertical movement.
+    const CVector& vel = pVeh->m_vecMoveSpeed;
+    const float rawKmh = sqrtf(vel.x * vel.x + vel.y * vel.y) * 100.0f * 1.6f;
 
     static CVehicle* s_pLastSpeedVeh = nullptr;
     static float s_lastVehHealth = 1000.0f;
@@ -839,7 +1189,7 @@ void Speedometer::Render()
     const float horizSpd = sqrtf(vel.x * vel.x + vel.y * vel.y);
     const float straightCos = (horizSpd > 0.05f) ? (fwdDot / horizSpd) : 1.0f;
 
-    // Prevent top-speed 5th->4th gear bounce (e.g. Infernus 221 -> 197 -> 221 km/h) or server sync dips
+    // Prevent top-speed 5th->4th gear bounce (e.g. Infernus 197 -> 176 -> 197 km/h) or server sync dips
     // while the player is holding full throttle straight ahead without braking or colliding.
     if (rawKmh >= s_smoothedSpeed)
     {
@@ -847,7 +1197,7 @@ void Speedometer::Render()
         s_smoothedSpeed += (rawKmh - s_smoothedSpeed) * alphaUp;
     }
     else if (fullThrottle && noCollision && straightCos > 0.94f &&
-             s_smoothedSpeed > 130.0f && rawKmh > s_smoothedSpeed * 0.82f)
+             s_smoothedSpeed > 116.0f && rawKmh > s_smoothedSpeed * 0.82f)
     {
         // Hold steady across transient gear/sync drops at full throttle (max 1.2 km/h per second decay)
         float maxDrop = 1.2f * dt;
@@ -887,7 +1237,7 @@ void Speedometer::Render()
         {
             int g = pVeh->m_nCurrentGear;
             if (g <= 0) g = 1;
-            if (fullThrottle && noCollision && s_smoothedSpeed > 170.0f && g < s_heldTopGear && rawKmh > s_smoothedSpeed * 0.82f)
+            if (fullThrottle && noCollision && s_smoothedSpeed > 152.0f && g < s_heldTopGear && rawKmh > s_smoothedSpeed * 0.82f)
             {
                 g = s_heldTopGear;
             }
@@ -950,8 +1300,11 @@ void Speedometer::Render()
     // Door Lock detection
     bool isLocked = SampUtils::IsVehicleLocked(pVeh);
 
-    // Odometer distance calculation (synced from server or tracked locally)
-    float odoDist = SampUtils::GetVehicleOdometer(pVeh);
+    const float odoDist = SampUtils::GetVehicleOdometer(pVeh);
+
+    // Hide fuel gauge on non-fuel vehicles (Maverick, helis, planes, bicycles, boats) unless server reports fuel
+    s_showFuelForVeh = hasServerFuel || !IsNonFuelVehicleModel(pVeh->m_nModelIndex);
+    s_inHudRender = true;
 
     // Dispatch to style (0 = Linear [Default], 1 = GTA 6, 2 = Classic Analog, 3 = Racing Dial)
     if (Config::GetStyle() == 0)
@@ -985,6 +1338,19 @@ void Speedometer::Render()
                   hpInt, fuelInt, isLocked, pVeh->bLightsOn, pVeh->bEngineOn, odoDist,
                   s_pFontPlainNum, s_pFontPlainOdo);
     }
+    else if (Config::GetStyle() == 9)
+    {
+        const float boldS = kDigitalBoldScale * scale;
+        const bool showFuel = ShouldShowFuel();
+        const bool showOdo  = ShouldShowOdometer(odoDist);
+        const float contentH = 160.0f - (showFuel ? 0.0f : 25.0f) - (showOdo ? 0.0f : 33.0f);
+        DrawDigitalBold(pDevice,
+                        screenW - Config::GetOffsetX() * scale - 192.0f * boldS,
+                        screenH - Config::GetOffsetY() * scale - contentH * boldS,
+                        boldS, intSpeed, hpInt, fuelInt, isLocked,
+                        pVeh->bLightsOn != 0, pVeh->bEngineOn != 0, odoDist,
+                        s_pFontBoldSpd, s_pFontBoldUnit, s_pFontBoldHp, s_pFontBoldOdo, s_pFontBoldKm);
+    }
     else if (Config::GetStyle() == 7)
     {
         RenderPlainCluster(pDevice, pVeh, scale, screenW, screenH, intSpeed, gearStr, hpInt, hpPct, fuelInt, fuelPct, isLocked, odoDist);
@@ -994,9 +1360,11 @@ void Speedometer::Render()
         RenderMinimalArcCluster(pDevice, pVeh, scale, screenW, screenH, intSpeed, gearStr, hpInt, hpPct, fuelInt, fuelPct, isLocked, odoDist);
     }
 
+    s_inHudRender = false;
+
     // Apply captured D3D9 state
-    pStateBlock->Apply();
-    pStateBlock->Release();
+    if (s_pCachedStateBlock)
+        s_pCachedStateBlock->Apply();
 
     // Restore transforms
     pDevice->SetTransform(D3DTS_WORLD, &matWorld);
@@ -1016,7 +1384,7 @@ void Speedometer::RenderGta6Cluster(IDirect3DDevice9* pDevice, CVehicle* pVeh, f
                                    int intSpeed, const std::string& gearStr, int hpInt, float hpPct, int fuelInt, float fuelPct, bool isLocked, float odoDist)
 {
     const bool showHp = Config::ShowHealth();
-    const bool showFuel = Config::ShowFuel();
+    const bool showFuel = ShouldShowFuel();
     const bool hasBars = (showHp || showFuel);
 
     // Sizing: Increased dial radius from 64px to 82px (164px dial diameter)
@@ -1120,7 +1488,7 @@ void Speedometer::RenderGta6Cluster(IDirect3DDevice9* pDevice, CVehicle* pVeh, f
         D3DCOLOR_ARGB(255, 148, 148, 163), D3DCOLOR_ARGB(255, 0, 0, 0), DT_CENTER | DT_SINGLELINE, 1.5f);
 
     // Odometer (Total KM / MI centered below unit)
-    if (Config::ShowOdometer())
+    if (ShouldShowOdometer(odoDist))
     {
         char odoBuf[32];
         FormatOdometer(odoDist, odoBuf, sizeof(odoBuf), Config::GetUnit() != 0);
@@ -1133,7 +1501,7 @@ void Speedometer::RenderGta6Cluster(IDirect3DDevice9* pDevice, CVehicle* pVeh, f
     }
 
     // Indicator cluster row (Lower quadrant inside dial): Headlights | Lock | Engine
-    const float indCy = Config::ShowOdometer() ? (dialCy + 57.0f * scale) : (dialCy + 46.0f * scale);
+    const float indCy = ShouldShowOdometer(odoDist) ? (dialCy + 57.0f * scale) : (dialCy + 46.0f * scale);
     const float indR = 6.0f * scale;
     const float lockSz = 13.0f * scale;
     DWORD lockFill = isLocked ? D3DCOLOR_ARGB(255, 244, 114, 182) : D3DCOLOR_ARGB(255, 45, 212, 191);
@@ -1312,7 +1680,7 @@ void Speedometer::RenderLinearCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh,
 
     // 4. Right-Aligned Telemetry (Odometer & Indicators)
     // Odometer (Total KM / MI) docked cleanly at top-right
-    if (Config::ShowOdometer())
+    if (ShouldShowOdometer(odoDist))
     {
         char odoBuf[32];
         FormatOdometer(odoDist, odoBuf, sizeof(odoBuf), Config::GetUnit() != 0);
@@ -1323,7 +1691,7 @@ void Speedometer::RenderLinearCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh,
     }
 
     // Indicators (Lock, Headlights, Engine) aligned to the right below odometer
-    const float indY = Config::ShowOdometer() ? (clusterY + 34.0f * scale) : (clusterY + 22.0f * scale);
+    const float indY = ShouldShowOdometer(odoDist) ? (clusterY + 34.0f * scale) : (clusterY + 22.0f * scale);
     float indRx = clusterX + clusterW - 20.0f * scale;
 
     // Door Lock indicator (rightmost)
@@ -1364,7 +1732,7 @@ void Speedometer::RenderLinearCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh,
     }
 
     // Row 2: Fuel Status
-    if (Config::ShowFuel())
+    if (ShouldShowFuel())
     {
         const float fuelY = clusterY + 84.0f * scale;
         DrawTextWithOutline(s_pFontSmall, "FUEL", barX - 1.0f, fuelY - 11.0f * scale, 26.0f * scale, 12.0f * scale, COL_MUTED, D3DCOLOR_ARGB(255, 0, 0, 0), DT_LEFT, 1.2f);
@@ -1473,7 +1841,7 @@ void Speedometer::RenderClassicAnalogCluster(IDirect3DDevice9* pDevice, CVehicle
 
     // 4. Odometer Display (if enabled)
     // Classic mechanical / LCD roller box situated between center hub and speed readout
-    if (Config::ShowOdometer())
+    if (ShouldShowOdometer(odoDist))
     {
         const float odoW = 74.0f * scale;
         const float odoH = 15.0f * scale;
@@ -1511,7 +1879,7 @@ void Speedometer::RenderClassicAnalogCluster(IDirect3DDevice9* pDevice, CVehicle
     const float botRowY = dialCy + (76.0f / 124.0f) * dialR;
 
     // Fuel Readout
-    if (Config::ShowFuel())
+    if (ShouldShowFuel())
     {
         const bool isLowFuel = (fuelInt <= 20);
         DWORD fuelCol = isLowFuel ? D3DCOLOR_ARGB(255, 255, 96, 44) :
@@ -1702,7 +2070,7 @@ void Speedometer::RenderRacingCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh,
     }
 
     // 7. Right-Side Fuel Gauge
-    if (Config::ShowFuel())
+    if (ShouldShowFuel())
     {
         const float fuelR = dialR * 1.18f;
         const float fuelBottomAngle = 46.0f * (kPi / 180.0f); // 0.802851f
@@ -1743,7 +2111,7 @@ void Speedometer::RenderRacingCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh,
     }
 
     // 8. Lower Opening (Odometer badge & Status indicators)
-    if (Config::ShowOdometer())
+    if (ShouldShowOdometer(odoDist))
     {
         const float odoW = 86.0f * scale;
         const float odoH = 17.0f * scale;
@@ -1760,7 +2128,7 @@ void Speedometer::RenderRacingCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh,
     }
 
     // Bottom row indicators: Lights, Lock, Engine
-    const float indY = dialCy + (Config::ShowOdometer() ? 86.0f : 66.0f) * scale;
+    const float indY = dialCy + (ShouldShowOdometer(odoDist) ? 86.0f : 66.0f) * scale;
 
     if (Config::ShowLights())
     {
@@ -1891,7 +2259,7 @@ void Speedometer::RenderLimeArcCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh
     }
 
     // Left: FUEL label (x=48, y=162) & bar (x=30, y=165, w=36, h=5, rx=2)
-    if (Config::ShowFuel())
+    if (ShouldShowFuel())
     {
         const bool isLowFuel = (fuelInt <= 20);
         const DWORD barCol = isLowFuel ? D3DCOLOR_ARGB(255, 255, 96, 44) : COL_LIME;
@@ -2139,7 +2507,7 @@ void Speedometer::RenderMinimalArcCluster(IDirect3DDevice9* pDevice, CVehicle* p
 
     // 7. Odometer Pill: x 88-212 (w=124), y 189-209 (h=20), radius 10, rgba(6,8,12,.45)
     //    text 12px weight 600, letter-spacing 0.14em, baseline y=203, 6 digits, leading zeros white@28%, active white@85%, "KM" 8px white@50%
-    if (Config::ShowOdometer())
+    if (ShouldShowOdometer(odoDist))
     {
         const float pillX = svgOriginX + 88.0f * S;
         const float pillY = svgOriginY + 189.0f * S;
@@ -2188,7 +2556,7 @@ void Speedometer::RenderMinimalArcCluster(IDirect3DDevice9* pDevice, CVehicle* p
     // 8. Right-Side Vertical Bars: HP Bar + Optional / Low-Fuel GAS Bar (same sleek design)
     const bool showHpBar  = Config::ShowHealth();
     const bool isLowFuel  = (fuelInt <= 20);
-    const bool showGasBar = Config::ShowFuel() && (Config::ShowFuelBar() || isLowFuel);
+    const bool showGasBar = ShouldShowFuel() && (Config::ShowFuelBar() || isLowFuel);
 
     const float barTop = svgOriginY + 112.0f * S;
     const float barH   = 84.0f * S;
@@ -2200,7 +2568,7 @@ void Speedometer::RenderMinimalArcCluster(IDirect3DDevice9* pDevice, CVehicle* p
     if (showHpBar)
     {
         // Keep HP anchored cleanly at x=248 when fuel is active so low-fuel GAS bar appears beside it without jumping
-        const float hbCx = svgOriginX + (Config::ShowFuel() ? 248.0f : 262.0f) * S;
+        const float hbCx = svgOriginX + (ShouldShowFuel() ? 248.0f : 262.0f) * S;
         const float hbX  = hbCx - barW * 0.5f;
 
         // Track: fill="rgba(255,255,255,.14)"
@@ -2308,7 +2676,7 @@ void Speedometer::RenderMinimalArcCluster(IDirect3DDevice9* pDevice, CVehicle* p
     constexpr DWORD COL_DOT_OFF = D3DCOLOR_ARGB(46, 255, 255, 255);  // rgba(255,255,255,.18)
 
     // 9a. Fuel Icon (x = 105, y = 240)
-    if (Config::ShowFuel())
+    if (ShouldShowFuel())
     {
         const float ix = svgOriginX + 105.0f * S;
         const bool isLowBlink = (fuelInt <= 15) && ((GetTickCount() / 400) % 2 == 1);
@@ -2465,7 +2833,7 @@ void Speedometer::RenderLinearStripCluster(IDirect3DDevice9* pDevice, CVehicle* 
     }
 
     // 2. Top-right padded 6-digit odometer ("012000 KM")
-    if (Config::ShowOdometer() && s_pFontMinOdo)
+    if (ShouldShowOdometer(odoDist) && s_pFontMinOdo)
     {
         const int km = (std::max)(0, static_cast<int>(odoDist));
         char fullBuf[24];
@@ -2562,7 +2930,7 @@ void Speedometer::RenderLinearStripCluster(IDirect3DDevice9* pDevice, CVehicle* 
     const float barH = 3.5f * S;
     const DWORD trackCol = D3DCOLOR_ARGB(42, 255, 255, 255);
 
-    if (Config::ShowFuel())
+    if (ShouldShowFuel())
     {
         const float fy = oy + 111.0f * S;
         if (s_pFontMinTiny)
@@ -2613,7 +2981,7 @@ void Speedometer::RenderPlainCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh, 
     (void)gearStr;
 
     const float S = scale;
-    const bool showFuel = Config::ShowFuel();
+    const bool showFuel = ShouldShowFuel();
     const bool showHp   = Config::ShowHealth();
 
     const float clusterW = 196.0f * S;
@@ -2687,7 +3055,7 @@ void Speedometer::RenderPlainCluster(IDirect3DDevice9* pDevice, CVehicle* pVeh, 
     const float odoY = oy + speedRowH + odoRowGap;
     float lockRightX = rightX;
 
-    if (Config::ShowOdometer() && pOdoFont)
+    if (ShouldShowOdometer(odoDist) && pOdoFont)
     {
         const float dist = isMph ? (odoDist * 0.621371f) : odoDist;
         const int km = (std::max)(0, static_cast<int>(floorf(dist)));
@@ -2799,44 +3167,28 @@ void Speedometer::DrawPulse(IDirect3DDevice9* dev, float x, float y, float s, in
 {
     constexpr DWORD white = 0xfff6f6fa, muted = 0xffc1c2cf, coral = 0xffff586b;
     const bool mph = Config::GetUnit() != 0;
-    const bool showHp = Config::ShowHealth(), showFuel = Config::ShowFuel();
+    const bool showHp = Config::ShowHealth(), showFuel = ShouldShowFuel();
     const float width = 260*s;
     const DWORD bgAlpha = static_cast<DWORD>(std::clamp(Config::GetPulseBgOpacity(), 0, 100) * 255 / 100);
-    if (bgAlpha > 0) DrawRoundedRect(dev,x,y,width,108*s,12*s,D3DCOLOR_ARGB(bgAlpha, 0x0b, 0x0b, 0x12));
-    auto text = [&](ID3DXFont* font,const char* str,float left,float top,float w,float h,DWORD color,DWORD align){
-        if(!font) return;
-        RECT rc{LONG(x+left*s),LONG(y+top*s),LONG(x+(left+w)*s),LONG(y+(top+h)*s)};
-        font->DrawTextA(nullptr,str,-1,&rc,align|DT_VCENTER|DT_SINGLELINE,color);
-    };
 
-    char digits[16];
-    sprintf_s(digits,"%d",speed);
-    text(number,digits,10,0,showHp||showFuel ? 119.f : 240.f,74,white,DT_CENTER);
-    auto gauge = [&](const char* name,int amount,float top,bool bar){
-        int pct = std::clamp(amount,0,100);
-        char value[12];
-        sprintf_s(value,"%d%%",pct);
-        const DWORD ink = pct<=20 ? coral : white;
-        text(smallFont,name,144,top,48,18,muted,DT_LEFT);
-        text(smallFont,value,191,top,52,18,ink,DT_RIGHT);
-        if(bar){
-            DrawFilledRect(dev,x+144*s,y+(top+21)*s,99*s,3*s,0xff3d3d4a);
-            if(pct) DrawFilledRect(dev,x+144*s,y+(top+21)*s,.99f*pct*s,3*s,ink);
-        }
+    // Pass 1: Draw all vector geometry (background, bars, speed strip, icons)
+    if (bgAlpha > 0) DrawRoundedRect(dev,x,y,width,108*s,12*s,D3DCOLOR_ARGB(bgAlpha, 0x0b, 0x0b, 0x12));
+
+    auto gaugeBar = [&](int amount, float top, bool bar) {
+        if (!bar) return;
+        const int pct = std::clamp(amount, 0, 100);
+        const DWORD ink = pct <= 20 ? coral : white;
+        DrawFilledRect(dev, x + 144 * s, y + (top + 21) * s, 99 * s, 3 * s, 0xff3d3d4a);
+        if (pct) DrawFilledRect(dev, x + 144 * s, y + (top + 21) * s, .99f * pct * s, 3 * s, ink);
     };
-    if(showHp) gauge("HP",hp,showFuel ? 9.f : 24.f,true);
-    if(showFuel) gauge("FUEL",fuel,showHp ? 40.f : 24.f,Config::ShowFuelBar());
+    if (showHp)   gaugeBar(hp,   showFuel ? 9.f : 24.f, true);
+    if (showFuel) gaugeBar(fuel, showHp ? 40.f : 24.f, Config::ShowFuelBar());
 
     // A continuous speed strip keeps its physical range when switching units.
     const float fill = std::clamp(speed / (mph ? 155.343f : 250.f),0.f,1.f);
     DrawFilledRect(dev,x+16*s,y+74*s,228*s,3*s,0xff393943);
     if(fill>0) DrawFilledRect(dev,x+16*s,y+74*s,228*s*fill,3*s,coral);
-    text(smallFont,mph?"MPH":"KM/H",16,80,54,24,white,DT_LEFT);
-    if(Config::ShowOdometer()){
-        char odo[32];
-        sprintf_s(odo,"%06d %s",(std::max)(0,int(distance*(mph?.621371f:1.f))),mph?"mi":"km");
-        text(smallFont,odo,67,80,105,24,muted,DT_CENTER);
-    }
+
     const float row = y + 92.f * s;
     const DWORD offInk = 0xff707284;
     const DWORD lightCol = lights ? 0xff22c55e : offInk;
@@ -2882,4 +3234,436 @@ void Speedometer::DrawPulse(IDirect3DDevice9* dev, float x, float y, float s, in
     }
 
     DrawVectorLock(dev, x + 237.f * s, row, 12.f * s, locked, locked ? white : 0x38ffffff, locked ? white : muted);
+
+    // Pass 2: Batch all text through one cached ID3DXSprite (eliminates 7 internal D3DX9 StateBlocks/frame)
+    EnsureTextSprite(dev);
+    const bool useSprite = (s_pTextSprite != nullptr) &&
+        SUCCEEDED(s_pTextSprite->Begin(D3DXSPRITE_ALPHABLEND | D3DXSPRITE_DONOTSAVESTATE));
+    ID3DXSprite* spr = useSprite ? s_pTextSprite : nullptr;
+
+    auto text = [&](ID3DXFont* font,const char* str,float left,float top,float w,float h,DWORD color,DWORD align){
+        if(!font) return;
+        RECT rc{LONG(x+left*s),LONG(y+top*s),LONG(x+(left+w)*s),LONG(y+(top+h)*s)};
+        font->DrawTextA(spr,str,-1,&rc,align|DT_VCENTER|DT_SINGLELINE|DT_NOCLIP,color);
+    };
+
+    char digits[16];
+    sprintf_s(digits,"%d",speed);
+    text(number,digits,10,0,showHp||showFuel ? 119.f : 240.f,74,white,DT_CENTER);
+
+    auto gaugeText = [&](const char* name,int amount,float top){
+        int pct = std::clamp(amount,0,100);
+        char value[12];
+        sprintf_s(value,"%d%%",pct);
+        const DWORD ink = pct<=20 ? coral : white;
+        text(smallFont,name,144,top,48,18,muted,DT_LEFT);
+        text(smallFont,value,191,top,52,18,ink,DT_RIGHT);
+    };
+    if(showHp) gaugeText("HP",hp,showFuel ? 9.f : 24.f);
+    if(showFuel) gaugeText("FUEL",fuel,showHp ? 40.f : 24.f);
+
+    text(smallFont,mph?"MPH":"KM/H",16,80,54,24,white,DT_LEFT);
+    if (ShouldShowOdometer(distance)) {
+        char odo[32];
+        sprintf_s(odo,"%06d %s",(std::max)(0,int(distance*(mph?.621371f:1.f))),mph?"mi":"km");
+        text(smallFont,odo,67,80,105,24,muted,DT_CENTER);
+    }
+
+    if (useSprite)
+    {
+        s_pTextSprite->End();
+        Restore2DStatesAfterSprite(dev);
+    }
+}
+
+// Style 9: Digital Bold (1:1 SVG viewBox="0 0 280 210", cropped to content origin x=38..256, y=36..196)
+void Speedometer::DrawDigitalBold(IDirect3DDevice9* dev, float x, float y, float s, int speed,
+                                  int hp, int fuel, bool locked, bool lights, bool engine, float distance,
+                                  ID3DXFont* spdFont, ID3DXFont* unitFont, ID3DXFont* hpFont, ID3DXFont* odoFont, ID3DXFont* kmFont)
+{
+    if (!dev) return;
+
+    constexpr float kPi = 3.14159265f;
+    constexpr DWORD COL_G        = D3DCOLOR_ARGB(255, 47, 211, 106);   // #2fd36a
+    constexpr DWORD COL_DIM      = D3DCOLOR_ARGB(72, 255, 255, 255);   // rgba(255,255,255,.28)
+    constexpr DWORD COL_ZERO     = D3DCOLOR_ARGB(77, 255, 255, 255);   // rgba(255,255,255,.30)
+    constexpr DWORD COL_WHITE    = D3DCOLOR_ARGB(255, 255, 255, 255);
+    constexpr DWORD COL_HP_LOW   = D3DCOLOR_ARGB(255, 255, 90, 77);    // #ff5a4d
+    constexpr DWORD COL_FUEL_ON  = D3DCOLOR_ARGB(255, 232, 237, 245);  // #e8edf5
+    constexpr DWORD COL_FUEL_LOW = D3DCOLOR_ARGB(255, 255, 176, 32);   // #ffb020
+    constexpr DWORD COL_FUEL_OFF = D3DCOLOR_ARGB(51, 255, 255, 255);   // rgba(255,255,255,.20)
+    constexpr DWORD COL_SH_BAR   = D3DCOLOR_ARGB(85, 0, 0, 0);
+
+    const bool showHp   = Config::ShowHealth();
+    const bool showFuel = ShouldShowFuel();
+    const bool showOdo  = ShouldShowOdometer(distance);
+    const int hpClamped   = std::clamp(hp, 0, 100);
+    const int fuelClamped = std::clamp(fuel, 0, 100);
+    const bool lowFuel    = (fuelClamped < 20);
+    const bool lowHp      = (hpClamped < 30);
+
+    // Map SVG coordinates (origin at 38, 36) to screen pixels
+    auto px = [&](float ux) -> float { return x + (ux - 38.0f) * s; };
+    auto py = [&](float uy) -> float { return y + (uy - 36.0f) * s; };
+
+    // Batched geometry buffers: untextured bars/divider + supersampled SDF icon quads
+    static std::vector<SpeedoVertex2D> s_verts;
+    static std::vector<SpeedoTexVertex2D> s_iconVerts;
+    s_verts.clear();
+    s_iconVerts.clear();
+    s_verts.reserve(320);
+    s_iconVerts.reserve(96);
+
+    auto pushTri = [&](float x0, float y0, float x1, float y1, float x2, float y2, DWORD col) {
+        s_verts.push_back({ x0, y0, 0.0f, 1.0f, col });
+        s_verts.push_back({ x1, y1, 0.0f, 1.0f, col });
+        s_verts.push_back({ x2, y2, 0.0f, 1.0f, col });
+    };
+
+    auto pushQuad = [&](float qx, float qy, float qw, float qh, DWORD col) {
+        pushTri(qx, qy, qx + qw, qy, qx, qy + qh, col);
+        pushTri(qx + qw, qy, qx + qw, qy + qh, qx, qy + qh, col);
+    };
+
+    auto shadowFor = [](DWORD col) -> DWORD {
+        const DWORD a = (col >> 24) & 0xFFu;
+        const DWORD shA = (a * 125u) / 255u;
+        return (shA << 24);
+    };
+
+    const float shY = 1.4f * s;
+
+    // Queue a supersampled SDF icon quad (slot 0..5) with clean unified drop shadow
+    auto pushIconQuad = [&](int slot, float svgCx, float svgCy, float iconScale, DWORD col) {
+        // Atlas tile covers SVG [-2..26] (28 units, centered on 12,12 -> half span = 14 units)
+        const float halfPx = 14.0f * iconScale * s;
+        const float cx = px(svgCx);
+        const float cy = py(svgCy);
+        const float u0 = (static_cast<float>(slot) + 0.004f) / 6.0f;
+        const float u1 = (static_cast<float>(slot + 1) - 0.004f) / 6.0f;
+        const float v0 = 0.004f;
+        const float v1 = 0.996f;
+
+        auto emit = [&](float dy, DWORD c) {
+            if (((c >> 24) & 0xFFu) == 0) return;
+            const float x0 = cx - halfPx - 0.5f;
+            const float y0 = cy - halfPx + dy - 0.5f;
+            const float x1 = cx + halfPx - 0.5f;
+            const float y1 = cy + halfPx + dy - 0.5f;
+            s_iconVerts.push_back({ x0, y0, 0.0f, 1.0f, c, u0, v0 });
+            s_iconVerts.push_back({ x1, y0, 0.0f, 1.0f, c, u1, v0 });
+            s_iconVerts.push_back({ x0, y1, 0.0f, 1.0f, c, u0, v1 });
+            s_iconVerts.push_back({ x1, y0, 0.0f, 1.0f, c, u1, v0 });
+            s_iconVerts.push_back({ x1, y1, 0.0f, 1.0f, c, u1, v1 });
+            s_iconVerts.push_back({ x0, y1, 0.0f, 1.0f, c, u0, v1 });
+        };
+
+        emit(shY, shadowFor(col));
+        emit(0.0f, col);
+    };
+
+    // -------------------------------------------------------------------------
+    // 1. Top-Right Car HP Wrench Icon (bigger 0.80 wrench + 16.5px HP%, flush right at 230.0)
+    // -------------------------------------------------------------------------
+    const DWORD hpCol = lowHp ? COL_HP_LOW : COL_G;
+    char hpBuf[12];
+    sprintf_s(hpBuf, "%d%%", hpClamped);
+    const float rightEdgeSvg = 230.0f;
+    if (showHp)
+    {
+        float hpTextW = 42.0f * s;
+        if (hpFont)
+        {
+            RECT rcHpM = { 0, 0, 0, 0 };
+            hpFont->DrawTextA(nullptr, hpBuf, -1, &rcHpM, DT_CALCRECT | DT_SINGLELINE | DT_NOCLIP, 0);
+            hpTextW = static_cast<float>(rcHpM.right - rcHpM.left);
+        }
+        const float wrenchCxSvg = rightEdgeSvg - (hpTextW / s) - 11.5f;
+        pushIconQuad(0, wrenchCxSvg, 53.5f, 0.80f, hpCol);
+    }
+
+    // Row Y shifts when optional sections are disabled so there are no empty gaps
+    const float odoTopSvg  = showFuel ? 131.0f : 106.0f;
+    const float divLineSvg = (showFuel ? 0.0f : -25.0f) + (showOdo ? 165.5f : 132.5f);
+    const float iconRowSvg = (showFuel ? 0.0f : -25.0f) + (showOdo ? 183.0f : 150.0f);
+
+    // -------------------------------------------------------------------------
+    // 2. Fuel Row: Pump Icon (49, 112.5, scale 0.78) + 24 Clean Segmented Bars (62..230)
+    // -------------------------------------------------------------------------
+    if (showFuel)
+    {
+        const DWORD fuelIconCol = lowFuel ? COL_FUEL_LOW : COL_WHITE;
+        const DWORD fuelBarCol  = lowFuel ? COL_FUEL_LOW : COL_FUEL_ON;
+        pushIconQuad(1, 49.0f, 112.5f, 0.78f, fuelIconCol);
+
+        // 24 clean segmented fuel bars spanning x=62..230 (flush with rightEdgeSvg)
+        constexpr int kFuelSegs = 24;
+        const int litSegs = static_cast<int>(roundf((static_cast<float>(fuelClamped) / 100.0f) * static_cast<float>(kFuelSegs)));
+        const float bw = 4.6f * s;
+        const float bh = 11.0f * s;
+        const float by = py(107.0f);
+        for (int i = 0; i < kFuelSegs; ++i)
+        {
+            const float bx = px(62.0f + static_cast<float>(i) * 7.104f);
+            pushQuad(bx, by + 1.2f * s, bw, bh, COL_SH_BAR);
+            pushQuad(bx, by, bw, bh, (i < litSegs) ? fuelBarCol : COL_FUEL_OFF);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Odometer: Variant 4 ("Glass boxes") — 6 dark glass tiles with 1px subtle border + clean boxless KM
+    // -------------------------------------------------------------------------
+    static const float kOdoBoxX[6] = { 44.0f, 69.0f, 94.0f, 123.5f, 148.5f, 173.5f };
+    constexpr float kOdoBoxW = 21.5f;
+    constexpr float kOdoBoxH = 26.0f;
+    constexpr float kKmBoxX  = 200.0f;
+    constexpr float kKmBoxW  = 30.0f;
+
+    auto drawRoundedGlassBorder = [&](float rx0, float ry0, float rw, float rh, float rad, float thick, DWORD col) {
+        const float r = (std::min)(rad, (std::min)(rw * 0.5f, rh * 0.5f));
+        const float rIn = (std::max)(0.0f, r - thick);
+        constexpr int segs = 5;
+        constexpr float kPiL = 3.14159265f;
+        constexpr float kHalfPi = kPiL * 0.5f;
+        const int totalPts = (segs + 1) * 4;
+        SpeedoVertex2D ring[(segs + 1) * 4 * 2 + 2];
+        struct Corner { float ox, oy, ix, iy, a0; };
+        const Corner c[4] = {
+            { rx0 + rw - r, ry0 + r,      rx0 + rw - thick - rIn, ry0 + thick + rIn,      -kHalfPi },
+            { rx0 + rw - r, ry0 + rh - r, rx0 + rw - thick - rIn, ry0 + rh - thick - rIn, 0.0f },
+            { rx0 + r,      ry0 + rh - r, rx0 + thick + rIn,      ry0 + rh - thick - rIn, kHalfPi },
+            { rx0 + r,      ry0 + r,      rx0 + thick + rIn,      ry0 + thick + rIn,      kPiL }
+        };
+        int idx = 0;
+        for (int ci = 0; ci < 4; ++ci)
+        {
+            for (int si = 0; si <= segs; ++si)
+            {
+                const float a = c[ci].a0 + (static_cast<float>(si) / static_cast<float>(segs)) * kHalfPi;
+                const float ca = cosf(a), sa = sinf(a);
+                ring[idx * 2 + 0] = { c[ci].ox + ca * r,   c[ci].oy + sa * r,   0.0f, 1.0f, col };
+                ring[idx * 2 + 1] = { c[ci].ix + ca * rIn, c[ci].iy + sa * rIn, 0.0f, 1.0f, col };
+                ++idx;
+            }
+        }
+        ring[idx * 2 + 0] = ring[0];
+        ring[idx * 2 + 1] = ring[1];
+        dev->SetTexture(0, nullptr);
+        dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+        dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+        dev->SetFVF(FVF_SPEEDO2D);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, static_cast<UINT>(totalPts * 2), ring, sizeof(SpeedoVertex2D));
+    };
+
+    if (showOdo)
+    {
+        const float boxRad = 5.0f * s;
+        const float borderT = (std::max)(1.0f, 1.0f * s);
+        for (int i = 0; i < 6; ++i)
+        {
+            const float bx = px(kOdoBoxX[i]);
+            const float by = py(odoTopSvg);
+            DrawRoundedRect(dev, bx, by, kOdoBoxW * s, kOdoBoxH * s, boxRad, D3DCOLOR_ARGB(56, 0, 0, 0));
+            drawRoundedGlassBorder(bx, by, kOdoBoxW * s, kOdoBoxH * s, boxRad, borderT, D3DCOLOR_ARGB(30, 255, 255, 255));
+        }
+    }
+
+    // Subtle horizontal fading hairline divider above the 4 bottom icons (like FPlayT)
+    {
+        const float ly = py(divLineSvg);
+        const float lh = (std::max)(1.0f, 1.0f * s);
+        const float lx0 = px(44.0f);
+        const float lx1 = px(82.0f);
+        const float lx2 = px(192.0f);
+        const float lx3 = px(230.0f);
+        const DWORD c0 = D3DCOLOR_ARGB(0, 255, 255, 255);
+        const DWORD c1 = D3DCOLOR_ARGB(44, 255, 255, 255);
+        auto pushLineGrad = [&](float a, float b, DWORD ca, DWORD cb) {
+            s_verts.push_back({ a, ly,      0.0f, 1.0f, ca });
+            s_verts.push_back({ b, ly,      0.0f, 1.0f, cb });
+            s_verts.push_back({ a, ly + lh, 0.0f, 1.0f, ca });
+            s_verts.push_back({ b, ly,      0.0f, 1.0f, cb });
+            s_verts.push_back({ b, ly + lh, 0.0f, 1.0f, cb });
+            s_verts.push_back({ a, ly + lh, 0.0f, 1.0f, ca });
+        };
+        pushLineGrad(lx0, lx1, c0, c1);
+        pushLineGrad(lx1, lx2, c1, c1);
+        pushLineGrad(lx2, lx3, c1, c0);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Bottom 4 Status Icons (evenly centered across 44..230: 68, 114, 160, 206)
+    // -------------------------------------------------------------------------
+    if (Config::ShowLights())
+        pushIconQuad(2, 68.0f, iconRowSvg, 0.95f, lights ? COL_G : COL_DIM);
+
+    pushIconQuad(3, 114.0f, iconRowSvg, 0.95f, locked ? COL_G : COL_DIM);
+    pushIconQuad(4, 160.0f, iconRowSvg, 0.95f, engine ? COL_G : COL_DIM);
+
+    {
+        const bool warn = (showFuel && lowFuel) || (showHp && lowHp);
+        DWORD col = COL_DIM;
+        if (warn)
+        {
+            const bool blinkHi = ((GetTickCount() % 1000u) < 600u);
+            col = D3DCOLOR_ARGB(blinkHi ? 255 : 64, 255, 75, 75); // #ff4b4b
+        }
+        pushIconQuad(5, 206.0f, iconRowSvg, 0.95f, col);
+    }
+
+    // Flush untextured geometry (fuel bars + hairline divider) in 1 draw call
+    if (!s_verts.empty())
+    {
+        dev->SetTexture(0, nullptr);
+        dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+        dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+        dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+        dev->SetFVF(FVF_SPEEDO2D);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(s_verts.size() / 3), s_verts.data(), sizeof(SpeedoVertex2D));
+    }
+
+    // Flush all 6 supersampled SDF icons in 1 textured draw call (zero overlap / corner artifacts)
+    if (!s_iconVerts.empty())
+    {
+        if (IDirect3DTexture9* pAtlas = EnsureBoldIconAtlas(dev))
+        {
+            dev->SetTexture(0, pAtlas);
+            dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+            dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+            dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+            dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+            dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+            dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+            dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+            dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+            dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+            dev->SetFVF(FVF_SPEEDO2D_TEX);
+            dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(s_iconVerts.size() / 3), s_iconVerts.data(), sizeof(SpeedoTexVertex2D));
+            dev->SetTexture(0, nullptr);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Batched Text Pass (single ID3DXSprite Begin/End)
+    // -------------------------------------------------------------------------
+    EnsureTextSprite(dev);
+    const bool useSprite = (s_pTextSprite != nullptr) &&
+        SUCCEEDED(s_pTextSprite->Begin(D3DXSPRITE_ALPHABLEND | D3DXSPRITE_DONOTSAVESTATE));
+    ID3DXSprite* spr = useSprite ? s_pTextSprite : nullptr;
+
+    auto drawTextSh = [&](ID3DXFont* f, const char* txt, float left, float top, float right, float bottom, DWORD col, DWORD align) {
+        if (!f || !txt || !txt[0]) return;
+        const DWORD alpha = (col >> 24) & 0xFFu;
+        const DWORD shCol = ((alpha * 165u) / 255u) << 24;
+        RECT rSh = {
+            static_cast<LONG>(floorf(left)),
+            static_cast<LONG>(floorf(top + shY)),
+            static_cast<LONG>(ceilf(right)),
+            static_cast<LONG>(ceilf(bottom + shY))
+        };
+        f->DrawTextA(spr, txt, -1, &rSh, align | DT_SINGLELINE | DT_NOCLIP, shCol);
+        RECT rc = {
+            static_cast<LONG>(floorf(left)),
+            static_cast<LONG>(floorf(top)),
+            static_cast<LONG>(ceilf(right)),
+            static_cast<LONG>(ceilf(bottom))
+        };
+        f->DrawTextA(spr, txt, -1, &rc, align | DT_SINGLELINE | DT_NOCLIP, col);
+    };
+
+    // 5a. Speed 3-digit zero-padded ("050" -> dim "0" + white "50") at x=44, baseline y=88
+    if (spdFont)
+    {
+        char spdStr[16];
+        sprintf_s(spdStr, "%03d", (std::max)(0, speed));
+        const int len = static_cast<int>(strlen(spdStr));
+        int k = len - 1;
+        for (int i = 0; i < len; ++i)
+        {
+            if (spdStr[i] != '0') { k = i; break; }
+        }
+        std::string lead(spdStr, spdStr + k);
+        std::string act(spdStr + k);
+
+        const float spdTop = py(28.0f);
+        const float spdBot = py(88.0f + 13.5f); // align baseline cleanly to SVG y=88
+        float curX = px(44.0f);
+        if (!lead.empty())
+        {
+            RECT rcM = { 0, 0, 0, 0 };
+            spdFont->DrawTextA(nullptr, lead.c_str(), -1, &rcM, DT_CALCRECT | DT_SINGLELINE | DT_NOCLIP, 0);
+            const float wLead = static_cast<float>(rcM.right - rcM.left);
+            drawTextSh(spdFont, lead.c_str(), curX, spdTop, curX + wLead + 4.0f, spdBot, COL_ZERO, DT_LEFT | DT_BOTTOM);
+            curX += wLead;
+        }
+        drawTextSh(spdFont, act.c_str(), curX, spdTop, curX + 160.0f * s, spdBot, COL_WHITE, DT_LEFT | DT_BOTTOM);
+    }
+
+    // 5b. Unit "KM/H" right-aligned cleanly to right edge (230.0)
+    if (unitFont)
+    {
+        const float uTop = py(68.0f);
+        const float uBot = py(88.0f + 4.0f);
+        drawTextSh(unitFont, "KM/H", px(160.0f), uTop, px(rightEdgeSvg), uBot, COL_WHITE, DT_RIGHT | DT_BOTTOM);
+    }
+
+    // 5c. Car HP text ("100%" / "78%") right-aligned cleanly to right edge (230.0)
+    if (showHp && hpFont)
+    {
+        const float hTop = py(40.0f);
+        const float hBot = py(60.0f + 3.6f);
+        drawTextSh(hpFont, hpBuf, px(165.0f), hTop, px(rightEdgeSvg), hBot, hpCol, DT_RIGHT | DT_BOTTOM);
+    }
+
+    // 5d. Odometer 6 individual digit boxes + low baseline dot + separate [KM] badge
+    if (showOdo)
+    {
+        const int kmVal = (std::max)(0, static_cast<int>(floorf(distance))) % 1000000;
+        char od[16];
+        sprintf_s(od, "%06d", kmVal);
+        int ok = 5;
+        for (int i = 0; i < 6; ++i)
+        {
+            if (od[i] != '0') { ok = i; break; }
+        }
+        const float pillTop = py(odoTopSvg);
+        const float pillBot = py(odoTopSvg + kOdoBoxH);
+
+        if (odoFont)
+        {
+            char ch[2] = { 0, 0 };
+            for (int i = 0; i < 6; ++i)
+            {
+                ch[0] = od[i];
+                const float bx0 = px(kOdoBoxX[i]);
+                const float bx1 = px(kOdoBoxX[i] + kOdoBoxW);
+                drawTextSh(odoFont, ch, bx0, pillTop, bx1, pillBot,
+                           (i < ok) ? COL_ZERO : COL_WHITE, DT_CENTER | DT_VCENTER);
+            }
+            // Low dot between digit 2 (ends 115.5) and digit 3 (starts 123.5) -> center 119.5
+            const float dotCx = px(119.5f);
+            const DWORD dotCol = (ok > 2) ? COL_ZERO : D3DCOLOR_ARGB(200, 255, 255, 255);
+            drawTextSh(odoFont, ".", dotCx - 6.0f * s, pillTop + 4.0f * s, dotCx + 6.0f * s, pillBot + 2.0f * s, dotCol, DT_CENTER | DT_VCENTER);
+        }
+
+        if (kmFont)
+        {
+            drawTextSh(kmFont, "KM", px(kKmBoxX), pillTop, px(kKmBoxX + kKmBoxW), pillBot,
+                       D3DCOLOR_ARGB(184, 255, 255, 255), DT_CENTER | DT_VCENTER);
+        }
+    }
+
+    if (useSprite)
+    {
+        s_pTextSprite->End();
+        Restore2DStatesAfterSprite(dev);
+    }
 }

@@ -153,6 +153,18 @@ private:
     bool                  m_bInitialized;
     bool                  m_bSettingsPreview;
 
+    // Smart RT cache & single-RT blip merge state
+    bool                  m_bMapRtValid = false;
+    bool                  m_bBlipsMergedInMapRt = false;
+    DWORD                 m_lastMapRtMs = 0;
+    int                   m_lastRtW = 0;
+    int                   m_lastRtH = 0;
+    int                   m_lastRtStyleKey = -1;
+    float                 m_lastRtPosX = 0.0f;
+    float                 m_lastRtPosY = 0.0f;
+    float                 m_lastRtYaw = 0.0f;
+    float                 m_lastRtCamZ = 0.0f;
+
 #ifdef _DEBUG
     int                   m_debugChunksRenderedLastFrame;
 #endif

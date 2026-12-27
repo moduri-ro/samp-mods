@@ -5,7 +5,7 @@
 bool Config::s_enabled = true;
 int Config::s_language = 0; // 0 = EN, 1 = RO
 int Config::s_unit = 0;     // 0 = KM/H, 1 = MPH
-int Config::s_style = 8; // 8 = Pulse (Default)
+int Config::s_style = 9; // 9 = Digital Bold (Default)
 float Config::s_scale = 1.0f;
 float Config::s_offsetX = 40.0f;
 float Config::s_offsetY = 40.0f;
@@ -65,8 +65,8 @@ bool Config::Load()
     s_enabled = GetPrivateProfileIntA("Settings", "Enabled", 1, path.c_str()) != 0;
     s_language = GetPrivateProfileIntA("Settings", "Language", 0, path.c_str());
     s_unit = 0; // Always KM/H
-    s_style = GetPrivateProfileIntA("Settings", "Style", 8, path.c_str());
-    if (s_style < 0 || s_style > 8) s_style = 8;
+    s_style = GetPrivateProfileIntA("Settings", "Style", 9, path.c_str());
+    if (s_style < 0 || s_style > 9) s_style = 9;
 
     char buf[64];
     GetPrivateProfileStringA("Settings", "Scale", "1.0", buf, sizeof(buf), path.c_str());
@@ -137,7 +137,7 @@ void Config::ResetToDefaults()
 {
     s_enabled = true;
     s_unit = 0;
-    s_style = 8;
+    s_style = 9;
     s_scale = 1.0f;
     s_offsetX = 40.0f;
     s_offsetY = 40.0f;

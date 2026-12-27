@@ -55,6 +55,16 @@ namespace
     std::string g_toastText;
     DWORD g_toastTick = 0;
 
+    bool sliderDirty = false;
+
+    bool FlushSliderSettings()
+    {
+        if (!sliderDirty) return false;
+        Config::Save();
+        sliderDirty = false;
+        return true;
+    }
+
     void ShowToast(const char* text)
     {
         g_toastText = text ? text : "";
@@ -142,6 +152,7 @@ namespace
         const float t = float(val-minVal)/float(maxVal-minVal);
         float next = ModuriNav::SettingsRows::slider(pDevice,pFont,name,valBuf,x,y,w,h,t,mouseX,mouseY,lmbDown,lmbClicked,s_activeSlider,sliderId);
         if(next==t) return false;
+        sliderDirty = true;
         val = minVal+next*(maxVal-minVal);
         return true;
     }
@@ -245,6 +256,7 @@ void SettingsMenu::Initialize()
 
 void SettingsMenu::Shutdown()
 {
+    FlushSliderSettings();
     if (g_isOpen)
     {
         SampUtils::ToggleCursor(false);
@@ -292,6 +304,7 @@ void SettingsMenu::Open(float x, float y)
 
 void SettingsMenu::Close()
 {
+    FlushSliderSettings();
     if (!g_isOpen)
         return;
     g_isOpen = false;
@@ -526,6 +539,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float winY = g_winPosY;
     const bool uiClicked = lmbClicked && !g_dragging && (s_resizingEdge == 0);
     const bool uiDown = lmbDown && !g_dragging && (s_resizingEdge == 0);
+    if (!lmbDown && FlushSliderSettings()) ShowToast("Saved");
 
     // Window shadow & Dark OLED background (no background dimming)
     ModuriNav::Background(pDevice,winW,uiScale);

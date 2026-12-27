@@ -1,6 +1,7 @@
 #include "window/window_proc.h"
 
 #include "Config.h"
+#include "SampUtils.h"
 #include "core/hook.h"
 #include "d3d9/device_hooks.h"
 #include "game/patches.h"
@@ -17,6 +18,7 @@ namespace {
 WNDPROC g_previousWndProc = nullptr;
 HWND g_hookedWindow = nullptr;
 BOOL g_windowIsUnicode = FALSE;
+bool g_releasedToShell = false;
 
 constexpr UINT_PTR kBackgroundRestoreTimerId = 0xB0DE1E56;
 constexpr UINT kBackgroundRestoreDelayMs = 100;
@@ -97,6 +99,7 @@ void HandleShowStateMessage(HWND window, UINT message, WPARAM wParam) {
             // it lost activation. Re-arming GTA's redundant Reset here was the
             // first half of the background-restore bug.
             if (LOWORD(wParam) != WA_INACTIVE) {
+                g_releasedToShell = false;
                 if (WindowPutAway()) {
                     // GTA can activate itself momentarily while another app is
                     // opening. Accept the restore only if it still owns the
@@ -275,6 +278,7 @@ LRESULT CALLBACK GameWndProc(HWND window, UINT message, WPARAM wParam,
 
     switch (message) {
         case WM_SETFOCUS:
+            g_releasedToShell = false;
             // Avoid the vanilla restore-from-tray ESC menu. That menu is all
             // this arm is being suppressed for; the other thing GTA does here
             // is mark itself focused again, and that still has to happen.
@@ -334,6 +338,7 @@ LRESULT CALLBACK GameWndProc(HWND window, UINT message, WPARAM wParam,
             break;
 
         case WM_NCDESTROY: {
+            g_releasedToShell = false;
             // GTA destroys and rebuilds its window while it settles on a video
             // mode. Let go of the subclass here, otherwise the next window is
             // never hooked and g_previousWndProc points at a dead chain.
@@ -351,6 +356,23 @@ LRESULT CALLBACK GameWndProc(HWND window, UINT message, WPARAM wParam,
 
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
+            if (wParam == 'U' && !(HIWORD(lParam) & KF_REPEAT) &&
+                (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000) &&
+                !(GetKeyState(VK_RMENU) & 0x8000) && GetForegroundWindow() == window &&
+                BorderlessApplied() && Config::GetMode() == 2 &&
+                (GetWindowLongW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION &&
+                !SampUtils::IsInputActive()) {
+                // Give focus to the taskbar, not the desktop (which triggers Win+D
+                // handling). The existing background filters stop GTA recentering
+                // the cursor and polling input while another window has focus.
+                HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+                if (taskbar && SetForegroundWindow(taskbar)) {
+                    g_releasedToShell = true;
+                    ReleaseCursorClip();
+                    SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+                    return 0;
+                }
+            }
             if (message == WM_SYSKEYDOWN && wParam == VK_RETURN &&
                 (HIWORD(lParam) & KF_ALTDOWN) && !(HIWORD(lParam) & KF_REPEAT)) {
                 if (Config::GetAltEnterHotkey() && Config::GetStartupMode() != 0) {
@@ -375,7 +397,17 @@ LRESULT CALLBACK GameWndProc(HWND window, UINT message, WPARAM wParam,
             }
             break;
 
+        case WM_MOUSEACTIVATE:
+            if (g_releasedToShell && LOWORD(lParam) == HTCLIENT) {
+                return MA_ACTIVATEANDEAT;
+            }
+            break;
+
         case WM_SETCURSOR:
+            if (g_releasedToShell && LOWORD(lParam) == HTCLIENT && !GameOwnsForeground()) {
+                SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+                return TRUE;
+            }
             if (BorderlessApplied() &&
                 LOWORD(lParam) == HTCLIENT && GetForegroundWindow() == window) {
                 SetCursor(nullptr);

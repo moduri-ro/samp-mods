@@ -393,6 +393,9 @@ static void RenderAaLockedToast(IDirect3DDevice9* pDev)
 
 static void __fastcall Hook_DrawFrontEnd(void* thisPtr, void* /*edx*/)
 {
+    InterlockedIncrement(&g_mainLoopHeartbeat);
+    if (g_mainThreadId == 0)
+        g_mainThreadId = GetCurrentThreadId();
     if (g_origDrawFrontEnd)
         reinterpret_cast<void(__thiscall*)(void*)>(g_origDrawFrontEnd)(thisPtr);
 
@@ -633,6 +636,39 @@ static void TriggerReconWithDelay(DWORD delayMs, const char* customMsg)
     __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+static void __cdecl Cmd_DrawDistance(const char* params)
+{
+    if (params)
+    {
+        while (*params == ' ') ++params;
+        if (*params >= '0' && *params <= '9')
+        {
+            int val = 0;
+            while (*params >= '0' && *params <= '9' && val <= 1000)
+                val = val * 10 + (*params++ - '0');
+            // Shortcut: 1..4 maps to 10/35/65/100%, 0 or 5..100 sets exact percentage
+            int pct = val;
+            if (val == 1) pct = 10;
+            else if (val == 2) pct = 35;
+            else if (val == 3) pct = 65;
+            else if (val == 4) pct = 100;
+            pct = std::clamp(pct, 0, 100);
+            ApplyDrawDistancePercent(pct, true);
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                "[moduri.ro] Draw Distance set to %d%% (%s). Saved to SampFixes.ini.",
+                pct, GetDrawDistanceLabel(pct));
+            AddSampChatMessage(msg, 0xFFFF505E);
+            return;
+        }
+    }
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+        "[moduri.ro] Draw Distance: %d%% (%s). Use /mods -> Draw distance or /dd 0..100 (1=10%%, 2=35%%, 3=65%%, 4=100%%)",
+        g_nDrawDistance, GetDrawDistanceLabel(g_nDrawDistance));
+    AddSampChatMessage(msg, 0xFFFF505E);
+}
+
 static void __cdecl Cmd_Recon(const char* params)
 {
     DWORD delayMs = 3000;
@@ -720,7 +756,7 @@ static void UpdateReconTimer()
 
 void InstallReconFeature(HMODULE hSamp)
 {
-    if (!g_bEnableRecon || !hSamp || g_bReconInstalled)
+    if (!hSamp || g_bReconInstalled)
         return;
 
     const uint8_t* base = reinterpret_cast<const uint8_t*>(hSamp);
@@ -748,11 +784,14 @@ void InstallReconFeature(HMODULE hSamp)
 
     typedef void(__cdecl* CmdProc)(const char*);
     typedef void(__thiscall* AddCommandFn)(void*, const char*, CmdProc);
-    reinterpret_cast<AddCommandFn>(g_pSampBaseRecon + 0x65AD0)(input, "recon", &Cmd_Recon);
-
-    InstallJumpHook(g_pSampBaseRecon + 0x64010, &Hook_CChat_AddEntry, &g_origChatAddEntry, 5);
+    reinterpret_cast<AddCommandFn>(g_pSampBaseRecon + 0x65AD0)(input, "dd", &Cmd_DrawDistance);
+    if (g_bEnableRecon)
+    {
+        reinterpret_cast<AddCommandFn>(g_pSampBaseRecon + 0x65AD0)(input, "recon", &Cmd_Recon);
+        InstallJumpHook(g_pSampBaseRecon + 0x64010, &Hook_CChat_AddEntry, &g_origChatAddEntry, 5);
+    }
     g_bReconInstalled = true;
-    Log("[SampFixes] Built-in /recon + smart disconnect helper installed (SA-MP 0.3.7-R1).\n");
+    Log("[SampFixes] Registered /dd%s (SA-MP 0.3.7-R1).\n", g_bEnableRecon ? " and /recon" : "");
 }
 
 static void EnsureRadarEnabledOnceAfterSpawn()
@@ -832,6 +871,9 @@ static int __fastcall Hook_FrontEndProcess(void* thisPtr, void* /*edx*/)
     }
 
     int ret = 0;
+    InterlockedIncrement(&g_mainLoopHeartbeat);
+    if (g_mainThreadId == 0)
+        g_mainThreadId = GetCurrentThreadId();
     if (g_origFrontEndProcess)
     {
         using ProcessFn = int(__thiscall*)(void*);
@@ -873,7 +915,7 @@ static int __fastcall Hook_FrontEndProcess(void* thisPtr, void* /*edx*/)
     {
         __try {
             uintptr_t handlingBase = *reinterpret_cast<const uintptr_t*>(0x005B7273);
-            if (handlingBase >= 0x10000u && handlingBase <= 0x7FFF0000u)
+            if (handlingBase >= 0x10000u && handlingBase <= 0xFFFE0000u)
             {
                 const float timeStep = *reinterpret_cast<const float*>(0x00B7CB5C); // CTimer::ms_fTimeStep
                 const float ratio = std::clamp(timeStep / 1.66666f, 0.05f, 1.5f);

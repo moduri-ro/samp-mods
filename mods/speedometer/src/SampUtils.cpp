@@ -466,12 +466,10 @@ static safetyhook::MidHook s_hookAddMessage;
 static bool s_isVehicleLocked = false;
 static CVehicle* s_pTrackedVeh = nullptr;
 static CVehicle* s_pLastScanVeh = nullptr;
-static float s_vehicleOdometer = 0.0f;
-static bool s_hasServerOdometer = false;
+static float s_vehicleOdometer = -1.0f;
 static int s_vehicleFuel = 100;
 static bool s_hasServerFuel = false;
 static DWORD s_lastScanTick = 0;
-static DWORD s_lastOdoIntegrateTick = 0;
 
 static void CleanSampString(const char* input, char* output, size_t maxLen)
 {
@@ -643,11 +641,11 @@ static void ProcessSpeedoTelemetry(const char* cleaned)
         {
             p += strlen(marker);
             while (*p == ' ') p++;
-            float val = static_cast<float>(atof(p));
-            if (val >= 0.0f)
+            char* end = nullptr;
+            const float val = strtof(p, &end);
+            if (end != p && val >= 0.0f)
             {
                 s_vehicleOdometer = val;
-                s_hasServerOdometer = true;
                 parsedOdo = true;
                 break;
             }
@@ -659,12 +657,10 @@ static void ProcessSpeedoTelemetry(const char* cleaned)
         if (ParseTrailingNumber(cleaned, "km", kmVal) && kmVal >= 0.0f)
         {
             s_vehicleOdometer = kmVal;
-            s_hasServerOdometer = true;
         }
         else if (ParseTrailingNumber(cleaned, "k", kmVal) && kmVal >= 0.0f)
         {
             s_vehicleOdometer = kmVal * 1000.0f;
-            s_hasServerOdometer = true;
         }
     }
 
@@ -712,8 +708,10 @@ static void ProcessSpeedoTelemetry(const char* cleaned)
 }
 
 static bool s_hasSpeedoAnchor = false;
-static float s_speedoAnchorX = 0.0f;
-static float s_speedoAnchorY = 0.0f;
+static float s_speedoAnchorMinX = 0.0f;
+static float s_speedoAnchorMaxX = 0.0f;
+static float s_speedoAnchorMinY = 0.0f;
+static float s_speedoAnchorMaxY = 0.0f;
 
 void SampUtils::RestoreAllTextDrawCoords()
 {
@@ -722,11 +720,21 @@ void SampUtils::RestoreAllTextDrawCoords()
 
 static void RecordSpeedoAnchor(float tdX, float tdY)
 {
-    if (tdX > 0.0f && tdX < 640.0f && tdY > 0.0f && tdY < 480.0f)
+    if (tdX >= 360.0f && tdX < 640.0f && tdY >= 200.0f && tdY < 480.0f)
     {
-        s_hasSpeedoAnchor = true;
-        s_speedoAnchorX = tdX;
-        s_speedoAnchorY = tdY;
+        if (!s_hasSpeedoAnchor)
+        {
+            s_hasSpeedoAnchor = true;
+            s_speedoAnchorMinX = s_speedoAnchorMaxX = tdX;
+            s_speedoAnchorMinY = s_speedoAnchorMaxY = tdY;
+        }
+        else
+        {
+            if (tdX < s_speedoAnchorMinX) s_speedoAnchorMinX = tdX;
+            if (tdX > s_speedoAnchorMaxX) s_speedoAnchorMaxX = tdX;
+            if (tdY < s_speedoAnchorMinY) s_speedoAnchorMinY = tdY;
+            if (tdY > s_speedoAnchorMaxY) s_speedoAnchorMaxY = tdY;
+        }
     }
 }
 
@@ -734,8 +742,8 @@ static bool IsNearSpeedoAnchor(float tdX, float tdY)
 {
     if (!s_hasSpeedoAnchor) return false;
     if (tdX <= 0.0f || tdX >= 640.0f || tdY <= 0.0f || tdY >= 480.0f) return false;
-    return (tdX >= s_speedoAnchorX - 95.0f && tdX <= s_speedoAnchorX + 110.0f &&
-            tdY >= s_speedoAnchorY - 45.0f && tdY <= s_speedoAnchorY + 85.0f);
+    return (tdX >= s_speedoAnchorMinX - 95.0f && tdX <= s_speedoAnchorMaxX + 110.0f &&
+            tdY >= s_speedoAnchorMinY - 120.0f && tdY <= s_speedoAnchorMaxY + 85.0f);
 }
 
 // Match a gauge label alone or followed by a separator/value. A sentence
@@ -794,7 +802,7 @@ static bool IsSpeedoTextDraw(const char* cleaned, float tdX, float tdY, uintptr_
                 ParseTrailingNumber(cleaned, "l", tmpVal) ||
                 ((tdX >= 400.0f || IsNearSpeedoAnchor(tdX, tdY)) && ParseTrailingNumber(cleaned, "k", tmpVal)))
             {
-                if (!s_hasSpeedoAnchor) RecordSpeedoAnchor(tdX, tdY);
+                RecordSpeedoAnchor(tdX, tdY);
                 return true;
             }
         }
@@ -825,25 +833,48 @@ static bool IsSpeedoTextDraw(const char* cleaned, float tdX, float tdY, uintptr_
     }
 
     // 2. Anchor-cluster & bottom-right box/sprite checks while player is inside a vehicle
-    // Keep bounds tight to the bottom-right speedo corner (X >= 475, Y >= 340) and explicitly
-    // exempt wide/centered modal cards (like /pass and /showid) before placeholder/sprite checks.
+    // Keep unanchored bounds tight to the bottom-right speedo corner (X >= 475, Y >= 340),
+    // while anchored clusters (e.g. B-Zone stacked speedo at Y ~ 245..360) may extend higher
+    // up on the right side (X >= 420, Y >= 210) while still exempting wide modal cards (/pass, /showid)
+    // and server domain watermarks.
     const bool inLowerRight = (tdX >= 475.0f && tdY >= 340.0f);
-    const bool nearAnchor = IsNearSpeedoAnchor(tdX, tdY) && (tdX >= 420.0f && tdY >= 325.0f);
+    const bool nearAnchor = IsNearSpeedoAnchor(tdX, tdY) && (tdX >= 420.0f && tdY >= 210.0f);
 
     if (pVeh && (inLowerRight || nearAnchor))
     {
+        // Never hide server branding/watermarks (e.g. "RPG.B-ZONE.RO", "BLUE.BUGGED.RO")
+        if (cleaned && cleaned[0] != '\0')
+        {
+            if (strstr(cleaned, ".ro") || strstr(cleaned, ".com") ||
+                strstr(cleaned, ".net") || strstr(cleaned, ".org") ||
+                strstr(cleaned, "b-zone") || strstr(cleaned, "bugged"))
+            {
+                return false;
+            }
+        }
+
         bool isWideModalCard = false;
         bool hasBoxFlag = false;
+        bool isSpriteStyle = IsSpriteTextureName(cleaned);
         if (pTd)
         {
             __try
             {
-                uint8_t bCenter = *reinterpret_cast<uint8_t*>(pTd + 0x970);
-                uint8_t bBox    = *reinterpret_cast<uint8_t*>(pTd + 0x971);
-                float boxSizeX  = *reinterpret_cast<float*>(pTd + 0x972);
-                float boxSizeY  = *reinterpret_cast<float*>(pTd + 0x976);
+                uint8_t bCenter   = *reinterpret_cast<uint8_t*>(pTd + 0x970);
+                uint8_t bBox      = *reinterpret_cast<uint8_t*>(pTd + 0x971);
+                float boxSizeX    = *reinterpret_cast<float*>(pTd + 0x972);
+                float boxSizeY    = *reinterpret_cast<float*>(pTd + 0x976);
+                uint8_t byteStyle = *reinterpret_cast<uint8_t*>(pTd + 0x987);
+                if (byteStyle == 4 || byteStyle == 5)
+                    isSpriteStyle = true;
                 hasBoxFlag = (bBox == 1);
-                if (hasBoxFlag)
+                if (isSpriteStyle)
+                {
+                    // Font 4 (TXD sprite) and Font 5 (preview model) store width/height directly in boxSizeX/Y
+                    if (!isnan(boxSizeX) && fabsf(boxSizeX) > 180.0f)
+                        isWideModalCard = true;
+                }
+                else if (hasBoxFlag)
                 {
                     if (bCenter == 1)
                     {
@@ -881,31 +912,34 @@ static bool IsSpeedoTextDraw(const char* cleaned, float tdX, float tdY, uintptr_
         if (isPlaceholder)
             return true;
 
-        // Compact bottom-right box without speedo keywords
-        if (inLowerRight && hasBoxFlag)
+        // Compact box (progress bar / background strip) in lower-right or inside confirmed speedo cluster
+        if (hasBoxFlag && (inLowerRight || (nearAnchor && strlen(cleaned) <= 12)))
             return true;
 
-        // Tight cluster elements around a confirmed speedo anchor (e.g. B-Zone "25", "40%", "D", progress bar & circle sprites)
-        if (nearAnchor && cleaned && cleaned[0] != '\0')
+        // Tight cluster elements around a confirmed speedo anchor (e.g. B-Zone "45", "40%", "D", progress bar & circle sprites)
+        if (nearAnchor)
         {
-            if (IsSpriteTextureName(cleaned))
+            if (isSpriteStyle)
                 return true;
 
-            if (IsPureSpeedoNumber(cleaned))
-                return true;
-
-            float pctVal = 0.0f;
-            if (ParseTrailingNumber(cleaned, "%", pctVal))
-                return true;
-
-            // Single-letter gear/status indicator (e.g. "D", "P", "R", "N", "L", "U")
-            const char* s = cleaned;
-            while (*s == ' ') s++;
-            if (s[0] != '\0' && (s[1] == '\0' || s[1] == ' '))
+            if (cleaned && cleaned[0] != '\0')
             {
-                char ch = s[0];
-                if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+                if (IsPureSpeedoNumber(cleaned))
                     return true;
+
+                float pctVal = 0.0f;
+                if (ParseTrailingNumber(cleaned, "%", pctVal))
+                    return true;
+
+                // Single-letter gear/status indicator (e.g. "D", "P", "R", "N", "L", "U")
+                const char* s = cleaned;
+                while (*s == ' ') s++;
+                if (s[0] != '\0' && (s[1] == '\0' || s[1] == ' '))
+                {
+                    char ch = s[0];
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+                        return true;
+                }
             }
         }
     }
@@ -1317,7 +1351,7 @@ bool SampUtils::IsVehicleLocked(CVehicle* pVeh)
     return s_isVehicleLocked;
 }
 
-static bool ScanTextDrawPool(float* pOutOdo, bool* pOutLocked, int* pOutFuel = nullptr)
+static bool ScanTextDrawPool(bool* pOutLocked, int* pOutFuel = nullptr)
 {
     PerfPoint pp = PerfStart();
     HMODULE hSamp = GetModuleHandleA("samp.dll");
@@ -1436,7 +1470,6 @@ static bool ScanTextDrawPool(float* pOutOdo, bool* pOutLocked, int* pOutFuel = n
             }
         }
 
-        if (pOutOdo && s_hasServerOdometer) *pOutOdo = s_vehicleOdometer;
         if (pOutFuel && s_hasServerFuel) *pOutFuel = s_vehicleFuel;
         if (pOutLocked) *pOutLocked = s_isVehicleLocked;
 
@@ -1465,12 +1498,10 @@ static void UpdateTelemetryScan(CVehicle* pVeh)
     if (pVeh != s_pLastScanVeh)
     {
         s_pLastScanVeh = pVeh;
-        s_vehicleOdometer = 0.0f;
-        s_hasServerOdometer = false;
+        s_vehicleOdometer = -1.0f;
         s_vehicleFuel = 100;
         s_hasServerFuel = false;
         s_lastScanTick = 0;
-        s_lastOdoIntegrateTick = now;
         SampUtils::RestoreAllTextDrawCoords();
     }
 
@@ -1479,17 +1510,13 @@ static void UpdateTelemetryScan(CVehicle* pVeh)
     {
         s_lastScanTick = now;
         PerfScope perf("SampUtils::UpdateTelemetryScan", 1.5);
-        float serverOdo = -1.0f;
+        // Recheck availability each scan, including when a server reuses the same HUD.
+        s_vehicleOdometer = -1.0f;
         bool lockStatus = s_isVehicleLocked;
         int serverFuel = -1;
 
-        if (ScanTextDrawPool(&serverOdo, &lockStatus, &serverFuel))
+        if (ScanTextDrawPool(&lockStatus, &serverFuel))
         {
-            if (serverOdo >= 0.0f)
-            {
-                s_vehicleOdometer = serverOdo;
-                s_hasServerOdometer = true;
-            }
             if (serverFuel >= 0 && serverFuel <= 100)
             {
                 s_vehicleFuel = serverFuel;
@@ -1502,31 +1529,8 @@ static void UpdateTelemetryScan(CVehicle* pVeh)
 
 float SampUtils::GetVehicleOdometer(CVehicle* pVeh)
 {
-    if (!pVeh)
-        return 0.0f;
-
+    if (!pVeh) return -1.0f;
     UpdateTelemetryScan(pVeh);
-
-    DWORD now = GetTickCount();
-
-    // If server textdraw is not active, integrate locally based on vehicle movement
-    if (!s_hasServerOdometer)
-    {
-        float dt = (now - s_lastOdoIntegrateTick) / 1000.0f;
-        if (dt > 1.0f || dt < 0.0f) dt = 0.0f;
-        s_lastOdoIntegrateTick = now;
-
-        float rawKmh = pVeh->m_vecMoveSpeed.Magnitude() * 180.0f;
-        if (rawKmh > 1.0f)
-        {
-            s_vehicleOdometer += (rawKmh / 3600.0f) * dt;
-        }
-    }
-    else
-    {
-        s_lastOdoIntegrateTick = now;
-    }
-
     return s_vehicleOdometer;
 }
 

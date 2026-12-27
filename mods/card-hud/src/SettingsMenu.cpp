@@ -2,7 +2,7 @@
 #include "Config.h"
 #include "CardHud.h"
 #include "SampUtils.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include "ModuriNav.h"
 #include "ModuriWelcome.h"
 #include "MenuIcons.h"
@@ -40,7 +40,7 @@ namespace
     };
     constexpr DWORD FVF_TEX2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
 
-    // Exact 1:1 Claude Design / SnowyMoon Compact Tokens:
+    // MODURI.RO Compact Menu Tokens:
     // --bg:#0b0b12; --btn:#050509; --btn-h:#15151f; --border:#23232f;
     // --text:#e8e8f0; --muted:#9a9ab0; --thumb:#3b3b5e; --thumb-h:#4a4a78; --accent:#8b5cf6;
     constexpr DWORD COL_WIN_BG    = D3DCOLOR_ARGB(252, 14, 15, 22);     // #0B0B12 / #0E0F16 Window Bg
@@ -120,10 +120,10 @@ namespace
             {
                 int oldStyle = Config::GetHudStyle();
                 Config::SetHudStyle(selectedIdx, false);
-                float oldDefX = (oldStyle == 3) ? 18.0f : 38.0f;
-                float oldDefY = (oldStyle == 3) ? 12.0f : 24.0f;
-                float newDefX = (selectedIdx == 3) ? 18.0f : 38.0f;
-                float newDefY = (selectedIdx == 3) ? 12.0f : 24.0f;
+                float oldDefX = (oldStyle == 3) ? 18.0f : ((oldStyle == 4) ? 24.0f : 38.0f);
+                float oldDefY = (oldStyle == 3) ? 12.0f : ((oldStyle == 4) ? 18.0f : 24.0f);
+                float newDefX = (selectedIdx == 3) ? 18.0f : ((selectedIdx == 4) ? 24.0f : 38.0f);
+                float newDefY = (selectedIdx == 3) ? 12.0f : ((selectedIdx == 4) ? 18.0f : 24.0f);
                 if (Config::GetOffsetX() == oldDefX && Config::GetOffsetY() == oldDefY)
                 {
                     Config::SetOffsetX(newDefX, false);
@@ -135,11 +135,16 @@ namespace
                     CardHud::TriggerRpgSheen();
                     CardHud::TriggerRpgBorderSweep();
                 }
+                else if (selectedIdx == 4 && oldStyle != 4)
+                {
+                    Config::SetScale(1.00f, false);
+                    Config::SetShowClockSeconds(false);
+                }
                 else if (selectedIdx == 2 && oldStyle != 2)
                 {
                     Config::SetScale(1.00f, false);
                 }
-                else if (selectedIdx != 3 && oldStyle == 3)
+                else if (selectedIdx != 3 && selectedIdx != 4 && (oldStyle == 3 || oldStyle == 4))
                 {
                     Config::SetScale(1.15f, false);
                 }
@@ -849,12 +854,13 @@ void SettingsMenu::Render()
     const bool lmbReleased = !lmbDown && s_lmbWasDown;
     s_lmbWasDown = lmbDown;
 
-    const int curHudStyle = std::clamp(Config::GetHudStyle(), 0, 3);
-    const char* hudStyleNames[4] = {
+    const int curHudStyle = std::clamp(Config::GetHudStyle(), 0, 4);
+    const char* hudStyleNames[5] = {
         "Style: Standard Card",
         "Style: Minimalist (Arizona)",
         "Style: GTA 6 (Vice)",
-        "Style: RPG Compact"
+        "Style: RPG Compact",
+        "Style: RPG 2"
     };
 
     // =========================================================================
@@ -1044,7 +1050,7 @@ void SettingsMenu::Render()
                 g_activeDropdown.w = pageWidth;
                 g_activeDropdown.selectedIdx = curHudStyle;
                 g_activeDropdown.items = {
-                    { hudStyleNames[0] }, { hudStyleNames[1] }, { hudStyleNames[2] }, { hudStyleNames[3] }
+                    { hudStyleNames[0] }, { hudStyleNames[1] }, { hudStyleNames[2] }, { hudStyleNames[3] }, { hudStyleNames[4] }
                 };
             }
         }
@@ -1156,7 +1162,7 @@ void SettingsMenu::Render()
         }
 
         {
-            const bool isRpg = (curHudStyle == 3);
+            const bool isRpg = (curHudStyle == 3 || curHudStyle == 4);
             const bool showW = isRpg ? Config::ShowWeatherRpg() : Config::ShowWeather();
             if (DrawSnowyToggle(pDevice, s_pFont, "Weather Icon", showW, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked))
             {

@@ -20,7 +20,74 @@ struct ActiveTextSlot
 static int            g_sampObjRenderDepth = 0;
 static ActiveTextSlot g_activeTextSlots[16] = {};
 static int            g_activeTextCount = 0;
+static bool           g_bCurSampObjHasBlankTex = false;
 static bool           g_bCurMeshUseCutoutAlphaRef = false;
+
+// Track cutout SA-MP textures drawn in G-buffer pass 1 this frame so we only suppress
+// Forward pass 0 when the texture actually rendered in pass 1 (never hiding DRAW_LAST /
+// RenderAttachedAlpha objects that only execute during pass 0).
+struct Pass1DrawnEntry
+{
+    const RwTexturePartial* tex;
+    uint32_t                frame;
+};
+static Pass1DrawnEntry g_pass1Drawn[64] = {};
+static int             g_pass1DrawnNext = 0;
+
+static inline uint32_t GetGameFrameCounter()
+{
+    return *reinterpret_cast<const uint32_t*>(0x00B7CB4C); // CTimer::m_FrameCounter
+}
+
+static void MarkDrawnInPass1(const RwTexturePartial* tex)
+{
+    if (!tex) return;
+    const uint32_t frame = GetGameFrameCounter();
+    for (int i = 0; i < 64; ++i)
+    {
+        if (g_pass1Drawn[i].tex == tex)
+        {
+            g_pass1Drawn[i].frame = frame;
+            return;
+        }
+    }
+    g_pass1Drawn[g_pass1DrawnNext].tex   = tex;
+    g_pass1Drawn[g_pass1DrawnNext].frame = frame;
+    g_pass1DrawnNext = (g_pass1DrawnNext + 1) & 63;
+}
+
+static bool WasDrawnInPass1ThisFrame(const RwTexturePartial* tex)
+{
+    if (!tex) return false;
+    const uint32_t frame = GetGameFrameCounter();
+    for (int i = 0; i < 64; ++i)
+    {
+        if (g_pass1Drawn[i].tex == tex && g_pass1Drawn[i].frame == frame)
+            return true;
+    }
+    return false;
+}
+
+static inline bool HasAlphaRasterFormat(const RwTexturePartial* tex)
+{
+    if (!IsLikelyUserPtr(tex) || !IsLikelyUserPtr(tex->raster))
+        return false;
+    const uint8_t fmt = tex->raster->cFormat & 0x0Fu;
+    return (fmt == 0x01u || fmt == 0x03u || fmt == 0x05u); // 1555, 4444, 8888
+}
+
+struct SavedRasterSlot
+{
+    RwRasterPartial*   raster;
+    IDirect3DTexture9* origD3D;
+    int32_t            origWidth;
+    int32_t            origHeight;
+    uint8_t            origFormat;
+};
+
+static bool BeginSampObjectRender(SavedRasterSlot* saved, int& savedCount, bool& outIsSampObj, const char* sourceTag);
+static void RestoreMaterialTextSlots(SavedRasterSlot* saved, int savedCount, bool isSampObj);
+static bool g_bMapCBHitInCurrentObject = false;
 
 typedef int(__cdecl* RwRenderStateSetFn)(int state, uint32_t value);
 static RwRenderStateSetFn g_origRwRenderStateSet = nullptr;
@@ -64,19 +131,24 @@ typedef int  (__cdecl* RwD3D9SetTextureStageStateFn)(uint32_t stage, uint32_t ty
 typedef int  (__cdecl* RwD3D9SetTextureFn)(void* rwTexture, uint32_t stage);
 typedef void (__cdecl* RwD3D9FlushStatesFn)();
 
+static const int               kSnapshotSavedRSCount  = 20;
 static int                     s_nSnapshotDepth       = 0;
 static void*                   s_pActiveSnapshotCam   = nullptr;
 static IDirect3DVertexShader9* s_pSnapshotOrigVS      = nullptr;
 static IDirect3DPixelShader9*  s_pSnapshotOrigPS      = nullptr;
 static IDirect3DSurface9*      s_pSnapshotOrigMRT[3]  = {};
-static DWORD                   s_savedRS[12]          = {};
+static DWORD                   s_savedRS[kSnapshotSavedRSCount] = {};
+static DWORD                   s_savedTSS0TexCoordIdx = 0;
+static DWORD                   s_savedTSS0TexXform    = D3DTTFF_DISABLE;
+static DWORD                   s_savedTSS0ResultArg   = D3DTA_CURRENT;
+static DWORD                   s_savedSamp0Srgb       = 0;
 static bool                    s_hasSavedRS           = false;
 static int                     s_logBeginCount        = 0;
 static int                     s_logMapCount          = 0;
 static int                     s_logVehCount          = 0;
 static int                     s_logSkinCount         = 0;
 
-static const D3DRENDERSTATETYPE kSnapshotSavedRS[12] = {
+static const D3DRENDERSTATETYPE kSnapshotSavedRS[kSnapshotSavedRSCount] = {
     D3DRS_FOGENABLE,
     D3DRS_ALPHATESTENABLE,
     D3DRS_ALPHAREF,
@@ -88,8 +160,31 @@ static const D3DRENDERSTATETYPE kSnapshotSavedRS[12] = {
     D3DRS_CLIPPLANEENABLE,
     D3DRS_COLORWRITEENABLE,
     D3DRS_ZFUNC,
-    D3DRS_BLENDOP
+    D3DRS_BLENDOP,
+    D3DRS_TEXTUREFACTOR,
+    D3DRS_SPECULARENABLE,
+    D3DRS_NORMALIZENORMALS,
+    D3DRS_FILLMODE,
+    D3DRS_RANGEFOGENABLE,
+    D3DRS_DITHERENABLE,
+    D3DRS_WRAP0,
+    D3DRS_MULTISAMPLEANTIALIAS
 };
+
+static void ReleaseSnapshotSavedComState()
+{
+    for (DWORD i = 0; i < 3; ++i)
+    {
+        if (s_pSnapshotOrigMRT[i])
+        {
+            s_pSnapshotOrigMRT[i]->Release();
+            s_pSnapshotOrigMRT[i] = nullptr;
+        }
+    }
+    if (s_pSnapshotOrigVS) { s_pSnapshotOrigVS->Release(); s_pSnapshotOrigVS = nullptr; }
+    if (s_pSnapshotOrigPS) { s_pSnapshotOrigPS->Release(); s_pSnapshotOrigPS = nullptr; }
+    s_hasSavedRS = false;
+}
 
 static void ForceRwAndD3DRenderState(IDirect3DDevice9* pDev, uint32_t state, uint32_t val)
 {
@@ -199,8 +294,10 @@ static void PrepareVanillaDrawState(bool isSkin)
         SyncRwCachedStateToD3D(pDev, D3DRS_EMISSIVEMATERIALSOURCE);
         SyncRwCachedStateToD3D(pDev, D3DRS_SPECULARMATERIALSOURCE);
 
-        // Reset Proper Shaders' fog, high alpha-ref cutout (200/254), stencil, and separate-alpha states
+        // Reset Proper Shaders' fog, high alpha-ref cutout (200/254), stencil, sRGB,
+        // texture factor, fill mode, wrap, and separate-alpha states
         ForceRwAndD3DRenderState(pDev, D3DRS_FOGENABLE, FALSE);
+        ForceRwAndD3DRenderState(pDev, D3DRS_RANGEFOGENABLE, FALSE);
         ForceRwAndD3DRenderState(pDev, D3DRS_ALPHATESTENABLE, TRUE);
         ForceRwAndD3DRenderState(pDev, D3DRS_ALPHAREF, 1);
         ForceRwAndD3DRenderState(pDev, D3DRS_ALPHAFUNC, D3DCMP_GREATEREQUAL);
@@ -212,25 +309,217 @@ static void PrepareVanillaDrawState(bool isSkin)
         ForceRwAndD3DRenderState(pDev, D3DRS_COLORWRITEENABLE, 0x0Fu);
         ForceRwAndD3DRenderState(pDev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
         ForceRwAndD3DRenderState(pDev, D3DRS_BLENDOP, D3DBLENDOP_ADD);
+        ForceRwAndD3DRenderState(pDev, D3DRS_TEXTUREFACTOR, 0xFFFFFFFFu);
+        ForceRwAndD3DRenderState(pDev, D3DRS_SPECULARENABLE, FALSE);
+        ForceRwAndD3DRenderState(pDev, D3DRS_NORMALIZENORMALS, FALSE);
+        ForceRwAndD3DRenderState(pDev, D3DRS_FILLMODE, D3DFILL_SOLID);
+        ForceRwAndD3DRenderState(pDev, D3DRS_DITHERENABLE, FALSE);
+        ForceRwAndD3DRenderState(pDev, D3DRS_WRAP0, 0);
+        ForceRwAndD3DRenderState(pDev, D3DRS_MULTISAMPLEANTIALIAS, FALSE);
+        if (!isSkin)
+        {
+            ForceRwAndD3DRenderState(pDev, D3DRS_VERTEXBLEND, D3DVBF_DISABLE);
+            ForceRwAndD3DRenderState(pDev, D3DRS_INDEXEDVERTEXBLENDENABLE, FALSE);
+        }
 
-        // Clear stage 0 texture cache & force clean stage 0/1/2 TSS so vanilla callback binds cleanly
-        reinterpret_cast<RwD3D9SetTextureFn>(0x007FDE70)(nullptr, 0);
-        pDev->SetTexture(0, nullptr);
-        pDev->SetTexture(1, nullptr);
-        pDev->SetTexture(2, nullptr);
-        pDev->SetTexture(3, nullptr);
-        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLOROP,   D3DTOP_MODULATE);
-        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
-        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAOP,   D3DTOP_MODULATE);
-        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
-        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
-        ForceRwAndD3DTSS(pDev, 1, D3DTSS_COLOROP,   D3DTOP_DISABLE);
-        ForceRwAndD3DTSS(pDev, 1, D3DTSS_ALPHAOP,   D3DTOP_DISABLE);
+        // Clear stage 0..3 texture caches & force clean TSS/sampler state so vanilla callback binds cleanly
+        for (uint32_t s = 0; s < 4; ++s)
+        {
+            reinterpret_cast<RwD3D9SetTextureFn>(0x007FDE70)(nullptr, s);
+            pDev->SetTexture(s, nullptr);
+            pDev->SetSamplerState(s, D3DSAMP_SRGBTEXTURE, FALSE);
+        }
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLOROP,               D3DTOP_MODULATE);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLORARG1,             D3DTA_TEXTURE);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLORARG2,             D3DTA_DIFFUSE);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAOP,               D3DTOP_MODULATE);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAARG1,             D3DTA_TEXTURE);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAARG2,             D3DTA_DIFFUSE);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_TEXCOORDINDEX,         0);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_RESULTARG,             D3DTA_CURRENT);
+        ForceRwAndD3DTSS(pDev, 1, D3DTSS_COLOROP,               D3DTOP_DISABLE);
+        ForceRwAndD3DTSS(pDev, 1, D3DTSS_ALPHAOP,               D3DTOP_DISABLE);
         pDev->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
         pDev->SetTextureStageState(2, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+        pDev->SetTextureStageState(3, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        pDev->SetTextureStageState(3, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
     }
     __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+static bool IsProperShadersAuxPass()
+{
+    if (g_pbPSInShadowPass && *g_pbPSInShadowPass != 0) return true;
+    if (g_pbPSInEnvMapPass && *g_pbPSInEnvMapPass != 0) return true;
+    if (g_pbPSInWaterRefl  && *g_pbPSInWaterRefl  != 0) return true;
+    return false;
+}
+
+static bool HasAnyActiveMaterialTextNotInPass1()
+{
+    if (g_activeTextCount <= 0)
+        return false;
+    for (int i = 0; i < g_activeTextCount; ++i)
+    {
+        if (g_activeTextSlots[i].rwTex && !WasDrawnInPass1ThisFrame(g_activeTextSlots[i].rwTex))
+            return true;
+    }
+    return false;
+}
+
+static bool HasAnyActiveTransparentMaterialText()
+{
+    for (int i = 0; i < g_activeTextCount; ++i)
+    {
+        if (g_activeTextSlots[i].isTransparent)
+            return true;
+    }
+    return false;
+}
+
+struct LocalVanillaStateBackup
+{
+    bool                    active;
+    IDirect3DDevice9*       pDev;
+    IDirect3DVertexShader9* origVS;
+    IDirect3DPixelShader9*  origPS;
+    IDirect3DBaseTexture9*  origTex[4];
+    DWORD                   origRS[kSnapshotSavedRSCount];
+    DWORD                   origAlphaBlend;
+    DWORD                   origSrcBlend;
+    DWORD                   origDestBlend;
+    DWORD                   origTss0ColorOp;
+    DWORD                   origTss0ColorArg1;
+    DWORD                   origTss0ColorArg2;
+    DWORD                   origTss0AlphaOp;
+    DWORD                   origTss0AlphaArg1;
+    DWORD                   origTss0AlphaArg2;
+    DWORD                   origTss0TexCoordIdx;
+    DWORD                   origTss0TexXform;
+    DWORD                   origTss0ResultArg;
+    DWORD                   origTss1ColorOp;
+    DWORD                   origTss1AlphaOp;
+    DWORD                   origSamp0Srgb;
+};
+
+static void CaptureAndPrepareLocalVanillaState(LocalVanillaStateBackup& bk, bool isTransparentText)
+{
+    memset(&bk, 0, sizeof(bk));
+    __try {
+        IDirect3DDevice9* pDev = *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28);
+        if (!pDev || !IsLikelyUserPtr(pDev))
+            return;
+
+        bk.pDev = pDev;
+        pDev->GetVertexShader(&bk.origVS);
+        pDev->GetPixelShader(&bk.origPS);
+        for (DWORD s = 0; s < 4; ++s)
+            pDev->GetTexture(s, &bk.origTex[s]);
+        for (int i = 0; i < kSnapshotSavedRSCount; ++i)
+            pDev->GetRenderState(kSnapshotSavedRS[i], &bk.origRS[i]);
+        pDev->GetRenderState(D3DRS_ALPHABLENDENABLE, &bk.origAlphaBlend);
+        pDev->GetRenderState(D3DRS_SRCBLEND,         &bk.origSrcBlend);
+        pDev->GetRenderState(D3DRS_DESTBLEND,        &bk.origDestBlend);
+        pDev->GetTextureStageState(0, D3DTSS_COLOROP,               &bk.origTss0ColorOp);
+        pDev->GetTextureStageState(0, D3DTSS_COLORARG1,             &bk.origTss0ColorArg1);
+        pDev->GetTextureStageState(0, D3DTSS_COLORARG2,             &bk.origTss0ColorArg2);
+        pDev->GetTextureStageState(0, D3DTSS_ALPHAOP,               &bk.origTss0AlphaOp);
+        pDev->GetTextureStageState(0, D3DTSS_ALPHAARG1,             &bk.origTss0AlphaArg1);
+        pDev->GetTextureStageState(0, D3DTSS_ALPHAARG2,             &bk.origTss0AlphaArg2);
+        pDev->GetTextureStageState(0, D3DTSS_TEXCOORDINDEX,         &bk.origTss0TexCoordIdx);
+        pDev->GetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, &bk.origTss0TexXform);
+        pDev->GetTextureStageState(0, D3DTSS_RESULTARG,             &bk.origTss0ResultArg);
+        pDev->GetTextureStageState(1, D3DTSS_COLOROP,               &bk.origTss1ColorOp);
+        pDev->GetTextureStageState(1, D3DTSS_ALPHAOP,               &bk.origTss1AlphaOp);
+        pDev->GetSamplerState(0, D3DSAMP_SRGBTEXTURE,               &bk.origSamp0Srgb);
+        bk.active = true;
+
+        PrepareVanillaDrawState(false);
+
+        if (isTransparentText)
+        {
+            ForceRwAndD3DRenderState(pDev, D3DRS_ALPHATESTENABLE, TRUE);
+            ForceRwAndD3DRenderState(pDev, D3DRS_ALPHAREF, static_cast<uint32_t>(g_nCutoutAlphaRef));
+            ForceRwAndD3DRenderState(pDev, D3DRS_ALPHABLENDENABLE, TRUE);
+            ForceRwAndD3DRenderState(pDev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+            ForceRwAndD3DRenderState(pDev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        }
+        else
+        {
+            ForceRwAndD3DRenderState(pDev, D3DRS_ALPHATESTENABLE, FALSE);
+            ForceRwAndD3DRenderState(pDev, D3DRS_ALPHABLENDENABLE, FALSE);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+static void RestoreLocalVanillaState(LocalVanillaStateBackup& bk)
+{
+    if (!bk.active || !bk.pDev)
+        return;
+
+    __try {
+        IDirect3DDevice9* pDev = bk.pDev;
+        for (int i = 0; i < kSnapshotSavedRSCount; ++i)
+            ForceRwAndD3DRenderState(pDev, kSnapshotSavedRS[i], bk.origRS[i]);
+        ForceRwAndD3DRenderState(pDev, D3DRS_ALPHABLENDENABLE, bk.origAlphaBlend);
+        ForceRwAndD3DRenderState(pDev, D3DRS_SRCBLEND,         bk.origSrcBlend);
+        ForceRwAndD3DRenderState(pDev, D3DRS_DESTBLEND,        bk.origDestBlend);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLOROP,               bk.origTss0ColorOp);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLORARG1,             bk.origTss0ColorArg1);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_COLORARG2,             bk.origTss0ColorArg2);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAOP,               bk.origTss0AlphaOp);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAARG1,             bk.origTss0AlphaArg1);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_ALPHAARG2,             bk.origTss0AlphaArg2);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_TEXCOORDINDEX,         bk.origTss0TexCoordIdx);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_TEXTURETRANSFORMFLAGS, bk.origTss0TexXform);
+        ForceRwAndD3DTSS(pDev, 0, D3DTSS_RESULTARG,             bk.origTss0ResultArg);
+        ForceRwAndD3DTSS(pDev, 1, D3DTSS_COLOROP,               bk.origTss1ColorOp);
+        ForceRwAndD3DTSS(pDev, 1, D3DTSS_ALPHAOP,               bk.origTss1AlphaOp);
+        pDev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE,           bk.origSamp0Srgb);
+
+        for (DWORD s = 0; s < 4; ++s)
+        {
+            pDev->SetTexture(s, bk.origTex[s]);
+            if (bk.origTex[s])
+            {
+                bk.origTex[s]->Release();
+                bk.origTex[s] = nullptr;
+            }
+        }
+
+        pDev->SetVertexShader(bk.origVS);
+        pDev->SetPixelShader(bk.origPS);
+        if (bk.origVS) { bk.origVS->Release(); bk.origVS = nullptr; }
+        if (bk.origPS) { bk.origPS->Release(); bk.origPS = nullptr; }
+
+        InvalidateRwD3D9ShaderCache();
+        *reinterpret_cast<void**>(0x00C9A508) = nullptr;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    bk.active = false;
+}
+
+static bool IsEntityDefaultPipeline(void* cEntity)
+{
+    if (!cEntity || !IsLikelyUserPtr(cEntity))
+        return false;
+    __try {
+        uint8_t* rwObj = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(cEntity) + 0x18);
+        if (!rwObj || !IsLikelyUserPtr(rwObj))
+            return false;
+        // RwObject::type == 1 (rpATOMIC)
+        if (rwObj[0] != 1)
+            return false;
+        void* pipe = *reinterpret_cast<void**>(rwObj + 0x6C); // RpAtomic::pipeline
+        return (pipe == nullptr);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
 }
 
@@ -240,15 +529,26 @@ static void* __cdecl Hook_RwCameraBeginUpdate(void* cam)
     if (!g_bFixPreviewModels || !origFn)
         return origFn ? origFn(cam) : nullptr;
 
+    void* mainCam = *reinterpret_cast<void**>(0x00C1703C); // Scene.m_pRwCamera
+    // Self-heal if a prior snapshot camera never received RwCameraEndUpdate
+    if (cam == mainCam && s_nSnapshotDepth > 0)
+    {
+        Log("[SampFixes] Warning: clearing stuck snapshot state (depth=%d, cam=%p)\n",
+            s_nSnapshotDepth, s_pActiveSnapshotCam);
+        s_nSnapshotDepth = 0;
+        s_pActiveSnapshotCam = nullptr;
+        ReleaseSnapshotSavedComState();
+    }
+
     bool isSnap = IsNonPSOffscreenCamera(cam);
+    bool capturedSnapshotState = false;
     if (isSnap && s_nSnapshotDepth == 0)
     {
         __try {
             IDirect3DDevice9* pDev = *reinterpret_cast<IDirect3DDevice9**>(0x00C97C28);
             if (pDev && IsLikelyUserPtr(pDev))
             {
-                s_pSnapshotOrigVS = nullptr;
-                s_pSnapshotOrigPS = nullptr;
+                ReleaseSnapshotSavedComState();
                 pDev->GetVertexShader(&s_pSnapshotOrigVS);
                 pDev->GetPixelShader(&s_pSnapshotOrigPS);
 
@@ -259,13 +559,18 @@ static void* __cdecl Hook_RwCameraBeginUpdate(void* cam)
                         s_pSnapshotOrigMRT[i] = nullptr;
                 }
 
-                for (int i = 0; i < 12; ++i)
+                for (int i = 0; i < kSnapshotSavedRSCount; ++i)
                     pDev->GetRenderState(kSnapshotSavedRS[i], &s_savedRS[i]);
+                pDev->GetTextureStageState(0, D3DTSS_TEXCOORDINDEX, &s_savedTSS0TexCoordIdx);
+                pDev->GetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, &s_savedTSS0TexXform);
+                pDev->GetTextureStageState(0, D3DTSS_RESULTARG, &s_savedTSS0ResultArg);
+                pDev->GetSamplerState(0, D3DSAMP_SRGBTEXTURE, &s_savedSamp0Srgb);
                 s_hasSavedRS = true;
+                capturedSnapshotState = true;
             }
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
-            s_hasSavedRS = false;
+            ReleaseSnapshotSavedComState();
         }
     }
 
@@ -273,6 +578,13 @@ static void* __cdecl Hook_RwCameraBeginUpdate(void* cam)
 
     if (isSnap)
     {
+        if (!ret)
+        {
+            // RwCameraBeginUpdate failed — SA-MP will NOT call EndUpdate, so unwind immediately.
+            if (capturedSnapshotState)
+                ReleaseSnapshotSavedComState();
+            return nullptr;
+        }
         if (s_nSnapshotDepth == 0)
         {
             s_pActiveSnapshotCam = cam;
@@ -395,15 +707,18 @@ static void* __cdecl Hook_RwCameraEndUpdate(void* cam)
 
                     if (s_hasSavedRS)
                     {
-                        for (int i = 0; i < 12; ++i)
+                        for (int i = 0; i < kSnapshotSavedRSCount; ++i)
                             ForceRwAndD3DRenderState(pDev, kSnapshotSavedRS[i], s_savedRS[i]);
+                        ForceRwAndD3DTSS(pDev, 0, D3DTSS_TEXCOORDINDEX, s_savedTSS0TexCoordIdx);
+                        ForceRwAndD3DTSS(pDev, 0, D3DTSS_TEXTURETRANSFORMFLAGS, s_savedTSS0TexXform);
+                        ForceRwAndD3DTSS(pDev, 0, D3DTSS_RESULTARG, s_savedTSS0ResultArg);
+                        pDev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, s_savedSamp0Srgb);
                         s_hasSavedRS = false;
                     }
 
                     pDev->SetVertexShader(s_pSnapshotOrigVS);
                     pDev->SetPixelShader(s_pSnapshotOrigPS);
-                    if (s_pSnapshotOrigVS) { s_pSnapshotOrigVS->Release(); s_pSnapshotOrigVS = nullptr; }
-                    if (s_pSnapshotOrigPS) { s_pSnapshotOrigPS->Release(); s_pSnapshotOrigPS = nullptr; }
+                    ReleaseSnapshotSavedComState();
                 }
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -454,8 +769,11 @@ static void __cdecl Hook_PS_MapRenderCB(void* repEntry, void* object, uint8_t ty
                 }
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {}
-            Log("[SampFixes] Snapshot MapCB #%d: obj=%p flags=0x%X meshes=%d tex=%p col=0x%08X vAlpha=%d light=%u amb=0x%08X\n",
-                s_logMapCount, object, flags, numMeshes, matTex, matCol, vAlpha, rwLight, rwAmb);
+            Log("[SampFixes] Snapshot MapCB #%d: obj=%p flags=0x%X meshes=%d tex=%p col=0x%08X vAlpha=%d light=%u amb=0x%08X tci=%u xform=%u srgb=%u\n",
+                s_logMapCount, object, flags, numMeshes, matTex, matCol, vAlpha, rwLight, rwAmb,
+                static_cast<unsigned>(s_savedTSS0TexCoordIdx),
+                static_cast<unsigned>(s_savedTSS0TexXform),
+                static_cast<unsigned>(s_savedSamp0Srgb));
         }
         PrepareVanillaDrawState(false);
         const bool ok = CallVanillaRenderCBSafe(
@@ -464,8 +782,82 @@ static void __cdecl Hook_PS_MapRenderCB(void* repEntry, void* object, uint8_t ty
             Log("[SampFixes] Snapshot MapCB #%d done (ok=%d)\n", s_logMapCount, ok ? 1 : 0);
         return;
     }
-    if (g_origPSMapRenderCB)
+
+    if (!g_origPSMapRenderCB)
+        return;
+
+    // Catch ALL SA-MP custom-material / MaterialText objects here too — including vehicle-attached
+    // objects that samp.dll renders directly via RpClumpRender (bypassing CObject::Render 0x0059F180).
+    // Also disable Proper Shaders' BatchMapDraws for this single draw so deferred batching never
+    // executes AFTER samp.dll PostRender / RestoreMaterialTextSlots restores dummyD3D & base RpMaterials.
+    SavedRasterSlot saved[16] = {};
+    int             savedCount = 0;
+    bool            isSampObj  = false;
+    bool            didBypassBatch = false;
+    uint8_t         origBatchMap = 0;
+
+    if (BeginSampObjectRender(saved, savedCount, isSampObj, "MapCB"))
+    {
+        g_bMapCBHitInCurrentObject = true;
+
+        // If this SA-MP MaterialText object ONLY executes in Forward Pass 0 (e.g. DRAW_LAST
+        // SAMP.ide Plane002 19476 RO badge / server signs rendered in RenderAttachedAlpha, never
+        // visited in G-buffer pass 1), Proper Shaders' deferred MapRenderCB skips or draws it as
+        // a flat untextured grey silhouette. Render it cleanly via vanilla rxD3D9DefaultRenderCallback!
+        const int32_t curPass = g_pPSRenderPass ? *g_pPSRenderPass : -1;
+        const bool isDeferredOn = (g_pbPSDeferredEnabled != nullptr && *g_pbPSDeferredEnabled != 0);
+        const bool notInPass1 = HasAnyActiveMaterialTextNotInPass1();
+        if (g_bFixMaterialText &&
+            g_activeTextCount > 0 &&
+            isDeferredOn &&
+            curPass == 0 &&
+            !IsProperShadersAuxPass() &&
+            notInPass1 &&
+            repEntry && IsLikelyUserPtr(repEntry))
+        {
+            static int s_loggedPass0Vanilla = 0;
+            if (s_loggedPass0Vanilla < 12)
+            {
+                ++s_loggedPass0Vanilla;
+                Log("[SampFixes] MapCB Pass-0 MaterialText -> vanilla rxD3D9DefaultRenderCallback (obj=%p slots=%d alpha=%d)\n",
+                    object, g_activeTextCount, HasAnyActiveTransparentMaterialText() ? 1 : 0);
+            }
+            LocalVanillaStateBackup bk = {};
+            CaptureAndPrepareLocalVanillaState(bk, HasAnyActiveTransparentMaterialText());
+            __try
+            {
+                CallVanillaRenderCBSafe(
+                    reinterpret_cast<RwD3D9RenderCBFn>(0x00756DF0), repEntry, object, type, flags, "SampPass0MapCB");
+            }
+            __finally
+            {
+                RestoreLocalVanillaState(bk);
+                RestoreMaterialTextSlots(saved, savedCount, isSampObj);
+            }
+            return;
+        }
+
+        if (g_pbPSBatchMap && IsLikelyUserPtr(g_pbPSBatchMap))
+        {
+            origBatchMap = *g_pbPSBatchMap;
+            if (origBatchMap != 0)
+            {
+                *g_pbPSBatchMap = 0;
+                didBypassBatch = true;
+            }
+        }
+    }
+
+    __try
+    {
         reinterpret_cast<RwD3D9RenderCBFn>(g_origPSMapRenderCB)(repEntry, object, type, flags);
+    }
+    __finally
+    {
+        if (didBypassBatch && g_pbPSBatchMap && IsLikelyUserPtr(g_pbPSBatchMap))
+            *g_pbPSBatchMap = origBatchMap;
+        RestoreMaterialTextSlots(saved, savedCount, isSampObj);
+    }
 }
 
 static void __cdecl Hook_PS_VehRenderCB(void* repEntry, void* object, uint8_t type, uint32_t flags)
@@ -513,36 +905,187 @@ static void __cdecl Hook_PS_SkinRenderCB(void* resEntryHeader, void* mesh)
 }
 
 // ----------------------------------------------------------------------------
-// CObject::Render (0x0059F180) Hook — MaterialText D3D9 Bridge
+// CObject::Render (0x0059F180) & MapRenderCB Shared MaterialText D3D9 Bridge
 // ----------------------------------------------------------------------------
-struct SavedRasterSlot
-{
-    RwRasterPartial*   raster;
-    IDirect3DTexture9* origD3D;
-    int32_t            origWidth;
-    int32_t            origHeight;
-    uint8_t            origFormat;
-};
-
 static inline bool IsBlankTexture(const RwTexturePartial* tex)
 {
     if (!IsLikelyUserPtr(tex)) return false;
-    if (g_ppBlankTex && IsLikelyUserPtr(g_ppBlankTex) && tex == *g_ppBlankTex)
+    if (g_ppBlankTex && IsLikelyUserPtr(g_ppBlankTex) && *g_ppBlankTex && tex == *g_ppBlankTex)
         return true;
     return strncmp(tex->name, "blanktex", 8) == 0;
 }
 
-static bool IsActiveTransparentMaterialText(const RwTexturePartial* tex)
+static bool IsActiveMaterialText(const RwTexturePartial* tex, bool* outIsTransparent = nullptr)
 {
     if (!tex || g_activeTextCount <= 0) return false;
     for (int i = 0; i < g_activeTextCount; ++i)
     {
         if (g_activeTextSlots[i].rwTex == tex)
-            return g_activeTextSlots[i].isTransparent;
+        {
+            if (outIsTransparent)
+                *outIsTransparent = g_activeTextSlots[i].isTransparent;
+            return true;
+        }
     }
     return false;
 }
 
+static bool IsActiveTransparentMaterialText(const RwTexturePartial* tex)
+{
+    bool isTrans = false;
+    return IsActiveMaterialText(tex, &isTrans) && isTrans;
+}
+
+static bool BeginSampObjectRender(SavedRasterSlot* saved, int& savedCount, bool& outIsSampObj, const char* sourceTag)
+{
+    savedCount = 0;
+    outIsSampObj = false;
+
+    __try {
+        outIsSampObj = (g_pbIsRenderingSampObject != nullptr &&
+                        g_ppCurrentRenderingSampObject != nullptr &&
+                        *g_pbIsRenderingSampObject != 0 &&
+                        *g_ppCurrentRenderingSampObject != nullptr);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        outIsSampObj = false;
+    }
+
+    if (!outIsSampObj)
+        return false;
+
+    ++g_sampObjRenderDepth;
+    if (g_sampObjRenderDepth > 1)
+        return true; // Outer frame (CObject::Render) already swapped MaterialText slots
+
+    g_activeTextCount = 0;
+    g_bCurSampObjHasBlankTex = false;
+
+    __try {
+        uint8_t* sampObj = *g_ppCurrentRenderingSampObject;
+        if (IsLikelyUserPtr(sampObj))
+        {
+            RwTexturePartial** matTexArr = reinterpret_cast<RwTexturePartial**>(sampObj + g_offMatTex);
+            IDirect3DTexture9** dummyArr = reinterpret_cast<IDirect3DTexture9**>(sampObj + g_offDummyD3D);
+            IDirect3DTexture9** realArr  = reinterpret_cast<IDirect3DTexture9**>(sampObj + g_offRealD3D);
+
+            for (int slot = 0; slot < 16; ++slot)
+            {
+                RwTexturePartial* rwTex = matTexArr[slot];
+                if (!rwTex || !IsLikelyUserPtr(rwTex))
+                    continue;
+
+                if (IsBlankTexture(rwTex))
+                    g_bCurSampObjHasBlankTex = true;
+
+                if (!g_bFixMaterialText)
+                    continue;
+
+                IDirect3DTexture9* dummyD3D = dummyArr[slot];
+                IDirect3DTexture9* realD3D  = realArr[slot];
+                if (!dummyD3D || !realD3D)
+                    continue;
+
+                RwRasterPartial* raster = rwTex->raster;
+                if (!raster || !IsLikelyUserPtr(raster))
+                    continue;
+                if (raster->pD3DTex != dummyD3D)
+                    continue;
+
+                D3DSURFACE_DESC desc = {};
+                if (FAILED(realD3D->GetLevelDesc(0, &desc)))
+                    continue;
+
+                SavedRasterSlot& s = saved[savedCount++];
+                s.raster     = raster;
+                s.origD3D    = raster->pD3DTex;
+                s.origWidth  = raster->width;
+                s.origHeight = raster->height;
+                s.origFormat = raster->cFormat;
+
+                bool isAlpha = (desc.Format == D3DFMT_A8R8G8B8 || desc.Format == D3DFMT_A4R4G4B4);
+                raster->pD3DTex = realD3D;
+                raster->width   = static_cast<int32_t>(desc.Width);
+                raster->height  = static_cast<int32_t>(desc.Height);
+                raster->cFormat = static_cast<uint8_t>(
+                    (s.origFormat & 0xF0u) | (isAlpha ? RW_RASTERFORMAT_8888 : RW_RASTERFORMAT_888));
+
+                if (g_activeTextCount < 16)
+                {
+                    g_activeTextSlots[g_activeTextCount].rwTex = rwTex;
+                    g_activeTextSlots[g_activeTextCount].isTransparent = isAlpha;
+                    ++g_activeTextCount;
+                }
+
+                // Log first 12 distinct realD3D textures swapped across CObjectRender & MapCB
+                static IDirect3DTexture9* s_loggedTex[12] = {};
+                static int s_loggedSwapCount = 0;
+                if (s_loggedSwapCount < 12)
+                {
+                    bool seen = false;
+                    for (int k = 0; k < s_loggedSwapCount; ++k)
+                    {
+                        if (s_loggedTex[k] == realD3D) { seen = true; break; }
+                    }
+                    if (!seen)
+                    {
+                        s_loggedTex[s_loggedSwapCount++] = realD3D;
+                        Log("[SampFixes] Swapped slot %d via %s: obj=%p dummy=%p -> real=%p (%ux%u, fmt=0x%X, alpha=%d, blankSibling=%d, pass=%d)\n",
+                            slot, sourceTag, sampObj, dummyD3D, realD3D, desc.Width, desc.Height, desc.Format,
+                            isAlpha ? 1 : 0, g_bCurSampObjHasBlankTex ? 1 : 0,
+                            g_pPSRenderPass ? *g_pPSRenderPass : -1);
+                    }
+                }
+            }
+
+            if (savedCount > 0)
+            {
+                // Ensure RW's stage-0 texture cache does not skip binding realD3D if the same RwRaster* was cached
+                *reinterpret_cast<void**>(0x00C9A508) = nullptr;
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+
+    return true;
+}
+
+static void RestoreMaterialTextSlots(SavedRasterSlot* saved, int savedCount, bool isSampObj)
+{
+    if (savedCount > 0)
+    {
+        __try {
+            for (int i = savedCount - 1; i >= 0; --i)
+            {
+                RwRasterPartial* raster = saved[i].raster;
+                if (IsLikelyUserPtr(raster))
+                {
+                    raster->pD3DTex = saved[i].origD3D;
+                    raster->width   = saved[i].origWidth;
+                    raster->height  = saved[i].origHeight;
+                    raster->cFormat = saved[i].origFormat;
+                }
+            }
+            // Invalidate RenderWare's cached D3D9 texture, shader & surface-property caches
+            InvalidateRwD3D9ShaderCache();
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+
+    if (isSampObj)
+    {
+        if (g_sampObjRenderDepth > 0)
+            --g_sampObjRenderDepth;
+        if (g_sampObjRenderDepth == 0)
+        {
+            g_activeTextCount = 0;
+            g_bCurSampObjHasBlankTex = false;
+            g_bCurMeshUseCutoutAlphaRef = false;
+        }
+    }
+}
 
 static void __fastcall Hook_CObject_Render(void* self, void* /*edx*/)
 {
@@ -571,127 +1114,59 @@ static void __fastcall Hook_CObject_Render(void* self, void* /*edx*/)
 
     SavedRasterSlot saved[16] = {};
     int             savedCount = 0;
+    bool            isSampObj  = false;
+    LocalVanillaStateBackup vanillaBk = {};
+    const bool outerObject = (g_sampObjRenderDepth == 0);
 
-    bool isSampObj = false;
-    __try {
-        isSampObj = (g_pbIsRenderingSampObject != nullptr &&
-                     g_ppCurrentRenderingSampObject != nullptr &&
-                     *g_pbIsRenderingSampObject != 0 &&
-                     *g_ppCurrentRenderingSampObject != nullptr);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
-        isSampObj = false;
-    }
+    if (outerObject)
+        g_bMapCBHitInCurrentObject = false;
 
-    if (isSampObj)
+    BeginSampObjectRender(saved, savedCount, isSampObj, "CObjectRender");
+
+    // If a SA-MP MaterialText object uses GTA SA's default atomic pipeline (pipeline == nullptr,
+    // e.g. SAMP.ide Plane002 19476 with PRELIT=0 & DRAW_LAST), it bypasses Proper Shaders' MapRenderCB
+    // and calls rxD3D9DefaultRenderCallback directly — isolate vanilla D3D9 state when in Forward Pass 0
+    // so leftover Proper Shaders PS/VS/TSS never flatten it into a solid grey box!
+    if (outerObject &&
+        isSampObj &&
+        savedCount > 0 &&
+        g_origPSMapRenderCB != nullptr &&
+        !IsProperShadersAuxPass() &&
+        (g_pPSRenderPass == nullptr || *g_pPSRenderPass == 0) &&
+        IsEntityDefaultPipeline(self))
     {
-        ++g_sampObjRenderDepth;
-        if (g_sampObjRenderDepth == 1)
-            g_activeTextCount = 0;
-
-        if (g_bFixMaterialText)
+        static int s_loggedDefaultPipe = 0;
+        if (s_loggedDefaultPipe < 12)
         {
-            __try {
-                uint8_t* sampObj = *g_ppCurrentRenderingSampObject;
-                if (IsLikelyUserPtr(sampObj))
-                {
-                    RwTexturePartial** matTexArr = reinterpret_cast<RwTexturePartial**>(sampObj + g_offMatTex);
-                    IDirect3DTexture9** dummyArr = reinterpret_cast<IDirect3DTexture9**>(sampObj + g_offDummyD3D);
-                    IDirect3DTexture9** realArr  = reinterpret_cast<IDirect3DTexture9**>(sampObj + g_offRealD3D);
-
-                    for (int slot = 0; slot < 16; ++slot)
-                    {
-                        RwTexturePartial* rwTex = matTexArr[slot];
-                        IDirect3DTexture9* dummyD3D = dummyArr[slot];
-                        IDirect3DTexture9* realD3D  = realArr[slot];
-
-                        if (!rwTex || !dummyD3D || !realD3D)
-                            continue;
-                        if (!IsLikelyUserPtr(rwTex))
-                            continue;
-
-                        RwRasterPartial* raster = rwTex->raster;
-                        if (!raster || !IsLikelyUserPtr(raster))
-                            continue;
-                        if (raster->pD3DTex != dummyD3D)
-                            continue;
-
-                        D3DSURFACE_DESC desc = {};
-                        if (FAILED(realD3D->GetLevelDesc(0, &desc)))
-                            continue;
-
-                        SavedRasterSlot& s = saved[savedCount++];
-                        s.raster     = raster;
-                        s.origD3D    = raster->pD3DTex;
-                        s.origWidth  = raster->width;
-                        s.origHeight = raster->height;
-                        s.origFormat = raster->cFormat;
-
-                        bool isAlpha = (desc.Format == D3DFMT_A8R8G8B8 || desc.Format == D3DFMT_A4R4G4B4);
-                        raster->pD3DTex = realD3D;
-                        raster->width   = static_cast<int32_t>(desc.Width);
-                        raster->height  = static_cast<int32_t>(desc.Height);
-                        raster->cFormat = static_cast<uint8_t>(
-                            (s.origFormat & 0xF0u) | (isAlpha ? RW_RASTERFORMAT_8888 : RW_RASTERFORMAT_888));
-
-                        if (g_activeTextCount < 16)
-                        {
-                            g_activeTextSlots[g_activeTextCount].rwTex = rwTex;
-                            g_activeTextSlots[g_activeTextCount].isTransparent = isAlpha;
-                            ++g_activeTextCount;
-                        }
-
-                        static int s_loggedSwaps = 0;
-                        if (s_loggedSwaps < 5)
-                        {
-                            ++s_loggedSwaps;
-                            Log("[SampFixes] Swapped slot %d: dummy=%p -> real=%p (%ux%u, fmt=0x%X, alpha=%d)\n",
-                                slot, dummyD3D, realD3D, desc.Width, desc.Height, desc.Format, isAlpha ? 1 : 0);
-                        }
-                    }
-                }
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-            }
+            ++s_loggedDefaultPipe;
+            Log("[SampFixes] Default-pipe MaterialText in CObject::Render -> isolating vanilla state (self=%p slots=%d alpha=%d pass=%d)\n",
+                self, savedCount, HasAnyActiveTransparentMaterialText() ? 1 : 0,
+                g_pPSRenderPass ? *g_pPSRenderPass : -1);
         }
+        CaptureAndPrepareLocalVanillaState(vanillaBk, HasAnyActiveTransparentMaterialText());
     }
 
-    origFn(self);
-
-    if (savedCount > 0)
+    __try
     {
-        __try {
-            for (int i = savedCount - 1; i >= 0; --i)
+        origFn(self);
+    }
+    __finally
+    {
+        if (vanillaBk.active)
+            RestoreLocalVanillaState(vanillaBk);
+
+        if (outerObject && isSampObj && savedCount > 0 && !g_bMapCBHitInCurrentObject && !vanillaBk.active)
+        {
+            static int s_loggedNoMapCB = 0;
+            if (s_loggedNoMapCB < 8)
             {
-                RwRasterPartial* raster = saved[i].raster;
-                if (IsLikelyUserPtr(raster))
-                {
-                    raster->pD3DTex = saved[i].origD3D;
-                    raster->width   = saved[i].origWidth;
-                    raster->height  = saved[i].origHeight;
-                    raster->cFormat = saved[i].origFormat;
-                }
+                ++s_loggedNoMapCB;
+                Log("[SampFixes] Note: MaterialText self=%p did NOT hit MapCB (pass=%d, defPipe=%d)\n",
+                    self, g_pPSRenderPass ? *g_pPSRenderPass : -1, IsEntityDefaultPipeline(self) ? 1 : 0);
             }
-            // Invalidate RenderWare's cached D3D9 texture and state caches so native rendering is refreshed
-            *reinterpret_cast<unsigned*>(0x8E2440) = 0xFFFFFFFFu;
-            *reinterpret_cast<void**>(0x8E2444) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-            *reinterpret_cast<void**>(0x8E2448) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-            *reinterpret_cast<void**>(0x8E244C) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
-            *reinterpret_cast<void**>(0x8E2450) = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
-        }
-    }
 
-    if (isSampObj)
-    {
-        if (g_sampObjRenderDepth > 0)
-            --g_sampObjRenderDepth;
-        if (g_sampObjRenderDepth == 0)
-        {
-            g_activeTextCount = 0;
-            g_bCurMeshUseCutoutAlphaRef = false;
-        }
+        RestoreMaterialTextSlots(saved, savedCount, isSampObj);
     }
 }
 
@@ -702,7 +1177,7 @@ static int __cdecl Hook_RwRenderStateSet(int state, uint32_t value)
 {
     if (g_bCurMeshUseCutoutAlphaRef &&
         state == RW_RENDERSTATE_ALPHATESTFUNCTIONREF &&
-        value == 200u)
+        value > static_cast<uint32_t>(g_nCutoutAlphaRef))
     {
         value = static_cast<uint32_t>(g_nCutoutAlphaRef);
     }
@@ -720,26 +1195,63 @@ static uint8_t __stdcall PS_AlphaCheck_Handler(
 {
     g_bCurMeshUseCutoutAlphaRef = false;
 
-    if (g_bHideBlankTex && mat && IsLikelyUserPtr(mat))
+    RwTexturePartial* matTex = nullptr;
+    bool isCutoutSampSticker = false;
+    bool isTransparentText   = false;
+    uint8_t origColorA       = 0xFF;
+    bool normalizedColorA    = false;
+
+    if (mat && IsLikelyUserPtr(mat))
     {
         __try {
-            RwTexturePartial* tex = mat->texture;
-            if (tex && IsBlankTexture(tex))
+            matTex = mat->texture;
+            origColorA = mat->colorA;
+
+            if (g_bHideBlankTex && matTex && IsBlankTexture(matTex))
             {
                 static int s_loggedBlanks = 0;
                 if (s_loggedBlanks < 5)
                 {
                     ++s_loggedBlanks;
-                    Log("[SampFixes] Blocked blanktex on material %p (pass=%d)\n",
-                        mat, g_pPSRenderPass ? *g_pPSRenderPass : -1);
+                    Log("[SampFixes] Blocked blanktex on material %p (tex=%p name=%.16s pass=%d depth=%d)\n",
+                        mat, matTex, matTex->name, g_pPSRenderPass ? *g_pPSRenderPass : -1, g_sampObjRenderDepth);
                 }
                 if (pOut4) *pOut4 = 0;
                 if (pOut5) *pOut5 = 0;
                 if (pOut6) *pOut6 = 0;
                 return 0;
             }
+
+            if (g_bCutoutTransparent && g_sampObjRenderDepth > 0 && matTex && IsLikelyUserPtr(matTex))
+            {
+                isTransparentText = IsActiveTransparentMaterialText(matTex);
+
+                // Also detect SA-MP vehicle/world cutout stickers (e.g. heart sticker 2273 with
+                // slot 0 = blanktex and slot 1 = CJ_NEON_HEART tinted with ARGB like 0xFD0FFDC8):
+                // Proper Shaders disables AlphaCutout whenever mat->colorA != 0xFF, forcing a
+                // Forward pass 0 reflective rectangle box around the sticker.
+                if (!isTransparentText &&
+                    origColorA >= 0x80u &&
+                    HasAlphaRasterFormat(matTex) &&
+                    (g_bCurSampObjHasBlankTex || _strnicmp(matTex->name, "CJ_NEON_", 8) == 0))
+                {
+                    isCutoutSampSticker = true;
+                }
+
+                // Temporarily normalize near-opaque colorA (e.g. 0xAA/0xF7/0xFC/0xFD/0xFE) to 0xFF
+                // during Proper Shaders' alpha classification so AlphaCutout stays enabled.
+                if ((isTransparentText || isCutoutSampSticker) && origColorA >= 0x80u && origColorA < 0xFFu)
+                {
+                    mat->colorA = 0xFFu;
+                    normalizedColorA = true;
+                }
+            }
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
+            matTex = nullptr;
+            isTransparentText = false;
+            isCutoutSampSticker = false;
+            normalizedColorA = false;
         }
     }
 
@@ -758,39 +1270,65 @@ static uint8_t __stdcall PS_AlphaCheck_Handler(
         mov retVal, al
     }
 
-    if (retVal != 0 &&
-        g_bCutoutTransparent &&
-        g_sampObjRenderDepth > 0 &&
-        g_pPSRenderPass != nullptr &&
-        (g_pbPSDeferredEnabled == nullptr || *g_pbPSDeferredEnabled != 0) &&
-        mat && IsLikelyUserPtr(mat) &&
-        mat->colorA == 0xFF)
+    if (normalizedColorA && mat && IsLikelyUserPtr(mat))
     {
         __try {
-            RwTexturePartial* tex = mat->texture;
-            if (tex && IsActiveTransparentMaterialText(tex))
+            mat->colorA = origColorA;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+
+    if (retVal != 0 &&
+        g_pPSRenderPass != nullptr &&
+        *g_pPSRenderPass == 1 &&
+        g_sampObjRenderDepth > 0 &&
+        matTex != nullptr &&
+        IsActiveMaterialText(matTex))
+    {
+        // Mark ALL MaterialText (both opaque and transparent) drawn in G-buffer pass 1
+        // so Pass-0 vanilla fallback only runs for objects truly skipped in pass 1.
+        MarkDrawnInPass1(matTex);
+    }
+
+    if (retVal != 0 &&
+        g_bCutoutTransparent &&
+        (isTransparentText || isCutoutSampSticker) &&
+        g_pPSRenderPass != nullptr &&
+        (g_pbPSDeferredEnabled == nullptr || *g_pbPSDeferredEnabled != 0) &&
+        matTex != nullptr)
+    {
+        __try {
+            int32_t pass = *g_pPSRenderPass;
+            if (pass == 0)
             {
-                int32_t pass = *g_pPSRenderPass;
-                if (pass == 0)
+                // Only suppress Forward pass 0 if this texture ALREADY drew cleanly in G-buffer pass 1
+                // this frame — never hide DRAW_LAST / RenderAttachedAlpha objects that only run in pass 0!
+                if (WasDrawnInPass1ThisFrame(matTex))
                 {
                     static int s_loggedSkip0 = 0;
-                    if (s_loggedSkip0 < 5)
+                    if (s_loggedSkip0 < 8)
                     {
                         ++s_loggedSkip0;
-                        Log("[SampFixes] Skipped Forward pass 0 for transparent MaterialText %p\n", tex);
+                        Log("[SampFixes] Skipped Forward pass 0 for cutout SA-MP %s tex=%p (%.16s, origA=0x%02X)\n",
+                            isTransparentText ? "MaterialText" : "Sticker", matTex, matTex->name, origColorA);
                     }
                     return 0;
                 }
-                if (pass == 1)
+                // Drawn only in pass 0 (e.g. DRAW_LAST attached object): keep visible with crisp cutout ref
+                g_bCurMeshUseCutoutAlphaRef = true;
+            }
+            else if (pass == 1)
+            {
+                MarkDrawnInPass1(matTex);
+                g_bCurMeshUseCutoutAlphaRef = true;
+
+                static int s_loggedPass1 = 0;
+                if (s_loggedPass1 < 8)
                 {
-                    static int s_loggedPass1 = 0;
-                    if (s_loggedPass1 < 5)
-                    {
-                        ++s_loggedPass1;
-                        Log("[SampFixes] Enabled cutout alpha ref (%d) for MaterialText %p in G-buffer pass 1\n",
-                            g_nCutoutAlphaRef, tex);
-                    }
-                    g_bCurMeshUseCutoutAlphaRef = true;
+                    ++s_loggedPass1;
+                    Log("[SampFixes] Cutout pass 1 (ref=%d) for SA-MP %s tex=%p (%.16s, origA=0x%02X)\n",
+                        g_nCutoutAlphaRef, isTransparentText ? "MaterialText" : "Sticker",
+                        matTex, matTex->name, origColorA);
                 }
             }
         }
@@ -850,23 +1388,28 @@ static void __stdcall PS_DrawPrim_Handler(
     }
 
     void* orig = g_origPSDrawPrim;
-    __asm {
-        push arg2
-        push arg1
-        push arg0
-        mov edx, edxArg
-        mov ecx, ecxArg
-        call orig
-        add esp, 0Ch
-    }
-
-    if (swappedRenderState && fpSlot && g_origRwRenderStateSet)
+    __try
     {
-        *fpSlot = g_origRwRenderStateSet;
-        VirtualProtect(fpSlot, sizeof(void*), oldProt, &oldProt);
+        __asm {
+            push arg2
+            push arg1
+            push arg0
+            mov edx, edxArg
+            mov ecx, ecxArg
+            call orig
+            add esp, 0Ch
+        }
     }
+    __finally
+    {
+        if (swappedRenderState && fpSlot && g_origRwRenderStateSet)
+        {
+            *fpSlot = g_origRwRenderStateSet;
+            VirtualProtect(fpSlot, sizeof(void*), oldProt, &oldProt);
+        }
 
-    g_bCurMeshUseCutoutAlphaRef = false;
+        g_bCurMeshUseCutoutAlphaRef = false;
+    }
 }
 
 __declspec(naked) static void Hook_PS_DrawPrim_Stub()
@@ -1022,48 +1565,89 @@ bool InstallProperShadersHooks(HMODULE hPS)
         }
     }
 
-    // 4. Locate and resolve BatchDraws variables in Proper Shaders (Map, Veh, Ped)
+    // 4. Locate and resolve BatchDraws variables in Proper Shaders (BatchMapDraws, BatchVehicleDraws, BatchPedDraws)
+    // Primary: anchor on exact "BatchMapDraws" string reference -> sete byte ptr [addr] (avoids UseD3D9Proxy off-by-one).
     static const uint8_t kSetePat[] = { 0x0F, 0x94, 0x05 };
-    const uint8_t* pCur = textStart;
-    size_t rem = textSize;
-    while (rem > 32)
+    const uint8_t* batchStr = FindBytesInModule(hPS, reinterpret_cast<const uint8_t*>("BatchMapDraws"), 14);
+    if (batchStr)
     {
-        const uint8_t* hit1 = FindPattern(pCur, rem, kSetePat, "xxx");
-        if (!hit1) break;
-        uint8_t* addr1 = *reinterpret_cast<uint8_t* const*>(hit1 + 3);
-        if (IsLikelyUserPtr(addr1))
+        uint32_t strVA = reinterpret_cast<uint32_t>(batchStr);
+        uint8_t vaBytes[4];
+        memcpy(vaBytes, &strVA, 4);
+        const uint8_t* strRef = FindPattern(textStart, textSize, vaBytes, "xxxx");
+        if (strRef && strRef + 0x50 <= textStart + textSize)
         {
-            const uint8_t* hit2 = FindPattern(hit1 + 7, 120, kSetePat, "xxx");
-            if (hit2)
+            const uint8_t* seteHit = FindPattern(strRef, 0x48, kSetePat, "xxx");
+            if (seteHit)
             {
-                uint8_t* addr2 = *reinterpret_cast<uint8_t* const*>(hit2 + 3);
-                if (addr2 == addr1 + 1)
+                uint8_t* addrMap = *reinterpret_cast<uint8_t* const*>(seteHit + 3);
+                if (IsLikelyUserPtr(addrMap))
                 {
-                    const uint8_t* hit3 = FindPattern(hit2 + 7, 120, kSetePat, "xxx");
-                    if (hit3)
+                    g_pbPSBatchMap = addrMap;
+                    g_pbPSBatchVeh = addrMap + 1;
+                    g_pbPSBatchPed = addrMap + 2;
+                    Log("[SampFixes] Resolved ProperShaders batching (exact): Map=0x%p(val=%u), Veh=0x%p, Ped=0x%p\n",
+                        g_pbPSBatchMap, static_cast<unsigned>(*g_pbPSBatchMap), g_pbPSBatchVeh, g_pbPSBatchPed);
+                }
+            }
+        }
+    }
+    if (!g_pbPSBatchMap)
+    {
+        // Fallback: 4 consecutive sete bytes (UseD3D9Proxy, BatchMapDraws, BatchVehicleDraws, BatchPedDraws)
+        const uint8_t* pCur = textStart;
+        size_t rem = textSize;
+        while (rem > 32)
+        {
+            const uint8_t* hit1 = FindPattern(pCur, rem, kSetePat, "xxx");
+            if (!hit1) break;
+            uint8_t* addr1 = *reinterpret_cast<uint8_t* const*>(hit1 + 3);
+            if (IsLikelyUserPtr(addr1))
+            {
+                const uint8_t* hit2 = FindPattern(hit1 + 7, 120, kSetePat, "xxx");
+                if (hit2)
+                {
+                    uint8_t* addr2 = *reinterpret_cast<uint8_t* const*>(hit2 + 3);
+                    if (addr2 == addr1 + 1)
                     {
-                        uint8_t* addr3 = *reinterpret_cast<uint8_t* const*>(hit3 + 3);
-                        if (addr3 == addr1 + 2)
+                        const uint8_t* hit3 = FindPattern(hit2 + 7, 120, kSetePat, "xxx");
+                        if (hit3)
                         {
-                            g_pbPSBatchMap = addr1;
-                            g_pbPSBatchVeh = addr2;
-                            g_pbPSBatchPed = addr3;
-                            Log("[SampFixes] Resolved ProperShaders batching: Map=0x%p, Veh=0x%p, Ped=0x%p\n",
-                                g_pbPSBatchMap, g_pbPSBatchVeh, g_pbPSBatchPed);
-                            break;
+                            uint8_t* addr3 = *reinterpret_cast<uint8_t* const*>(hit3 + 3);
+                            if (addr3 == addr1 + 2)
+                            {
+                                const uint8_t* hit4 = FindPattern(hit3 + 7, 120, kSetePat, "xxx");
+                                uint8_t* addr4 = hit4 ? *reinterpret_cast<uint8_t* const*>(hit4 + 3) : nullptr;
+                                if (addr4 == addr1 + 3)
+                                {
+                                    // 4-byte block: UseD3D9Proxy, BatchMapDraws, BatchVehicleDraws, BatchPedDraws
+                                    g_pbPSBatchMap = addr2;
+                                    g_pbPSBatchVeh = addr3;
+                                    g_pbPSBatchPed = addr4;
+                                }
+                                else
+                                {
+                                    g_pbPSBatchMap = addr1;
+                                    g_pbPSBatchVeh = addr2;
+                                    g_pbPSBatchPed = addr3;
+                                }
+                                Log("[SampFixes] Resolved ProperShaders batching (fallback): Map=0x%p(val=%u), Veh=0x%p, Ped=0x%p\n",
+                                    g_pbPSBatchMap, static_cast<unsigned>(*g_pbPSBatchMap), g_pbPSBatchVeh, g_pbPSBatchPed);
+                                break;
+                            }
                         }
                     }
                 }
             }
+            size_t adv = static_cast<size_t>((hit1 - pCur) + 1);
+            pCur += adv;
+            rem -= adv;
         }
-        size_t adv = static_cast<size_t>((hit1 - pCur) + 1);
-        pCur += adv;
-        rem -= adv;
     }
 
-    // 5. Hook Proper Shaders' Map/Vehicle/Skin RenderCBs & RwCameraBegin/EndUpdate
-    //    for SA-MP 2D TextDraw preview snapshots (/showid, /skins, /pass, etc.)
-    if (g_bFixPreviewModels)
+    // 5. Hook Proper Shaders' MapRenderCB (always needed for SA-MP attached object / BatchMapDraws bridge
+    //    AND preview models) + Vehicle/Skin RenderCBs & RwCameraBegin/EndUpdate for preview snapshots.
+    if (g_bFixPreviewModels || g_bFixMaterialText || g_bHideBlankTex || g_bCutoutTransparent)
     {
         // 5a. Resolve Proper Shaders' reflection camera pointer (0x102d5138)
         static const uint8_t kReflCamPat[] = {

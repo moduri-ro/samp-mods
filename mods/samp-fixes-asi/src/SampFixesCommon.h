@@ -76,6 +76,8 @@ constexpr int     RW_RENDERSTATE_ALPHATESTFUNCTIONREF = 30;
 // ----------------------------------------------------------------------------
 extern HMODULE       g_hSelf;
 extern volatile LONG g_bShuttingDown;
+extern volatile LONG g_mainLoopHeartbeat;
+extern volatile DWORD g_mainThreadId;
 
 extern char g_moduleDir[MAX_PATH];
 extern char g_logPath[MAX_PATH];
@@ -107,6 +109,7 @@ extern bool g_bEnableRecon;
 extern bool g_bCarSpeedFpsFix;
 extern bool g_bInfiniteRun;
 extern bool g_bMapZoomFix;
+extern int  g_nDrawDistance;
 extern bool g_bPSBulletHolesConfigured;
 extern bool g_bEnableLog;
 
@@ -152,7 +155,7 @@ void InvalidateRwD3D9ShaderCache();
 inline bool IsLikelyUserPtr(const void* ptr)
 {
     const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
-    return p >= 0x00010000u && p < 0x7FFF0000u;
+    return p >= 0x00010000u && p < 0xFFFE0000u;
 }
 
 inline bool IsValidGamePtr(const void* ptr)
@@ -192,6 +195,8 @@ bool InstallProperShadersHooks(HMODULE hPS);
 // VisualFixes.cpp
 void InstallVisualFixes();
 void DetectProperShadersBulletHolesConfig(HMODULE hPS);
+void ApplyDrawDistancePercent(int percent, bool saveToIni);
+const char* GetDrawDistanceLabel(int percent);
 
 // WeaponsOnBack.cpp
 void InstallWeaponsOnBack();

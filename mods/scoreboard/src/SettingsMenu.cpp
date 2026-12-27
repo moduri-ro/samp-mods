@@ -194,6 +194,11 @@ namespace SettingsMenu
 
     bool IsOpen() { return g_isOpen; }
 
+    bool HasActiveToast()
+    {
+        return !g_toastText.empty() && GetTickCount() < g_toastUntil;
+    }
+
     void Toggle()
     {
         if (g_isOpen) Close();

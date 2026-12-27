@@ -1567,6 +1567,15 @@ namespace
         CColModel* col;
     };
 
+    static int s_poolScanCursor = 0;
+    static float s_lastScanCamX = 0.0f;
+    static float s_lastScanCamY = 0.0f;
+    static float s_lastScanCamZ = 0.0f;
+    static bool s_hasLastScanCam = false;
+    static int s_lastScanArea = -1;
+    static GeomConfigSnapshot s_lastScanSnap = {};
+    static bool s_hasLastScanSnap = false;
+
     void CollectBuildingGrass(const CVector& camPos, const CVector& camFwd)
     {
         __try
@@ -1697,9 +1706,106 @@ namespace
                 }
             };
 
-            for (int i = 0; i < poolSize; ++i)
+            // Step 1: Always validate & emit active cached grass buildings (~30-70 entries) every frame
+            // so frustum culling, distance fade, and rendering stay 100% frame-accurate at any FPS.
+            const float cacheHorizonSq = cacheHorizon * cacheHorizon;
+            const size_t nCachesBefore = s_grassCaches.size();
+            for (size_t ci = 0; ci < nCachesBefore; ++ci)
             {
-                if (buildingPool->m_byteMap[i].bEmpty)
+                BuildingGrassCache& cache = s_grassCaches[ci];
+                if (!cache.active)
+                    continue;
+
+                const int slot = static_cast<int>(cache.poolSlot);
+                if (slot < 0 || slot >= poolSize || buildingPool->m_byteMap[slot].bEmpty)
+                {
+                    FreeCacheSlot(static_cast<int32_t>(ci));
+                    continue;
+                }
+
+                CBuilding* b = &buildingPool->m_pObjects[slot];
+                if (b != cache.entityPtr || b->bIsBIGBuilding || b->bIsProcObject ||
+                    b->bRemoveFromWorld || b->m_nAreaCode != CGame::currArea)
+                {
+                    FreeCacheSlot(static_cast<int32_t>(ci));
+                    continue;
+                }
+
+                const int modelIdx = b->m_nModelIndex;
+                CBaseModelInfo* mi = (modelIdx >= 0) ? CModelInfo::GetModelInfo(modelIdx) : nullptr;
+                CColModel* curCol = mi ? mi->m_pColModel : nullptr;
+                if (!curCol || !curCol->m_pColData)
+                {
+                    FreeCacheSlot(static_cast<int32_t>(ci));
+                    continue;
+                }
+
+                const CVector bPos = b->GetPosition();
+                const float dx = bPos.x - camPos.x;
+                const float dy = bPos.y - camPos.y;
+                const float dz = bPos.z - camPos.z;
+                const float distSq = dx * dx + dy * dy + dz * dz;
+                const float colReach = cacheHorizon + std::max(0.0f, curCol->m_boundSphere.m_fRadius) + curCol->m_boundSphere.m_vecCenter.Magnitude();
+                if (distSq > colReach * colReach)
+                    continue;
+
+                if (cache.modelIndex != modelIdx || cache.colModel != curCol || cache.cfgSnap != curSnap)
+                    cache.Reset(static_cast<uint32_t>(slot), b, curCol, curSnap);
+
+                cache.lastSeenFrame = curFrame;
+                if (!cache.complete)
+                {
+                    s_pendingBuilds.push_back({ slot, static_cast<int32_t>(ci), distSq, b, curCol });
+                    continue;
+                }
+
+                emitCacheBatches(static_cast<int32_t>(ci), cache);
+            }
+
+            // Step 2: Incremental CBuilding pool discovery scan (1/8 of pool per frame -> full sweep every ~50ms,
+            // well inside the 180m cacheHorizon buffer; immediate full scan on teleport/area/config change).
+            const float camJumpDx = camPos.x - s_lastScanCamX;
+            const float camJumpDy = camPos.y - s_lastScanCamY;
+            const float camJumpDz = camPos.z - s_lastScanCamZ;
+            const bool camTeleported = !s_hasLastScanCam ||
+                (camJumpDx * camJumpDx + camJumpDy * camJumpDy + camJumpDz * camJumpDz > 20.0f * 20.0f);
+            const bool needFullScan = camTeleported ||
+                (s_activeCacheCount == 0) ||
+                (s_lastScanArea != CGame::currArea) ||
+                (!s_hasLastScanSnap || s_lastScanSnap != curSnap);
+
+            s_lastScanCamX = camPos.x;
+            s_lastScanCamY = camPos.y;
+            s_lastScanCamZ = camPos.z;
+            s_hasLastScanCam = true;
+            s_lastScanArea = CGame::currArea;
+            s_lastScanSnap = curSnap;
+            s_hasLastScanSnap = true;
+
+            int scanStart = 0;
+            int scanCount = poolSize;
+            if (!needFullScan && poolSize > 512)
+            {
+                scanCount = (poolSize + 7) / 8;
+                if (s_poolScanCursor >= poolSize)
+                    s_poolScanCursor = 0;
+                scanStart = s_poolScanCursor;
+                s_poolScanCursor += scanCount;
+                if (s_poolScanCursor >= poolSize)
+                    s_poolScanCursor = 0;
+            }
+            else
+            {
+                s_poolScanCursor = 0;
+            }
+
+            for (int step = 0; step < scanCount; ++step)
+            {
+                int i = scanStart + step;
+                if (i >= poolSize)
+                    i -= poolSize;
+
+                if (s_slotToCache[i] >= 0 || buildingPool->m_byteMap[i].bEmpty)
                     continue;
 
                 CBuilding* b = &buildingPool->m_pObjects[i];
@@ -1729,51 +1835,34 @@ namespace
                 if (distSq > colReach * colReach)
                     continue;
 
-                int32_t cacheIdx = s_slotToCache[i];
-                if (cacheIdx < 0)
-                {
-                    CCollisionData* colData = curCol->m_pColData;
-                    if (!colData || colData->m_nNumTriangles <= 0 || !colData->m_pTriangles || !colData->m_pVertices)
-                        continue;
+                CCollisionData* colData = curCol->m_pColData;
+                if (!colData || colData->m_nNumTriangles <= 0 || !colData->m_pTriangles || !colData->m_pVertices)
+                    continue;
 
-                    if (modelIdx >= kMaxCachedModelId || s_modelColPtr[modelIdx] != curCol || s_modelHasGrass[modelIdx] == 0)
+                if (modelIdx >= kMaxCachedModelId || s_modelColPtr[modelIdx] != curCol || s_modelHasGrass[modelIdx] == 0)
+                {
+                    bool anyGrass = false;
+                    const int nT = static_cast<int>(colData->m_nNumTriangles);
+                    for (int t = 0; t < nT; ++t)
                     {
-                        bool anyGrass = false;
-                        const int nT = static_cast<int>(colData->m_nNumTriangles);
-                        for (int t = 0; t < nT; ++t)
+                        if (s_matPlantPropLut[colData->m_pTriangles[t].m_nMaterial])
                         {
-                            if (s_matPlantPropLut[colData->m_pTriangles[t].m_nMaterial])
-                            {
-                                anyGrass = true;
-                                break;
-                            }
+                            anyGrass = true;
+                            break;
                         }
-                        if (modelIdx < kMaxCachedModelId)
-                        {
-                            s_modelColPtr[modelIdx] = curCol;
-                            s_modelHasGrass[modelIdx] = anyGrass ? 1 : -1;
-                        }
-                        if (!anyGrass)
-                            continue;
                     }
-
-                    s_pendingBuilds.push_back({ i, -1, distSq, b, curCol });
-                    continue;
+                    if (modelIdx < kMaxCachedModelId)
+                    {
+                        s_modelColPtr[modelIdx] = curCol;
+                        s_modelHasGrass[modelIdx] = anyGrass ? 1 : -1;
+                    }
+                    if (!anyGrass)
+                        continue;
                 }
 
-                BuildingGrassCache& cache = s_grassCaches[cacheIdx];
-                if (cache.entityPtr != b || cache.modelIndex != modelIdx || cache.colModel != curCol || cache.cfgSnap != curSnap)
-                    cache.Reset(static_cast<uint32_t>(i), b, curCol, curSnap);
-
-                cache.lastSeenFrame = curFrame;
-                if (!cache.complete)
-                {
-                    s_pendingBuilds.push_back({ i, cacheIdx, distSq, b, curCol });
-                    continue;
-                }
-
-                emitCacheBatches(cacheIdx, cache);
+                s_pendingBuilds.push_back({ i, -1, distSq, b, curCol });
             }
+            (void)cacheHorizonSq;
 
             // Dedicated post-collection build timer & nearest-first priority queue so highway hills never starve behind pool scan time
             int trisBuilt = 0;

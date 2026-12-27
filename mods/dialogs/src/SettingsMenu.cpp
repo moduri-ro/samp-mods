@@ -6,7 +6,7 @@
 #include "ModuriNav.h"
 #include "ModuriWelcome.h"
 #include "SampUtils.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include "RenderWare.h"
 #include "CPad.h"
 #include <algorithm>
@@ -54,6 +54,16 @@ namespace
 
     std::string g_toastText;
     DWORD g_toastTick = 0;
+
+    bool sliderDirty = false;
+
+    bool FlushSliderSettings()
+    {
+        if (!sliderDirty) return false;
+        Config::Save();
+        sliderDirty = false;
+        return true;
+    }
 
     void ShowToast(const char* text)
     {
@@ -300,6 +310,7 @@ namespace
         const float t = float(val-minVal)/float(maxVal-minVal);
         float next = ModuriNav::SettingsRows::slider(pDevice,pFont,name,valBuf,x,y,w,h,t,mouseX,mouseY,lmbDown,lmbClicked,s_activeSlider,sliderId);
         if(next==t) return false;
+        sliderDirty = true;
         val = int(minVal+next*(maxVal-minVal)+0.5f);
         return true;
     }
@@ -376,6 +387,7 @@ void SettingsMenu::Initialize()
 
 void SettingsMenu::Shutdown()
 {
+    FlushSliderSettings();
     if (s_isOpen && !SampUtils::IsDialogActive())
         SampUtils::ToggleCursor(false);
     ReleaseFonts();
@@ -404,6 +416,7 @@ void SettingsMenu::Open(float x, float y)
 
 void SettingsMenu::Close()
 {
+    FlushSliderSettings();
     if (!s_isOpen)
         return;
     s_isOpen = false;
@@ -731,6 +744,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const int initialDropdownId = g_activeDropdown.id;
     const bool uiClicked = lmbClicked && !popupOpen && !g_dragging && (s_resizingEdge == 0);
     const bool uiDown = lmbDown && !popupOpen && !g_dragging && (s_resizingEdge == 0);
+    if (!lmbDown && FlushSliderSettings()) ShowToast("Saved");
 
     ModuriNav::Background(pDevice,winW,uiScale);
 

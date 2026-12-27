@@ -2,7 +2,7 @@
 #include "Config.h"
 #include "SettingsMenu.h"
 #include "SampUtils.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include "EmbeddedFpsFont.h"
 #include "WinterFistArt.h"
 #include "ModuriWelcome.h"
@@ -65,6 +65,11 @@ ID3DXFont* CardHud::s_pFontLabel = nullptr;
 ID3DXFont* CardHud::s_pFontMetaVal = nullptr;
 ID3DXFont* CardHud::s_pFontSmall = nullptr;
 ID3DXFont* CardHud::s_pFontFps[3] = { nullptr, nullptr, nullptr };
+ID3DXFont* CardHud::s_pFontBoldTime = nullptr;
+ID3DXFont* CardHud::s_pFontBoldCash = nullptr;
+ID3DXFont* CardHud::s_pFontBoldHp = nullptr;
+ID3DXFont* CardHud::s_pFontBoldInfo = nullptr;
+ID3DXFont* CardHud::s_pFontBoldMicro = nullptr;
 static IDirect3DTexture9* s_pCashDeltaTex = nullptr;
 static std::string s_cashDeltaTexKey;
 static int s_cashDeltaTexW = 0;
@@ -646,6 +651,12 @@ IDirect3DTexture9* CardHud::s_pRpgShieldTexture = nullptr;
 IDirect3DTexture9* CardHud::s_pRpgStarTexture = nullptr;
 IDirect3DTexture9* CardHud::s_pRpgCashTexture = nullptr;
 IDirect3DTexture9* CardHud::s_pRpgOxygenTexture = nullptr;
+IDirect3DTexture9* CardHud::s_pRpgFistCleanTexture = nullptr;
+IDirect3DTexture9* CardHud::s_pBoldAvatarCircleTex = nullptr;
+IDirect3DTexture9* CardHud::s_pBoldGlassBoxTex = nullptr;
+IDirect3DTexture9* CardHud::s_pBoldHeartTex = nullptr;
+IDirect3DTexture9* CardHud::s_pBoldCashCoinTex = nullptr;
+IDirect3DTexture9* CardHud::s_pBoldSoftGlowTex = nullptr;
 bool CardHud::s_fontsLoaded = false;
 float CardHud::s_lastLoadedFontScale = 0.0f;
 bool CardHud::s_hooked = false;
@@ -1136,6 +1147,365 @@ void CardHud::EnsureRpgTextures(IDirect3DDevice9* pDevice)
     LoadTextureCandidate(pDevice, "rpg_star.png", &s_pRpgStarTexture);
     LoadTextureCandidate(pDevice, "rpg_cash.png", &s_pRpgCashTexture);
     LoadTextureCandidate(pDevice, "rpg_oxygen.png", &s_pRpgOxygenTexture);
+    LoadTextureCandidate(pDevice, "rpg_fist_clean.png", &s_pRpgFistCleanTexture);
+}
+static bool s_boldHudTexturesEnsured = false;
+void CardHud::EnsureBoldHudTextures(IDirect3DDevice9* pDevice)
+{
+    if (!pDevice || s_boldHudTexturesEnsured) return;
+    s_boldHudTexturesEnsured = true;
+
+    auto smoothCov = [](float d, float w) -> float {
+        return std::clamp(0.5f - d / w, 0.0f, 1.0f);
+    };
+
+    // 1. Supersampled AA dark-glass avatar circle (160x160 for logical 80x80, r=32, crisp thin ring, soft CSS drop shadow)
+    {
+        constexpr int W = 160, H = 160;
+        IDirect3DTexture9* pTex = nullptr;
+        if (SUCCEEDED(pDevice->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &pTex, nullptr)) && pTex)
+        {
+            D3DLOCKED_RECT lr{};
+            if (SUCCEEDED(pTex->LockRect(0, &lr, nullptr, 0)))
+            {
+                constexpr float cx = 40.0f, cy = 40.0f, R = 32.0f;
+                for (int y = 0; y < H; ++y)
+                {
+                    DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch);
+                    for (int x = 0; x < W; ++x)
+                    {
+                        float sumPmW = 0.0f, sumA = 0.0f;
+                        for (int sy = 0; sy < 4; ++sy)
+                        {
+                            const float ly = (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) * 0.25f) * 0.5f;
+                            const float dy = ly - cy;
+                            const float dys = dy - 1.8f;
+                            for (int sx = 0; sx < 4; ++sx)
+                            {
+                                const float lx = (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) * 0.25f) * 0.5f;
+                                const float dx = lx - cx;
+                                const float d = sqrtf(dx * dx + dy * dy) - R;
+                                const float ds = (std::max)(sqrtf(dx * dx + dys * dys) - R, 0.0f);
+
+                                const float fillCov = smoothCov(d, 0.50f);
+                                const float ringCov = smoothCov(fabsf(d) - 0.75f, 0.50f);
+                                const float shA = 0.095f * expf(-(ds * ds) / 18.0f);
+
+                                const float a0 = shA * (1.0f - fillCov);
+                                const float a1 = 0.28f * fillCov;
+                                const float a2 = 0.25f * ringCov;
+
+                                const float a01 = a1 + a0 * (1.0f - a1);
+                                const float aFinal = a2 + a01 * (1.0f - a2);
+                                sumPmW += a2; // only ring has white RGB; fill & shadow are black
+                                sumA += aFinal;
+                            }
+                        }
+                        const float a = sumA * (1.0f / 16.0f);
+                        const float pmW = sumPmW * (1.0f / 16.0f);
+                        if (a <= 0.002f)
+                        {
+                            row[x] = 0x00000000;
+                        }
+                        else
+                        {
+                            const BYTE c = static_cast<BYTE>(std::clamp((pmW / a) * 255.0f, 0.0f, 255.0f));
+                            const BYTE ab = static_cast<BYTE>(std::clamp(a * 255.0f, 0.0f, 255.0f));
+                            row[x] = D3DCOLOR_ARGB(ab, c, c, c);
+                        }
+                    }
+                }
+                pTex->UnlockRect(0);
+                s_pBoldAvatarCircleTex = pTex;
+            }
+            else
+            {
+                pTex->Release();
+            }
+        }
+    }
+
+    // 2. Supersampled AA dark-glass rounded tile (152x124 for logical 76x62, 60x46 rx=10 box, thin ring, soft CSS drop shadow)
+    {
+        constexpr int W = 152, H = 124;
+        IDirect3DTexture9* pTex = nullptr;
+        if (SUCCEEDED(pDevice->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &pTex, nullptr)) && pTex)
+        {
+            D3DLOCKED_RECT lr{};
+            if (SUCCEEDED(pTex->LockRect(0, &lr, nullptr, 0)))
+            {
+                auto sdRoundBox = [](float dx, float dy, float hx, float hy, float r) -> float {
+                    const float qx = fabsf(dx) - (hx - r);
+                    const float qy = fabsf(dy) - (hy - r);
+                    const float ox = (std::max)(qx, 0.0f);
+                    const float oy = (std::max)(qy, 0.0f);
+                    return sqrtf(ox * ox + oy * oy) + (std::min)((std::max)(qx, qy), 0.0f) - r;
+                };
+                constexpr float cx = 38.0f, cy = 31.0f, hx = 30.0f, hy = 23.0f, rx = 10.0f;
+                for (int y = 0; y < H; ++y)
+                {
+                    DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch);
+                    for (int x = 0; x < W; ++x)
+                    {
+                        float sumPmW = 0.0f, sumA = 0.0f;
+                        for (int sy = 0; sy < 4; ++sy)
+                        {
+                            const float ly = (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) * 0.25f) * 0.5f;
+                            const float dy = ly - cy;
+                            for (int sx = 0; sx < 4; ++sx)
+                            {
+                                const float lx = (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) * 0.25f) * 0.5f;
+                                const float dx = lx - cx;
+                                const float d = sdRoundBox(dx, dy, hx, hy, rx);
+                                const float ds = (std::max)(sdRoundBox(dx, dy - 1.8f, hx, hy, rx), 0.0f);
+
+                                const float fillCov = smoothCov(d, 0.50f);
+                                const float ringCov = smoothCov(fabsf(d) - 0.50f, 0.45f);
+                                const float shA = 0.090f * expf(-(ds * ds) / 18.0f);
+
+                                const float a0 = shA * (1.0f - fillCov);
+                                const float a1 = 0.28f * fillCov;
+                                const float a2 = 0.14f * ringCov;
+
+                                const float a01 = a1 + a0 * (1.0f - a1);
+                                const float aFinal = a2 + a01 * (1.0f - a2);
+                                sumPmW += a2;
+                                sumA += aFinal;
+                            }
+                        }
+                        const float a = sumA * (1.0f / 16.0f);
+                        const float pmW = sumPmW * (1.0f / 16.0f);
+                        if (a <= 0.002f)
+                        {
+                            row[x] = 0x00000000;
+                        }
+                        else
+                        {
+                            const BYTE c = static_cast<BYTE>(std::clamp((pmW / a) * 255.0f, 0.0f, 255.0f));
+                            const BYTE ab = static_cast<BYTE>(std::clamp(a * 255.0f, 0.0f, 255.0f));
+                            row[x] = D3DCOLOR_ARGB(ab, c, c, c);
+                        }
+                    }
+                }
+                pTex->UnlockRect(0);
+                s_pBoldGlassBoxTex = pTex;
+            }
+            else
+            {
+                pTex->Release();
+            }
+        }
+    }
+
+    // 3. Analytic SDF heart (128x128 mipmapped, pure white RGB so vertex tinting is clean & fringe-free)
+    {
+        constexpr int S = 128;
+        IDirect3DTexture9* pTex = nullptr;
+        if (SUCCEEDED(pDevice->CreateTexture(S, S, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &pTex, nullptr)) && pTex)
+        {
+            D3DLOCKED_RECT lr{};
+            if (SUCCEEDED(pTex->LockRect(0, &lr, nullptr, 0)))
+            {
+                auto sdHeart = [](float x, float y) -> float {
+                    x = fabsf(x);
+                    if (y + x > 1.0f)
+                    {
+                        const float dx = x - 0.25f, dy = y - 0.75f;
+                        return sqrtf(dx * dx + dy * dy) - 0.35355339f;
+                    }
+                    const float d1 = x * x + (y - 1.0f) * (y - 1.0f);
+                    const float m = 0.5f * (std::max)(x + y, 0.0f);
+                    const float d2 = (x - m) * (x - m) + (y - m) * (y - m);
+                    const float d = sqrtf((std::min)(d1, d2));
+                    return (x - y < 0.0f) ? -d : d;
+                };
+                // Map 128x128 to heart coordinates: span ~1.44 -> heart (1.207 wide x 1.104 tall) fills ~84% width
+                constexpr float span = 1.44f;
+                const float invS = span / static_cast<float>(S);
+                const float aaW = invS * 1.2f;
+                for (int y = 0; y < S; ++y)
+                {
+                    DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch);
+                    for (int x = 0; x < S; ++x)
+                    {
+                        float cov = 0.0f;
+                        for (int sy = 0; sy < 4; ++sy)
+                        {
+                            const float py = (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) * 0.25f);
+                            const float hy = 0.552f + (static_cast<float>(S) * 0.5f - py) * invS;
+                            for (int sx = 0; sx < 4; ++sx)
+                            {
+                                const float px = (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) * 0.25f);
+                                const float hx = (px - static_cast<float>(S) * 0.5f) * invS;
+                                cov += smoothCov(sdHeart(hx, hy), aaW);
+                            }
+                        }
+                        const BYTE a = static_cast<BYTE>(std::clamp((cov * (1.0f / 16.0f)) * 255.0f, 0.0f, 255.0f));
+                        row[x] = D3DCOLOR_ARGB(a, 255, 255, 255);
+                    }
+                }
+                pTex->UnlockRect(0);
+                D3DXFilterTexture(pTex, nullptr, 0, D3DX_FILTER_TRIANGLE);
+                s_pBoldHeartTex = pTex;
+            }
+            else
+            {
+                pTex->Release();
+            }
+        }
+    }
+
+    // 4. Crisp 128x128 white coin with optically-centered bold dark '$' (mipmapped, zero dark outer fringe)
+    {
+        constexpr int S = 128;
+        HDC hdc = CreateCompatibleDC(nullptr);
+        if (hdc)
+        {
+            HFONT hFont = CreateFontA(-80, 0, 0, 0, FW_BLACK, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                      ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = S;
+            bmi.bmiHeader.biHeight = -S;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            void* pBits = nullptr;
+            HBITMAP hBmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &pBits, nullptr, 0);
+            if (hFont && hBmp && pBits)
+            {
+                HGDIOBJ oldF = SelectObject(hdc, hFont);
+                HGDIOBJ oldB = SelectObject(hdc, hBmp);
+                memset(pBits, 0, S * S * 4);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, RGB(255, 255, 255));
+                RECT rc = { 0, 0, S, S };
+                DrawTextA(hdc, "$", 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                GdiFlush();
+
+                const BYTE* src = static_cast<const BYTE*>(pBits);
+                int minX = S, maxX = -1, minY = S, maxY = -1;
+                for (int y = 0; y < S; ++y)
+                {
+                    for (int x = 0; x < S; ++x)
+                    {
+                        if (src[(y * S + x) * 4 + 1] > 12)
+                        {
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+                const float gCx = (maxX >= minX) ? (static_cast<float>(minX + maxX) * 0.5f) : (S * 0.5f);
+                const float gCy = (maxY >= minY) ? (static_cast<float>(minY + maxY) * 0.5f) : (S * 0.5f);
+                const float shiftX = gCx - (static_cast<float>(S) * 0.5f - 0.5f);
+                const float shiftY = gCy - (static_cast<float>(S) * 0.5f - 0.5f);
+
+                auto sampleGlyph = [&](float fx, float fy) -> float {
+                    const int x0 = static_cast<int>(floorf(fx));
+                    const int y0 = static_cast<int>(floorf(fy));
+                    const float tx = fx - static_cast<float>(x0);
+                    const float ty = fy - static_cast<float>(y0);
+                    auto at = [&](int ix, int iy) -> float {
+                        if (ix < 0 || ix >= S || iy < 0 || iy >= S) return 0.0f;
+                        return static_cast<float>(src[(iy * S + ix) * 4 + 1]) / 255.0f;
+                    };
+                    const float a00 = at(x0, y0), a10 = at(x0 + 1, y0);
+                    const float a01 = at(x0, y0 + 1), a11 = at(x0 + 1, y0 + 1);
+                    return (a00 * (1.0f - tx) + a10 * tx) * (1.0f - ty) +
+                           (a01 * (1.0f - tx) + a11 * tx) * ty;
+                };
+
+                IDirect3DTexture9* pTex = nullptr;
+                if (SUCCEEDED(pDevice->CreateTexture(S, S, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &pTex, nullptr)) && pTex)
+                {
+                    D3DLOCKED_RECT lr{};
+                    if (SUCCEEDED(pTex->LockRect(0, &lr, nullptr, 0)))
+                    {
+                        constexpr float R = 56.0f;
+                        const float halfS = static_cast<float>(S) * 0.5f;
+                        for (int y = 0; y < S; ++y)
+                        {
+                            DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch);
+                            for (int x = 0; x < S; ++x)
+                            {
+                                float cCov = 0.0f;
+                                for (int sy = 0; sy < 4; ++sy)
+                                {
+                                    const float py = static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) * 0.25f - halfS;
+                                    for (int sx = 0; sx < 4; ++sx)
+                                    {
+                                        const float px = static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) * 0.25f - halfS;
+                                        cCov += smoothCov(sqrtf(px * px + py * py) - R, 1.0f);
+                                    }
+                                }
+                                cCov *= (1.0f / 16.0f);
+                                const float gCov = (cCov > 0.01f) ? sampleGlyph(static_cast<float>(x) + shiftX, static_cast<float>(y) + shiftY) : 0.0f;
+                                // White coin (#FFFFFF) with dark '$' (#111111); outside circle stays white RGB for clean mipmaps
+                                const float v = 255.0f * (1.0f - gCov) + 17.0f * gCov;
+                                const BYTE ch = static_cast<BYTE>(std::clamp(v, 0.0f, 255.0f));
+                                const BYTE ab = static_cast<BYTE>(std::clamp(cCov * 255.0f, 0.0f, 255.0f));
+                                row[x] = D3DCOLOR_ARGB(ab, ch, ch, ch);
+                            }
+                        }
+                        pTex->UnlockRect(0);
+                        D3DXFilterTexture(pTex, nullptr, 0, D3DX_FILTER_TRIANGLE);
+                        s_pBoldCashCoinTex = pTex;
+                    }
+                    else
+                    {
+                        pTex->Release();
+                    }
+                }
+                SelectObject(hdc, oldB);
+                SelectObject(hdc, oldF);
+            }
+            if (hBmp) DeleteObject(hBmp);
+            if (hFont) DeleteObject(hFont);
+            DeleteDC(hdc);
+        }
+    }
+
+    // 5. Soft Gaussian 3-slice bar drop-shadow texture (64x64: u=0..0.5 left fade, u=0.5 center strip, u=0.5..1 right fade)
+    {
+        constexpr int W = 64, H = 64;
+        IDirect3DTexture9* pTex = nullptr;
+        if (SUCCEEDED(pDevice->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &pTex, nullptr)) && pTex)
+        {
+            D3DLOCKED_RECT lr{};
+            if (SUCCEEDED(pTex->LockRect(0, &lr, nullptr, 0)))
+            {
+                constexpr float cx = W * 0.5f, cy = H * 0.5f;
+                constexpr float hy = 12.0f; // vertical flat core half-height (24px of 64px), 20px Gaussian fade top & bottom
+                constexpr float sigma = 6.5f;
+                for (int y = 0; y < H; ++y)
+                {
+                    DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch);
+                    const float dy = fabsf((static_cast<float>(y) + 0.5f) - cy);
+                    const float oy = (std::max)(dy - hy, 0.0f);
+                    for (int x = 0; x < W; ++x)
+                    {
+                        const float ox = fabsf((static_cast<float>(x) + 0.5f) - cx);
+                        const float d = sqrtf(ox * ox + oy * oy);
+                        float a = expf(-(d * d) / (2.0f * sigma * sigma));
+                        // Guarantee exact 0 on border pixels so CLAMP never bleeds
+                        if (x == 0 || x == W - 1 || y == 0 || y == H - 1) a = 0.0f;
+                        const BYTE ab = static_cast<BYTE>(std::clamp(a * 255.0f, 0.0f, 255.0f));
+                        row[x] = D3DCOLOR_ARGB(ab, 0, 0, 0);
+                    }
+                }
+                pTex->UnlockRect(0);
+                s_pBoldSoftGlowTex = pTex;
+            }
+            else
+            {
+                pTex->Release();
+            }
+        }
+    }
 }
 void CardHud::ReleaseRpgTextures()
 {
@@ -1161,8 +1531,15 @@ void CardHud::ReleaseRpgTextures()
     if (s_pRpgHeartTexture)  { s_pRpgHeartTexture->Release();  s_pRpgHeartTexture = nullptr; }
     if (s_pRpgShieldTexture) { s_pRpgShieldTexture->Release(); s_pRpgShieldTexture = nullptr; }
     if (s_pRpgStarTexture)   { s_pRpgStarTexture->Release();   s_pRpgStarTexture = nullptr; }
-    if (s_pRpgCashTexture)   { s_pRpgCashTexture->Release();   s_pRpgCashTexture = nullptr; }
-    if (s_pRpgOxygenTexture) { s_pRpgOxygenTexture->Release(); s_pRpgOxygenTexture = nullptr; }
+    if (s_pRpgCashTexture)      { s_pRpgCashTexture->Release();      s_pRpgCashTexture = nullptr; }
+    if (s_pRpgOxygenTexture)    { s_pRpgOxygenTexture->Release();    s_pRpgOxygenTexture = nullptr; }
+    if (s_pRpgFistCleanTexture) { s_pRpgFistCleanTexture->Release(); s_pRpgFistCleanTexture = nullptr; }
+    s_boldHudTexturesEnsured = false;
+    if (s_pBoldAvatarCircleTex) { s_pBoldAvatarCircleTex->Release(); s_pBoldAvatarCircleTex = nullptr; }
+    if (s_pBoldGlassBoxTex)     { s_pBoldGlassBoxTex->Release();     s_pBoldGlassBoxTex = nullptr; }
+    if (s_pBoldHeartTex)        { s_pBoldHeartTex->Release();        s_pBoldHeartTex = nullptr; }
+    if (s_pBoldCashCoinTex)     { s_pBoldCashCoinTex->Release();     s_pBoldCashCoinTex = nullptr; }
+    if (s_pBoldSoftGlowTex)     { s_pBoldSoftGlowTex->Release();     s_pBoldSoftGlowTex = nullptr; }
 }
 void CardHud::InstallHudHooks()
 {
@@ -1228,6 +1605,11 @@ void CardHud::EnsureFonts(IDirect3DDevice9* pDevice, UINT viewportHeight)
         if (s_pFontLabel)      { s_pFontLabel->Release();      s_pFontLabel = nullptr; }
         if (s_pFontMetaVal)    { s_pFontMetaVal->Release();    s_pFontMetaVal = nullptr; }
         if (s_pFontSmall)      { s_pFontSmall->Release();      s_pFontSmall = nullptr; }
+        if (s_pFontBoldTime)   { s_pFontBoldTime->Release();   s_pFontBoldTime = nullptr; }
+        if (s_pFontBoldCash)   { s_pFontBoldCash->Release();   s_pFontBoldCash = nullptr; }
+        if (s_pFontBoldHp)     { s_pFontBoldHp->Release();     s_pFontBoldHp = nullptr; }
+        if (s_pFontBoldInfo)   { s_pFontBoldInfo->Release();   s_pFontBoldInfo = nullptr; }
+        if (s_pFontBoldMicro)  { s_pFontBoldMicro->Release();  s_pFontBoldMicro = nullptr; }
         ReleaseCashDeltaTexture();
         s_fontsLoaded = false;
     }
@@ -1316,6 +1698,31 @@ void CardHud::EnsureFonts(IDirect3DDevice9* pDevice, UINT viewportHeight)
         }
     }
 
+    if (hudStyle == 4 && (!s_pFontBoldTime || !s_pFontBoldCash || !s_pFontBoldHp || !s_pFontBoldInfo || !s_pFontBoldMicro))
+    {
+        const float boldS = 0.92f * scale;
+        const int hTime  = -(std::max)(1, static_cast<int>(roundf(35.0f * boldS)));
+        const int hCash  = -(std::max)(1, static_cast<int>(roundf(25.5f * boldS)));
+        const int hHp    = -(std::max)(1, static_cast<int>(roundf(15.5f * boldS)));
+        const int hInfo  = -(std::max)(1, static_cast<int>(roundf(13.0f * boldS)));
+        const int hMicro = -(std::max)(1, static_cast<int>(roundf(9.5f  * boldS)));
+        if (!s_pFontBoldTime)
+            D3DXCreateFontA(pDevice, hTime, 0, FW_EXTRABOLD, 1, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &s_pFontBoldTime);
+        if (!s_pFontBoldCash)
+            D3DXCreateFontA(pDevice, hCash, 0, FW_EXTRABOLD, 1, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &s_pFontBoldCash);
+        if (!s_pFontBoldHp)
+            D3DXCreateFontA(pDevice, hHp, 0, FW_EXTRABOLD, 1, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &s_pFontBoldHp);
+        if (!s_pFontBoldInfo)
+            D3DXCreateFontA(pDevice, hInfo, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &s_pFontBoldInfo);
+        if (!s_pFontBoldMicro)
+            D3DXCreateFontA(pDevice, hMicro, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &s_pFontBoldMicro);
+    }
+
     if (Config::ShowFPS())
     {
         const int fpsIdx = std::clamp(Config::GetFpsSize(), 0, 2);
@@ -1359,6 +1766,11 @@ void CardHud::ReleaseFonts()
     if (s_pFontLabel)      { s_pFontLabel->Release();      s_pFontLabel = nullptr; }
     if (s_pFontMetaVal)    { s_pFontMetaVal->Release();    s_pFontMetaVal = nullptr; }
     if (s_pFontSmall)      { s_pFontSmall->Release();      s_pFontSmall = nullptr; }
+    if (s_pFontBoldTime)   { s_pFontBoldTime->Release();   s_pFontBoldTime = nullptr; }
+    if (s_pFontBoldCash)   { s_pFontBoldCash->Release();   s_pFontBoldCash = nullptr; }
+    if (s_pFontBoldHp)     { s_pFontBoldHp->Release();     s_pFontBoldHp = nullptr; }
+    if (s_pFontBoldInfo)   { s_pFontBoldInfo->Release();   s_pFontBoldInfo = nullptr; }
+    if (s_pFontBoldMicro)  { s_pFontBoldMicro->Release();  s_pFontBoldMicro = nullptr; }
     for (int i = 0; i < 3; ++i)
     {
         if (s_pFontFps[i]) { s_pFontFps[i]->Release(); s_pFontFps[i] = nullptr; }
@@ -1383,6 +1795,11 @@ void CardHud::OnLostDevice()
     if (s_pFontLabel)      s_pFontLabel->OnLostDevice();
     if (s_pFontMetaVal)    s_pFontMetaVal->OnLostDevice();
     if (s_pFontSmall)      s_pFontSmall->OnLostDevice();
+    if (s_pFontBoldTime)   s_pFontBoldTime->OnLostDevice();
+    if (s_pFontBoldCash)   s_pFontBoldCash->OnLostDevice();
+    if (s_pFontBoldHp)     s_pFontBoldHp->OnLostDevice();
+    if (s_pFontBoldInfo)   s_pFontBoldInfo->OnLostDevice();
+    if (s_pFontBoldMicro)  s_pFontBoldMicro->OnLostDevice();
     for (int i = 0; i < 3; ++i)
     {
         if (s_pFontFps[i]) s_pFontFps[i]->OnLostDevice();
@@ -1407,6 +1824,11 @@ void CardHud::OnResetDevice()
     if (s_pFontLabel)      s_pFontLabel->OnResetDevice();
     if (s_pFontMetaVal)    s_pFontMetaVal->OnResetDevice();
     if (s_pFontSmall)      s_pFontSmall->OnResetDevice();
+    if (s_pFontBoldTime)   s_pFontBoldTime->OnResetDevice();
+    if (s_pFontBoldCash)   s_pFontBoldCash->OnResetDevice();
+    if (s_pFontBoldHp)     s_pFontBoldHp->OnResetDevice();
+    if (s_pFontBoldInfo)   s_pFontBoldInfo->OnResetDevice();
+    if (s_pFontBoldMicro)  s_pFontBoldMicro->OnResetDevice();
     for (int i = 0; i < 3; ++i)
     {
         if (s_pFontFps[i]) s_pFontFps[i]->OnResetDevice();
@@ -2599,6 +3021,33 @@ static void EmitTextPasses(ID3DXFont* pFont, ID3DXSprite* spr, int kind, const c
             pFont->DrawTextA(spr, text, -1, &rOut, drawFormat, outlineColor);
         }
     }
+    else if (kind == 3)
+    {
+        const BYTE baseA = static_cast<BYTE>((outlineColor >> 24) & 0xFFu);
+        if (baseA > 0)
+        {
+            const float taps[6][3] = {
+                {  0.0f, 1.5f, 0.34f },
+                { -1.2f, 1.2f, 0.16f },
+                {  1.2f, 1.2f, 0.16f },
+                {  0.0f, 2.5f, 0.16f },
+                { -2.2f, 1.5f, 0.07f },
+                {  2.2f, 1.5f, 0.07f }
+            };
+            for (int i = 0; i < 6; ++i)
+            {
+                const BYTE a = static_cast<BYTE>(static_cast<float>(baseA) * taps[i][2]);
+                if (a == 0) continue;
+                RECT rSh = {
+                    static_cast<LONG>(floor(x + taps[i][0])),
+                    static_cast<LONG>(floor(y + taps[i][1])),
+                    static_cast<LONG>(ceil(x + w + taps[i][0])),
+                    static_cast<LONG>(ceil(y + h + taps[i][1]))
+                };
+                pFont->DrawTextA(spr, text, -1, &rSh, drawFormat, D3DCOLOR_ARGB(a, 0, 0, 0));
+            }
+        }
+    }
     RECT r = {
         static_cast<LONG>(floor(x)),
         static_cast<LONG>(floor(y)),
@@ -2844,6 +3293,10 @@ void CardHud::DrawTextWithOutline(ID3DXFont* pFont, const char* text, float x, f
 void CardHud::DrawTextWithShadow(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, DWORD format)
 {
     DrawTextCached(1, pFont, text, x, y, w, h, color, 0, format, 0.0f);
+}
+void CardHud::DrawTextWithSoftShadow(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, BYTE shadowAlpha, DWORD format)
+{
+    DrawTextCached(3, pFont, text, x, y, w, h, color, D3DCOLOR_ARGB(shadowAlpha, 0, 0, 0), format, 0.0f);
 }
 void CardHud::DrawTextWithCrispOutline(ID3DXFont* pFont, const char* text, float x, float y, float w, float h, DWORD color, DWORD outlineColor, DWORD format)
 {
@@ -4222,7 +4675,7 @@ void CardHud::RecordFpsFrame()
 
     s_frameTicks.push_back(now);
 
-    // 1.0-second sliding QPC window matching RTSS / MSI Afterburner / SkyGFX frame rate measurement
+    // 1.0-second sliding QPC window matching standard frame rate measurement
     const LONGLONG windowTicks = s_freq.QuadPart;
     while (s_frameTicks.size() > 2 && (now - s_frameTicks.front()) > windowTicks)
     {
@@ -5287,6 +5740,643 @@ void CardHud::RenderRpgHud(IDirect3DDevice9* pDevice, CPlayerPed* pPed, float sc
     RenderAdminReportsBadge(pDevice, rightEdge, curY, scale);
 }
 
+void CardHud::RenderDigitalBoldHud(IDirect3DDevice9* pDevice, CPlayerPed* pPed, float scale, float screenW)
+{
+    // Style 4: RPG 2 ("HUD 9 — matches Digital Bold speedo")
+    // Supersampled AA dark-glass circle & 60x46 tiles + 24 pixel-snapped bars + soft CSS shadows
+    EnsureRpgTextures(pDevice);
+    EnsureBoldHudTextures(pDevice);
+
+    const float S = 0.92f * scale;
+    const float rightEdge = screenW - (Config::GetOffsetX() * scale);
+    const float topY = Config::GetOffsetY() * scale;
+
+    constexpr DWORD COL_WHITE     = D3DCOLOR_ARGB(255, 255, 255, 255);
+    constexpr DWORD COL_DIM       = D3DCOLOR_ARGB(180, 255, 255, 255); // sleek translucent white
+    constexpr DWORD COL_BOX_BG    = D3DCOLOR_ARGB(72, 0, 0, 0);        // fallback fill
+    constexpr DWORD COL_BOX_BOR   = D3DCOLOR_ARGB(36, 255, 255, 255);  // fallback border
+    constexpr DWORD COL_AV_BOR    = D3DCOLOR_ARGB(64, 255, 255, 255);
+    constexpr DWORD COL_SEG_OFF   = D3DCOLOR_ARGB(62, 255, 255, 255);  // rgba(255,255,255,.24)
+    constexpr DWORD COL_SEG_SH    = D3DCOLOR_ARGB(48, 0, 0, 0);        // subtle lit segment shadow
+    constexpr DWORD COL_HP_NORMAL = D3DCOLOR_ARGB(255, 255, 90, 77);   // #ff5a4d
+    constexpr DWORD COL_HP_LOW    = D3DCOLOR_ARGB(255, 255, 59, 48);   // #ff3b30
+    constexpr DWORD COL_AP_FILL   = D3DCOLOR_ARGB(255, 226, 232, 240); // #e2e8f0
+    constexpr DWORD COL_OXY_FILL  = D3DCOLOR_ARGB(255, 56, 189, 248);  // #38bdf8
+    constexpr BYTE  SH_PRIMARY    = 148;
+    constexpr BYTE  SH_MUTED      = 78;
+
+    const float boxW = 60.0f * S;
+    const float boxH = 46.0f * S;
+    const float boxRx = 10.0f * S;
+    const float boxX = rightEdge - boxW;
+    const float R = boxX - 14.0f * S; // right edge of left-hand content column (HTML R=258 vs boxX=272)
+    const float rowGap = 10.0f * S;
+
+    CWeapon* pWeapon = pPed->GetWeapon();
+    const int weaponType = pWeapon ? static_cast<int>(pWeapon->m_eWeaponType) : 0;
+    const unsigned int clipAmmo = pWeapon ? pWeapon->m_nAmmoInClip : 0;
+    const unsigned int totalAmmo = pWeapon ? pWeapon->m_nAmmoTotal : 0;
+
+    // Live server date & clock (same logic as RenderRpgHud)
+    char tb[16], sb[8], db[16];
+    const char* liveTime = nullptr;
+    const char* liveSeconds = nullptr;
+    const char* liveDate = nullptr;
+    SYSTEMTIME st = {};
+    bool haveLocal = false;
+    auto getLt = [&]() -> const SYSTEMTIME& {
+        if (!haveLocal) { GetLocalTime(&st); haveLocal = true; }
+        return st;
+    };
+    if (!s_liveClockTime.empty()) liveTime = s_liveClockTime.c_str();
+    else { sprintf_s(tb, "%02d:%02d", getLt().wHour, getLt().wMinute); liveTime = tb; }
+    if (!s_liveClockSeconds.empty()) liveSeconds = s_liveClockSeconds.c_str();
+    else { sprintf_s(sb, "%02d", getLt().wSecond); liveSeconds = sb; }
+    if (!s_liveClockDate.empty()) liveDate = s_liveClockDate.c_str();
+    else { sprintf_s(db, "%02d.%02d.%04d", getLt().wDay, getLt().wMonth, getLt().wYear); liveDate = db; }
+
+    ID3DXFont* fTime  = s_pFontBoldTime  ? s_pFontBoldTime  : s_pFontMetaVal;
+    ID3DXFont* fCash  = s_pFontBoldCash  ? s_pFontBoldCash  : s_pFontMetaVal;
+    ID3DXFont* fHp    = s_pFontBoldHp    ? s_pFontBoldHp    : s_pFontLabel;
+    ID3DXFont* fInfo  = s_pFontBoldInfo  ? s_pFontBoldInfo  : s_pFontSmall;
+    ID3DXFont* fMicro = s_pFontBoldMicro ? s_pFontBoldMicro : s_pFontSmall;
+
+    struct BoldTextCmd { ID3DXFont* font; char text[64]; float x, y, w, h; DWORD col, fmt; BYTE shA; };
+    BoldTextCmd textCmds[40];
+    int textCount = 0;
+    auto queueText = [&](ID3DXFont* f, const char* txt, float x, float y, float w, float h, DWORD col, DWORD fmt, BYTE shA) {
+        if (!f || !txt || !txt[0] || textCount >= 40) return;
+        BoldTextCmd& c = textCmds[textCount++];
+        c.font = f;
+        strcpy_s(c.text, txt);
+        c.x = x; c.y = y; c.w = w; c.h = h;
+        c.col = col; c.fmt = fmt; c.shA = shA;
+    };
+
+    // Batched triangle buffer for all 24-segment bars (drawn in 1 call)
+    static std::vector<HudVertex2D> s_segVerts;
+    s_segVerts.clear();
+    s_segVerts.reserve(700);
+    auto pushSegQuad = [&](float qx, float qy, float qw, float qh, DWORD col) {
+        s_segVerts.push_back({ qx,      qy,      0.0f, 1.0f, col });
+        s_segVerts.push_back({ qx + qw, qy,      0.0f, 1.0f, col });
+        s_segVerts.push_back({ qx,      qy + qh, 0.0f, 1.0f, col });
+        s_segVerts.push_back({ qx + qw, qy,      0.0f, 1.0f, col });
+        s_segVerts.push_back({ qx + qw, qy + qh, 0.0f, 1.0f, col });
+        s_segVerts.push_back({ qx,      qy + qh, 0.0f, 1.0f, col });
+    };
+
+    auto drawGlassBox = [&](float y, bool flashBorder = false) {
+        if (s_pBoldGlassBoxTex)
+        {
+            const float pad = 8.0f * S;
+            DrawTexturedRect(pDevice, s_pBoldGlassBoxTex, boxX - pad, y - pad, boxW + pad * 2.0f, boxH + pad * 2.0f, 0xFFFFFFFF);
+            if (flashBorder)
+                DrawRoundedBorder(pDevice, boxX, y, boxW, boxH, boxRx, (std::max)(1.0f, 1.0f * S), COL_WHITE);
+        }
+        else
+        {
+            DrawRoundedRect(pDevice, boxX, y, boxW, boxH, boxRx, COL_BOX_BG);
+            DrawRoundedBorder(pDevice, boxX, y, boxW, boxH, boxRx, (std::max)(1.0f, 1.0f * S), flashBorder ? COL_WHITE : COL_BOX_BOR);
+        }
+    };
+
+    // Shared 24-segment geometry (pixel-snapped so every segment is identical across all rows & modes)
+    constexpr int SEG_N = 24;
+    const float segW    = (std::max)(2.0f, roundf(5.5f * S));
+    const float segGap  = (std::max)(1.0f, roundf(3.0f * S));
+    const float segStep = segW + segGap;
+    const float barStartX = floorf(R + 0.5f) - static_cast<float>(SEG_N - 1) * segStep - segW;
+
+    auto drawGlowSpan = [&](float xStart, float litW, float by, float sh) {
+        if (litW <= 0.0f || !s_pBoldSoftGlowTex) return;
+        const float capW = 9.5f * S;
+        const float padY = (std::min)(8.5f * S, sh * 0.75f);
+        const float x0 = xStart - capW;
+        const float x1 = xStart;
+        const float x2 = xStart + litW;
+        const float x3 = x2 + capW;
+        const float y0 = by - padY + 1.8f * S;
+        const float y1 = by + sh + padY + 1.8f * S;
+        const DWORD gCol = D3DCOLOR_ARGB(72, 255, 255, 255);
+        const HudTexVert v[18] = {
+            { x0, y0, 0.0f, 1.0f, gCol, 0.0f, 0.0f }, { x1, y0, 0.0f, 1.0f, gCol, 0.5f, 0.0f }, { x0, y1, 0.0f, 1.0f, gCol, 0.0f, 1.0f },
+            { x1, y0, 0.0f, 1.0f, gCol, 0.5f, 0.0f }, { x1, y1, 0.0f, 1.0f, gCol, 0.5f, 1.0f }, { x0, y1, 0.0f, 1.0f, gCol, 0.0f, 1.0f },
+            { x1, y0, 0.0f, 1.0f, gCol, 0.5f, 0.0f }, { x2, y0, 0.0f, 1.0f, gCol, 0.5f, 0.0f }, { x1, y1, 0.0f, 1.0f, gCol, 0.5f, 1.0f },
+            { x2, y0, 0.0f, 1.0f, gCol, 0.5f, 0.0f }, { x2, y1, 0.0f, 1.0f, gCol, 0.5f, 1.0f }, { x1, y1, 0.0f, 1.0f, gCol, 0.5f, 1.0f },
+            { x2, y0, 0.0f, 1.0f, gCol, 0.5f, 0.0f }, { x3, y0, 0.0f, 1.0f, gCol, 1.0f, 0.0f }, { x2, y1, 0.0f, 1.0f, gCol, 0.5f, 1.0f },
+            { x3, y0, 0.0f, 1.0f, gCol, 1.0f, 0.0f }, { x3, y1, 0.0f, 1.0f, gCol, 1.0f, 1.0f }, { x2, y1, 0.0f, 1.0f, gCol, 0.5f, 1.0f },
+        };
+        if (s_textBatchActive) FlushTextBatch();
+        EnsureTexRectStates(pDevice);
+        pDevice->SetTexture(0, s_pBoldSoftGlowTex);
+        pDevice->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 6, v, sizeof(HudTexVert));
+        s_primitiveStatesDirty = true;
+    };
+
+    auto drawSegmentedBar = [&](float barY, float ratio, DWORD activeCol, float heightScale = 13.5f) {
+        const int lit = static_cast<int>(roundf(std::clamp(ratio, 0.0f, 1.0f) * static_cast<float>(SEG_N)));
+        const float sh   = (std::max)(4.0f, roundf(heightScale * S));
+        const float by   = floorf(barY + 0.5f);
+        const float shDy = (std::max)(1.0f, roundf(1.2f * S));
+        if (lit > 0)
+            drawGlowSpan(barStartX, static_cast<float>(lit - 1) * segStep + segW, by, sh);
+        for (int i = 0; i < SEG_N; ++i)
+        {
+            const float bx = barStartX + static_cast<float>(i) * segStep;
+            if (i < lit)
+                pushSegQuad(bx, by + shDy, segW, sh, COL_SEG_SH);
+            pushSegQuad(bx, by, segW, sh, (i < lit) ? activeCol : COL_SEG_OFF);
+        }
+    };
+
+    auto drawSplitSegmentedBar = [&](float barY, float leftRatio, DWORD leftCol, float rightRatio, DWORD rightCol) {
+        constexpr int HALF_N = SEG_N / 2; // 12 left (HP) + 12 right (AP)
+        const int leftLit  = static_cast<int>(roundf(std::clamp(leftRatio, 0.0f, 1.0f) * static_cast<float>(HALF_N)));
+        const int rightLit = static_cast<int>(roundf(std::clamp(rightRatio, 0.0f, 1.0f) * static_cast<float>(HALF_N)));
+        const float sh   = (std::max)(5.0f, roundf(13.5f * S));
+        const float by   = floorf(barY + 0.5f);
+        const float shDy = (std::max)(1.0f, roundf(1.2f * S));
+        if (leftLit > 0)
+            drawGlowSpan(barStartX, static_cast<float>(leftLit - 1) * segStep + segW, by, sh);
+        if (rightLit > 0)
+            drawGlowSpan(barStartX + static_cast<float>(HALF_N) * segStep, static_cast<float>(rightLit - 1) * segStep + segW, by, sh);
+        for (int i = 0; i < SEG_N; ++i)
+        {
+            const float bx = barStartX + static_cast<float>(i) * segStep;
+            const bool isLit = (i < HALF_N) ? (i < leftLit) : ((i - HALF_N) < rightLit);
+            const DWORD col  = (i < HALF_N) ? leftCol : rightCol;
+            if (isLit)
+                pushSegQuad(bx, by + shDy, segW, sh, COL_SEG_SH);
+            pushSegQuad(bx, by, segW, sh, isLit ? col : COL_SEG_OFF);
+        }
+    };
+
+    // -------------------------------------------------------------------------
+    // 1. HEADER: Circular Fist/Weapon Avatar (right) + Date/Players + Weather + TIME (left)
+    // -------------------------------------------------------------------------
+    const float avR = 32.0f * S;
+    const float avCx = boxX + boxW * 0.5f;
+    const float avCy = topY + 34.0f * S;
+    const bool showAvatarCircle = Config::ShowWeaponBox();
+    if (showAvatarCircle)
+    {
+        if (s_pBoldAvatarCircleTex)
+        {
+            const float texHalf = 40.0f * S;
+            DrawTexturedRect(pDevice, s_pBoldAvatarCircleTex, avCx - texHalf, avCy - texHalf, texHalf * 2.0f, texHalf * 2.0f, 0xFFFFFFFF);
+        }
+        else
+        {
+            DrawCircleSolid(pDevice, avCx, avCy, avR, COL_BOX_BG, 48);
+            DrawCircleBorder(pDevice, avCx, avCy, avR, (std::max)(1.2f, 1.5f * S), COL_AV_BOR, 48);
+        }
+    }
+
+    IDirect3DTexture9* pActiveIcon = nullptr;
+    if (weaponType > 0)
+        pActiveIcon = GetWeaponTexture(pDevice, pPed);
+    else if (Config::GetFistStyle() == 0 && s_pRpgFistCleanTexture)
+        pActiveIcon = s_pRpgFistCleanTexture;
+    else
+        pActiveIcon = GetFistTexture(pDevice);
+    if (pActiveIcon)
+    {
+        const float maxD = (weaponType > 0) ? (44.0f * S) : (48.0f * S);
+        float drawW = maxD, drawH = maxD;
+        UINT texW = 0, texH = 0;
+        if (GetTextureDimensionsCached(pActiveIcon, texW, texH) && texH > 0)
+        {
+            const float asp = static_cast<float>(texW) / static_cast<float>(texH);
+            if (asp > 1.0f) { drawW = maxD; drawH = maxD / asp; }
+            else            { drawH = maxD; drawW = maxD * asp; }
+        }
+        const float ix = avCx - drawW * 0.5f;
+        const float iy = avCy - drawH * 0.5f;
+        if (!showAvatarCircle)
+        {
+            DrawTexturedRect(pDevice, pActiveIcon, ix, iy + 2.0f * S, drawW, drawH, D3DCOLOR_ARGB(75, 0, 0, 0));
+        }
+        DrawTexturedRect(pDevice, pActiveIcon, ix, iy, drawW, drawH, 0xFFFFFFFF);
+    }
+
+    // Row A: 22.04.2027   PLAYERS 55/1000
+    {
+        const int onlineCount = SampUtils::GetOnlinePlayersCount();
+        char plBuf[24];
+        sprintf_s(plBuf, "%d/1000", (onlineCount > 0 ? onlineCount : 1));
+
+        const float wDate = MeasureTextWidthCached(fInfo, liveDate);
+        const float wPlL  = MeasureTextWidthCached(fInfo, "PLAYERS");
+        const float wPlV  = MeasureTextWidthCached(fInfo, plBuf);
+        const float spInner = 5.0f * S;
+        const float gapGrp  = 14.0f * S;
+        const float rowY = topY + 1.0f * S;
+        const float rowH = 16.0f * S;
+        float cx = R - (wDate + gapGrp + wPlL + spInner + wPlV);
+        queueText(fInfo, liveDate,  cx, rowY, wDate + 4.0f, rowH, COL_DIM,   DT_LEFT | DT_VCENTER, SH_MUTED);   cx += wDate + gapGrp;
+        queueText(fInfo, "PLAYERS", cx, rowY, wPlL + 4.0f,  rowH, COL_DIM,   DT_LEFT | DT_VCENTER, SH_MUTED);   cx += wPlL + spInner;
+        queueText(fInfo, plBuf,     cx, rowY, wPlV + 4.0f,  rowH, COL_WHITE, DT_LEFT | DT_VCENTER, SH_PRIMARY);
+    }
+
+    // Row B: T I M E + 22:22 + Weather icon on left
+    if (Config::ShowClock())
+    {
+        const bool showSec = Config::ShowClockSeconds();
+        queueText(fMicro, "T I M E", R - 90.0f * S, topY + 21.0f * S, 90.0f * S, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+        const float secW = showSec ? (24.0f * S) : 0.0f;
+        const float timeRight = R - secW;
+        const float wTime = MeasureTextWidthCached(fTime, liveTime);
+        const float timeY = topY + 31.0f * S;
+        const float timeH = 42.0f * S;
+        queueText(fTime, liveTime, timeRight - wTime - 8.0f * S, timeY, wTime + 8.0f * S, timeH, COL_WHITE, DT_RIGHT | DT_BOTTOM, SH_PRIMARY);
+        if (showSec)
+            queueText(fHp, liveSeconds, R - 26.0f * S, timeY + 17.0f * S, 26.0f * S, 20.0f * S, COL_DIM, DT_RIGHT | DT_BOTTOM, SH_MUTED);
+
+        if (Config::ShowWeatherRpg())
+        {
+            int displayHour = (liveTime[0] && isdigit(static_cast<unsigned char>(liveTime[0]))) ? atoi(liveTime) : getLt().wHour;
+            if (IDirect3DTexture9* pWeathTex = GetCurrentWeatherTexture(pDevice, displayHour))
+            {
+                const float maxSz = 26.0f * S;
+                float ww = maxSz, wh = maxSz;
+                UINT tw = 0, th = 0;
+                if (GetTextureDimensionsCached(pWeathTex, tw, th) && th > 0)
+                {
+                    const float asp = static_cast<float>(tw) / static_cast<float>(th);
+                    if (asp > 1.0f) { ww = maxSz; wh = maxSz / asp; }
+                    else            { wh = maxSz; ww = maxSz * asp; }
+                }
+                const float wx = timeRight - wTime - 13.0f * S - ww;
+                const float wy = timeY + (timeH - wh) * 0.5f + 1.0f * S;
+                // True silhouette drop-shadow matching the exact weather icon shape
+                DrawTexturedRect(pDevice, pWeathTex, wx,           wy + 1.8f * S, ww, wh, D3DCOLOR_ARGB(55, 0, 0, 0));
+                DrawTexturedRect(pDevice, pWeathTex, wx - 1.0f * S, wy + 1.8f * S, ww, wh, D3DCOLOR_ARGB(28, 0, 0, 0));
+                DrawTexturedRect(pDevice, pWeathTex, wx + 1.0f * S, wy + 1.8f * S, ww, wh, D3DCOLOR_ARGB(28, 0, 0, 0));
+                DrawTexturedRect(pDevice, pWeathTex, wx,           wy + 2.8f * S, ww, wh, D3DCOLOR_ARGB(30, 0, 0, 0));
+                DrawTexturedRect(pDevice, pWeathTex, wx, wy, ww, wh, 0xFFFFFFFF);
+            }
+        }
+    }
+
+    float curY = topY + 84.0f * S;
+
+    // -------------------------------------------------------------------------
+    // 2. ROW 1: CASH
+    // -------------------------------------------------------------------------
+    if (Config::MinShowMoney())
+    {
+        const float cy = curY + boxH * 0.5f;
+        drawGlassBox(curY);
+        if (s_pBoldCashCoinTex)
+        {
+            const float coinSz = 29.5f * S; // circle diameter ~25.8*S (matches HTML r=13 -> 26px)
+            DrawTexturedRect(pDevice, s_pBoldCashCoinTex, boxX + (boxW - coinSz) * 0.5f, cy - coinSz * 0.5f, coinSz, coinSz, 0xFFFFFFFF);
+        }
+        else if (s_pRpgCashTexture)
+        {
+            const float iconSz = 28.0f * S;
+            DrawTexturedRect(pDevice, s_pRpgCashTexture, boxX + (boxW - iconSz) * 0.5f, cy - iconSz * 0.5f, iconSz, iconSz, 0xFFFFFFFF);
+        }
+        else
+        {
+            DrawCircleSolid(pDevice, boxX + boxW * 0.5f, cy, 13.0f * S, COL_WHITE, 32);
+            queueText(fHp, "$", boxX, curY, boxW, boxH, D3DCOLOR_ARGB(255, 17, 17, 17), DT_CENTER | DT_VCENTER, 0);
+        }
+
+        CPlayerInfo* pInfo = pPed->GetPlayerInfoForThisPlayerPed();
+        const int money = pInfo ? pInfo->m_nMoney : CWorld::Players[0].m_nMoney;
+        static int s_bMoneyVal = INT_MIN;
+        static std::string s_bMoneyStr;
+        static bool s_bMoneyInited = false;
+        static int s_bLastMoney = 0;
+        static int s_bCashDelta = 0;
+        static LARGE_INTEGER s_bQpcFreq = { 0 };
+        static LONGLONG s_bCashDeltaQpc = 0;
+        if (money != s_bMoneyVal)
+        {
+            s_bMoneyVal = money;
+            s_bMoneyStr = FormatMoneyDots(money);
+        }
+        if (!s_bMoneyInited)
+        {
+            s_bMoneyInited = true;
+            s_bLastMoney = money;
+        }
+        else if (money != s_bLastMoney)
+        {
+            if (s_bQpcFreq.QuadPart == 0)
+                QueryPerformanceFrequency(&s_bQpcFreq);
+            LARGE_INTEGER nowQpc;
+            QueryPerformanceCounter(&nowQpc);
+            s_bCashDelta = money - s_bLastMoney;
+            s_bLastMoney = money;
+            s_bCashDeltaQpc = nowQpc.QuadPart;
+        }
+        if (s_bCashDelta != 0 && s_bCashDeltaQpc != 0 && s_bQpcFreq.QuadPart > 0)
+        {
+            LARGE_INTEGER nowQpc;
+            QueryPerformanceCounter(&nowQpc);
+            const double elapsed = static_cast<double>(nowQpc.QuadPart - s_bCashDeltaQpc) / static_cast<double>(s_bQpcFreq.QuadPart);
+            if (elapsed >= 2.45)
+                s_bCashDelta = 0;
+            else if (elapsed >= 0.0)
+            {
+                float alphaNorm = 1.0f, offsetY = 0.0f, popScale = 1.0f;
+                if (elapsed < 0.28)
+                {
+                    const float u = static_cast<float>(elapsed / 0.28);
+                    const float inv = 1.0f - u;
+                    const float slideEase = 1.0f - (inv * inv * inv);
+                    alphaNorm = sinf(std::clamp(static_cast<float>(elapsed / 0.14), 0.0f, 1.0f) * 1.5707963f);
+                    offsetY = (9.0f * (1.0f - slideEase) - 1.5f * slideEase) * S;
+                    popScale = 0.86f + 0.14f * slideEase + sinf(u * 3.14159265f) * 0.035f * (1.0f - u);
+                }
+                else if (elapsed < 1.85)
+                {
+                    offsetY = (-1.5f - static_cast<float>((elapsed - 0.28) / 1.57) * 4.5f) * S;
+                }
+                else
+                {
+                    const float outU = std::clamp(static_cast<float>((elapsed - 1.85) / 0.60), 0.0f, 1.0f);
+                    const float outEase = outU * outU;
+                    alphaNorm = 1.0f - outEase;
+                    offsetY = (-6.0f - outEase * 8.0f) * S;
+                    popScale = 1.0f - outEase * 0.06f;
+                }
+                const BYTE fillAlpha = static_cast<BYTE>(std::clamp(alphaNorm * 255.0f, 0.0f, 255.0f));
+                std::string deltaStr = (s_bCashDelta > 0 ? "+$" : "-$") + FormatMoneyDots(std::abs(s_bCashDelta));
+                const int fontPx = static_cast<int>(roundf(13.5f * S));
+                if (EnsureCashDeltaTexture(pDevice, deltaStr, s_bCashDelta > 0, fontPx, S))
+                {
+                    const float texW = static_cast<float>(s_cashDeltaTexW);
+                    const float texH = static_cast<float>(s_cashDeltaTexH);
+                    const float drawW = texW * popScale;
+                    const float drawH = texH * popScale;
+                    const float padScaled = 5.0f * popScale;
+                    const float drawX = (R - 54.0f * S + padScaled) - drawW;
+                    const float centerYDelta = curY + 2.0f * S + ((texH - 10.0f) * 0.5f) + offsetY;
+                    DrawTexturedRect(pDevice, s_pCashDeltaTex, drawX, centerYDelta - drawH * 0.5f, drawW, drawH, D3DCOLOR_ARGB(fillAlpha, 255, 255, 255));
+                }
+            }
+        }
+        queueText(fMicro, "C A S H", R - 90.0f * S, curY + 2.0f * S, 90.0f * S, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+        queueText(fCash, s_bMoneyStr.c_str(), R - 220.0f * S, curY + 14.0f * S, 220.0f * S, 30.0f * S, COL_WHITE, DT_RIGHT | DT_VCENTER, SH_PRIMARY);
+        curY += boxH + rowGap;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3 + 4. HEALTH & ARMOUR (Respects Bars: Separate / Twin Strips / Single 50/50 Bar)
+    // -------------------------------------------------------------------------
+    {
+        const float maxHealth = pPed->m_fMaxHealth > 0.0f ? pPed->m_fMaxHealth : 100.0f;
+        const bool isGodHp = (pPed->m_fHealth > 1000.0f) || (pPed->bInvulnerable) ||
+                             (pPed->bBulletProof && pPed->bExplosionProof && pPed->bFireProof) ||
+                             (CHud::m_ItemToFlash == 4);
+        const bool isGodAp = (pPed->m_fArmour > 1000.0f) || (CHud::m_ItemToFlash == 3);
+        const bool blipCycle = ((GetTickCount() / 180u) % 2u == 0u);
+        const float hpRatio = (pPed->m_fHealth > 1000.0f) ? 1.0f : std::clamp(pPed->m_fHealth / maxHealth, 0.0f, 1.0f);
+        const float apRatio = (pPed->m_fArmour > 1000.0f) ? 1.0f : std::clamp(pPed->m_fArmour / 100.0f, 0.0f, 1.0f);
+        const int hpPct = static_cast<int>(roundf(hpRatio * 100.0f));
+        const int apPct = static_cast<int>(roundf(apRatio * 100.0f));
+        const bool isLowHp = (hpPct > 0 && hpPct < 30);
+
+        DWORD hpFill = isLowHp ? COL_HP_LOW : COL_HP_NORMAL;
+        if ((isGodHp || (hpRatio > 0.0f && hpRatio <= 0.15f)) && blipCycle)
+            hpFill = COL_WHITE;
+        DWORD apFill = (isGodAp && blipCycle) ? COL_WHITE : COL_AP_FILL;
+
+        char hpBuf[16], apBuf[16];
+        if (pPed->m_fHealth > 1000.0f) sprintf_s(hpBuf, "GOD");
+        else sprintf_s(hpBuf, "%d%%", hpPct);
+        if (pPed->m_fArmour > 1000.0f) sprintf_s(apBuf, "GOD");
+        else sprintf_s(apBuf, "%d%%", apPct);
+
+        auto drawHeartIcon = [&](float cy) {
+            if (s_pBoldHeartTex)
+            {
+                const float heartSz = 27.5f * S;
+                DrawTexturedRect(pDevice, s_pBoldHeartTex, boxX + (boxW - heartSz) * 0.5f, cy - heartSz * 0.5f, heartSz, heartSz, hpFill);
+            }
+            else if (s_pRpgHeartTexture)
+            {
+                const float iconSz = 31.0f * S;
+                DrawTexturedRect(pDevice, s_pRpgHeartTexture, boxX + (boxW - iconSz) * 0.5f, cy - iconSz * 0.5f, iconSz, iconSz, 0xFFFFFFFF);
+            }
+            else
+                DrawVectorHeart(pDevice, boxX + boxW * 0.5f, cy, 9.5f * S, hpFill, 0);
+        };
+
+        auto drawShieldIcon = [&](float cy) {
+            const float iconSz = 26.0f * S;
+            if (s_pRpgShieldTexture)
+                DrawTexturedRect(pDevice, s_pRpgShieldTexture, boxX + (boxW - iconSz) * 0.5f, cy - iconSz * 0.5f, iconSz, iconSz, 0xFFFFFFFF);
+            else
+                DrawVectorShield(pDevice, boxX + (boxW - 16.0f * S) * 0.5f, cy - 9.0f * S, 16.0f * S, 18.0f * S, apFill, 0);
+        };
+
+        if (Config::MergeHpArmour())
+        {
+            const float cy = curY + boxH * 0.5f;
+            const bool hasArmour = Config::MinShowArmour() && (pPed->m_fArmour > 0.0f);
+            const bool showShield = hasArmour && (apRatio >= hpRatio);
+            drawGlassBox(curY, (isGodHp || (hasArmour && isGodAp)) && blipCycle);
+            if (showShield) drawShieldIcon(cy);
+            else            drawHeartIcon(cy);
+
+            if (Config::GetHpArmourBarMode() == 2)
+            {
+                // Mode 2: Single 50/50 Bar (12 segments HP left + 12 segments AP right when armour > 0)
+                if (hasArmour)
+                {
+                    const float wHpL = MeasureTextWidthCached(fMicro, "H P");
+                    const float wHpV = MeasureTextWidthCached(fHp, hpBuf);
+                    const float wApV = MeasureTextWidthCached(fHp, apBuf);
+                    const float wApL = MeasureTextWidthCached(fMicro, "A P");
+                    const float sp = 5.5f * S;
+                    queueText(fMicro, "H P", barStartX,                curY + 5.0f * S, wHpL + 4.0f, 12.0f * S, COL_DIM,   DT_LEFT | DT_VCENTER, SH_MUTED);
+                    queueText(fHp,    hpBuf, barStartX + wHpL + sp,    curY + 2.0f * S, wHpV + 6.0f, 18.0f * S, COL_WHITE, DT_LEFT | DT_VCENTER, SH_PRIMARY);
+                    queueText(fHp,    apBuf, R - wApV - 4.0f,          curY + 2.0f * S, wApV + 4.0f, 18.0f * S, COL_WHITE, DT_RIGHT | DT_VCENTER, SH_PRIMARY);
+                    queueText(fMicro, "A P", R - wApV - sp - wApL - 4.0f, curY + 5.0f * S, wApL + 4.0f, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+                    drawSplitSegmentedBar(curY + 26.5f * S, hpRatio, hpFill, apRatio, apFill);
+                }
+                else
+                {
+                    queueText(fMicro, "H E A L T H", R - 148.0f * S, curY + 5.0f * S, 88.0f * S, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+                    queueText(fHp, hpBuf, R - 56.0f * S, curY + 2.0f * S, 56.0f * S, 18.0f * S, COL_WHITE, DT_RIGHT | DT_VCENTER, SH_PRIMARY);
+                    drawSegmentedBar(curY + 26.5f * S, hpRatio, hpFill);
+                }
+            }
+            else
+            {
+                // Mode 1: Twin Strips (Merged) — AP strip on top, HP strip below (matches RPG Compact)
+                const float wHpL = MeasureTextWidthCached(fMicro, "H P");
+                const float wHpV = MeasureTextWidthCached(fHp, hpBuf);
+                const float wApV = MeasureTextWidthCached(fHp, apBuf);
+                const float wApL = MeasureTextWidthCached(fMicro, "A P");
+                const float sp = 5.5f * S;
+                queueText(fMicro, "H P", barStartX,             curY + 4.0f * S, wHpL + 4.0f, 12.0f * S, COL_DIM,   DT_LEFT | DT_VCENTER, SH_MUTED);
+                queueText(fHp,    hpBuf, barStartX + wHpL + sp, curY + 1.0f * S, wHpV + 6.0f, 17.0f * S, COL_WHITE, DT_LEFT | DT_VCENTER, SH_PRIMARY);
+                queueText(fHp,    apBuf, R - wApV - 4.0f,       curY + 1.0f * S, wApV + 4.0f, 17.0f * S, hasArmour ? COL_WHITE : COL_DIM, DT_RIGHT | DT_VCENTER, hasArmour ? SH_PRIMARY : SH_MUTED);
+                queueText(fMicro, "A P", R - wApV - sp - wApL - 4.0f, curY + 4.0f * S, wApL + 4.0f, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+                drawSegmentedBar(curY + 21.0f * S, hasArmour ? apRatio : 0.0f, apFill, 7.5f);
+                drawSegmentedBar(curY + 32.5f * S, hpRatio, hpFill, 7.5f);
+            }
+            curY += boxH + rowGap;
+        }
+        else
+        {
+            // Mode 0: Separate (2 Rows) — Health row, then Armour row when > 0
+            {
+                const float cy = curY + boxH * 0.5f;
+                drawGlassBox(curY, isGodHp && blipCycle);
+                drawHeartIcon(cy);
+                queueText(fMicro, "H E A L T H", R - 148.0f * S, curY + 5.0f * S, 88.0f * S, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+                queueText(fHp, hpBuf, R - 56.0f * S, curY + 2.0f * S, 56.0f * S, 18.0f * S, COL_WHITE, DT_RIGHT | DT_VCENTER, SH_PRIMARY);
+                drawSegmentedBar(curY + 26.5f * S, hpRatio, hpFill);
+                curY += boxH + rowGap;
+            }
+            if (Config::MinShowArmour() && pPed->m_fArmour > 0.0f)
+            {
+                const float cy = curY + boxH * 0.5f;
+                drawGlassBox(curY, isGodAp && blipCycle);
+                drawShieldIcon(cy);
+                queueText(fMicro, "A R M O U R", R - 148.0f * S, curY + 5.0f * S, 88.0f * S, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+                queueText(fHp, apBuf, R - 56.0f * S, curY + 2.0f * S, 56.0f * S, 18.0f * S, COL_WHITE, DT_RIGHT | DT_VCENTER, SH_PRIMARY);
+                drawSegmentedBar(curY + 26.5f * S, apRatio, apFill);
+                curY += boxH + rowGap;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. ROW 4: OXYGEN (only when submerged)
+    // -------------------------------------------------------------------------
+    {
+        static DWORD s_bLastSubTick = 0;
+        const bool isSub = IsPlayerPedSubmerged(pPed);
+        const DWORD nowT = GetTickCount();
+        if (isSub) s_bLastSubTick = nowT;
+        if (Config::ShowBreath() && (isSub || (nowT - s_bLastSubTick) < 2500u))
+        {
+            const float maxB = GetPlayerMaxBreath();
+            const float rawB = (pPed && pPed->m_pPlayerData) ? pPed->m_pPlayerData->m_fBreath : maxB;
+            const float bRatio = std::clamp(rawB / maxB, 0.0f, 1.0f);
+            if (isSub || bRatio < 0.99f)
+            {
+                const float cy = curY + boxH * 0.5f;
+                DWORD bCol = (bRatio <= 0.20f && ((nowT / 250u) % 2u == 0u)) ? COL_HP_LOW : COL_OXY_FILL;
+                drawGlassBox(curY);
+                const float iconSz = 26.0f * S;
+                if (s_pRpgOxygenTexture)
+                    DrawTexturedRect(pDevice, s_pRpgOxygenTexture, boxX + (boxW - iconSz) * 0.5f, cy - iconSz * 0.5f, iconSz, iconSz, 0xFFFFFFFF);
+                else
+                    DrawVectorOxygen(pDevice, boxX + boxW * 0.5f, cy, 8.0f * S, bCol, 0);
+
+                char oxyBuf[16];
+                sprintf_s(oxyBuf, "%d%%", static_cast<int>(roundf(bRatio * 100.0f)));
+                queueText(fMicro, "O X Y G E N", R - 148.0f * S, curY + 5.0f * S, 88.0f * S, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+                queueText(fHp, oxyBuf, R - 56.0f * S, curY + 2.0f * S, 56.0f * S, 18.0f * S, COL_WHITE, DT_RIGHT | DT_VCENTER, SH_PRIMARY);
+                drawSegmentedBar(curY + 26.5f * S, bRatio, bCol);
+                curY += boxH + rowGap;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. ROW 5: WEAPON & AMMO (only when holding a weapon)
+    // -------------------------------------------------------------------------
+    if (Config::MinShowAmmo() && weaponType > 0)
+    {
+        const float cy = curY + boxH * 0.5f;
+        drawGlassBox(curY);
+        if (pActiveIcon)
+        {
+            const float maxW = 42.0f * S, maxH = 28.0f * S;
+            float dw = maxW, dh = maxH;
+            UINT tw = 0, th = 0;
+            if (GetTextureDimensionsCached(pActiveIcon, tw, th) && th > 0)
+            {
+                const float asp = static_cast<float>(tw) / static_cast<float>(th);
+                if (asp > (maxW / maxH)) { dw = maxW; dh = maxW / asp; }
+                else                     { dh = maxH; dw = maxH * asp; }
+            }
+            DrawTexturedRect(pDevice, pActiveIcon, boxX + (boxW - dw) * 0.5f, cy - dh * 0.5f, dw, dh, 0xFFFFFFFF);
+        }
+        const char* wpName = GetWeaponDisplayName(weaponType);
+        queueText(fMicro, wpName, R - 190.0f * S, curY + 4.0f * S, 190.0f * S, 12.0f * S, COL_DIM, DT_RIGHT | DT_VCENTER, SH_MUTED);
+        if (totalAmmo > 0)
+        {
+            char ammoBuf[32];
+            if (clipAmmo > 0 && totalAmmo > clipAmmo)
+                sprintf_s(ammoBuf, "%u / %u", clipAmmo, totalAmmo - clipAmmo);
+            else
+                sprintf_s(ammoBuf, "%u", totalAmmo);
+            queueText(fCash, ammoBuf, R - 190.0f * S, curY + 15.0f * S, 190.0f * S, 27.0f * S, COL_WHITE, DT_RIGHT | DT_VCENTER, SH_PRIMARY);
+        }
+        curY += boxH + rowGap;
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. ROW 6: WANTED STARS (when wanted > 0)
+    // -------------------------------------------------------------------------
+    if (Config::ShowStars())
+    {
+        const int wanted = GetPlayerWantedLevelSafe(pPed);
+        if (wanted > 0)
+        {
+            const float cy = curY + boxH * 0.5f;
+            drawGlassBox(curY);
+            const float iconSz = 26.0f * S;
+            if (s_pRpgStarTexture)
+                DrawTexturedRect(pDevice, s_pRpgStarTexture, boxX + (boxW - iconSz) * 0.5f, cy - iconSz * 0.5f, iconSz, iconSz, 0xFFFFFFFF);
+            else
+                DrawVectorStar(pDevice, boxX + boxW * 0.5f, cy, 8.5f * S, D3DCOLOR_ARGB(255, 245, 158, 11), 0);
+
+            queueText(fMicro, "W A N T E D", R - 140.0f * S, curY + 5.0f * S, 140.0f * S, 12.0f * S, D3DCOLOR_ARGB(255, 251, 191, 36), DT_RIGHT | DT_VCENTER, 110);
+            const float starSz = 16.0f * S;
+            const float starGap = 4.0f * S;
+            const float totalW = static_cast<float>(wanted) * starSz + static_cast<float>(wanted - 1) * starGap;
+            const float startX = R - totalW;
+            const float sy = curY + 23.0f * S;
+            for (int i = 0; i < wanted; ++i)
+            {
+                const float sx = startX + static_cast<float>(i) * (starSz + starGap);
+                if (s_pRpgStarTexture)
+                {
+                    DrawTexturedRect(pDevice, s_pRpgStarTexture, sx, sy + 1.5f * S, starSz, starSz, D3DCOLOR_ARGB(70, 0, 0, 0));
+                    DrawTexturedRect(pDevice, s_pRpgStarTexture, sx, sy, starSz, starSz, 0xFFFFFFFF);
+                }
+                else
+                    DrawVectorStar(pDevice, sx + starSz * 0.5f, sy + starSz * 0.5f, starSz * 0.45f, D3DCOLOR_ARGB(255, 245, 158, 11), 0);
+            }
+            curY += boxH + rowGap;
+        }
+    }
+
+    // Flush all 24-segment bars in 1 primitive draw call
+    if (!s_segVerts.empty())
+    {
+        Setup2DPrimitiveStates(pDevice);
+        pDevice->SetTexture(0, nullptr);
+        pDevice->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+        pDevice->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+        pDevice->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+        pDevice->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+        pDevice->SetFVF(FVF_HUD2D);
+        pDevice->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(s_segVerts.size() / 3), s_segVerts.data(), sizeof(HudVertex2D));
+    }
+
+    // Flush all queued text with soft CSS-style drop-shadow
+    for (int i = 0; i < textCount; ++i)
+    {
+        const BoldTextCmd& c = textCmds[i];
+        DrawTextWithSoftShadow(c.font, c.text, c.x, c.y, c.w, c.h, c.col, c.shA, c.fmt | DT_SINGLELINE);
+    }
+
+    RenderAdminReportsBadge(pDevice, rightEdge, curY, scale);
+}
+
 void CardHud::RenderAdminReportsBadge(IDirect3DDevice9* pDevice, float rightEdge, float curY, float scale)
 {
     ID3DXFont* pFont = s_pFontSmall ? s_pFontSmall : s_pFontLabel;
@@ -5477,9 +6567,20 @@ void CardHud::Render()
     EnsureFonts(pDevice, vp.Height);
     EnsureFistTextures(pDevice);
     const LARGE_INTEGER tCap0 = PerfLog::Now();
-    IDirect3DStateBlock9* pSB = nullptr;
-    if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &pSB)) || !pSB)
-        return;
+    static IDirect3DDevice9* s_cachedSbDev = nullptr;
+    if (s_pCachedStateBlock && s_cachedSbDev != pDevice)
+    {
+        s_pCachedStateBlock->Release();
+        s_pCachedStateBlock = nullptr;
+        s_cachedSbDev = nullptr;
+    }
+    if (!s_pCachedStateBlock)
+    {
+        if (FAILED(pDevice->CreateStateBlock(D3DSBT_ALL, &s_pCachedStateBlock)) || !s_pCachedStateBlock)
+            return;
+        s_cachedSbDev = pDevice;
+    }
+    s_pCachedStateBlock->Capture();
     // Save camera & projection matrices (D3DSBT_ALL does NOT save transform matrices)
     D3DMATRIX matWorld, matView, matProj;
     pDevice->GetTransform(D3DTS_WORLD, &matWorld);
@@ -5515,6 +6616,10 @@ void CardHud::Render()
     {
         RenderRpgHud(pDevice, pPed, scale, screenW);
     }
+    else if (Config::GetHudStyle() == 4)
+    {
+        RenderDigitalBoldHud(pDevice, pPed, scale, screenW);
+    }
     else
     {
         RenderCardHud(pDevice, pPed, scale, screenW);
@@ -5528,8 +6633,8 @@ void CardHud::Render()
     s_activeRenderDevice = nullptr;
     const LARGE_INTEGER tApp0 = PerfLog::Now();
     // Restore captured D3D9 state
-    pSB->Apply();
-    pSB->Release();
+    if (s_pCachedStateBlock)
+        s_pCachedStateBlock->Apply();
     // Restore World, View, Projection transforms
     pDevice->SetTransform(D3DTS_WORLD, &matWorld);
     pDevice->SetTransform(D3DTS_VIEW, &matView);

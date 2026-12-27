@@ -6,7 +6,7 @@
 #include "Borderless.h"
 #include "Config.h"
 #include "SettingsMenu.h"
-#include "../../tools/shared/ModuriD3D9ResetHook.h"
+#include "../../../shared/ModuriD3D9ResetHook.h"
 
 #include "MinHook.h"
 #include "core/hook.h"

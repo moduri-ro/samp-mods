@@ -1304,6 +1304,19 @@ static void __fastcall Hook_CObject_Render(void* self, void* /*edx*/)
     typedef void(__thiscall* CObjectRenderFn)(void*);
     CObjectRenderFn origFn = reinterpret_cast<CObjectRenderFn>(g_origCObjectRender);
 
+    // Fast path: skip stack zeroing, SEH frame, and RwD3D9GetCurrentD3DDevice for 99.9% of world objects
+    if (!self || !Config::GetHDLightbarTexture() || !IsLikelyUserPtr(self))
+    {
+        origFn(self);
+        return;
+    }
+    const int16_t fastModelId = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(self) + 0x22);
+    if (!IsEmergencyLightModel(fastModelId))
+    {
+        origFn(self);
+        return;
+    }
+
     SavedRasterSlot   saved[16] = {};
     int               savedCount = 0;
     SavedMaterialSlot savedMaterials[8] = {};

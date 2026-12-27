@@ -128,7 +128,7 @@ using RwD3D9RenderCBFn   = void (__cdecl*)(void* repEntry, void* object, uint8_t
 static bool IsLikelyUserPtr(const void* p)
 {
     uintptr_t v = reinterpret_cast<uintptr_t>(p);
-    return (v >= 0x00100000u && v < 0x7FFF0000u);
+    return (v >= 0x00010000u && v < 0xFFFE0000u);
 }
 
 static void Log(const char* fmt, ...)
@@ -758,30 +758,108 @@ static bool TryUpdateAccessoryTexture(RwTexturePartial* tex, bool isOffscreenCam
     return matchedParrot || matchedSanta || matchedTree;
 }
 
+static inline uint8_t GetAccConfigMask()
+{
+    return static_cast<uint8_t>(
+        (Config::GetEnableParrot()   ? 1u : 0u) |
+        (Config::GetEnableSantaHat() ? 2u : 0u) |
+        (Config::GetEnableXmasTree() ? 4u : 0u));
+}
+
+static inline bool CouldBeAccTexFirstChar(char c)
+{
+    return (c == 't' || c == 's' || c == 'S' || c == 'f' || c == 'F');
+}
+
+struct NonAccTexCacheSlot
+{
+    const void* tex;
+    uint32_t    name4;
+    uint8_t     cfgMask;
+};
+
+struct NonAccRepCacheSlot
+{
+    const void* repEntry;
+    uint32_t    serialNumber;
+    int32_t     numMeshes;
+    uint8_t     cfgMask;
+};
+
+constexpr size_t kNonAccTexCacheSize = 1024u;
+constexpr size_t kNonAccRepCacheSize = 2048u;
+static NonAccTexCacheSlot g_nonAccTexCache[kNonAccTexCacheSize] = {};
+static NonAccRepCacheSlot g_nonAccRepCache[kNonAccRepCacheSize] = {};
+
+static inline size_t HashPtr(const void* p, size_t mask)
+{
+    const uintptr_t v = reinterpret_cast<uintptr_t>(p);
+    return ((v >> 4) ^ (v >> 13)) & mask;
+}
+
+static void ClearAccNegativeCaches()
+{
+    memset(g_nonAccTexCache, 0, sizeof(g_nonAccTexCache));
+    memset(g_nonAccRepCache, 0, sizeof(g_nonAccRepCache));
+}
+
 static void TryUpdateRepEntryAccTextures(void* repEntry, bool isOffscreenCam, bool* outIsParrot, bool* outIsSanta)
 {
     if (outIsParrot) *outIsParrot = false;
     if (outIsSanta)  *outIsSanta  = false;
-    if ((!Config::GetEnableParrot() && !Config::GetEnableSantaHat() && !Config::GetEnableXmasTree()) ||
-        !repEntry || !IsLikelyUserPtr(repEntry))
-    {
+    const uint8_t cfgMask = GetAccConfigMask();
+    if (cfgMask == 0 || g_bShuttingDown || !repEntry || !IsLikelyUserPtr(repEntry))
         return;
+
+    const size_t cacheIdx = HashPtr(repEntry, kNonAccRepCacheSize - 1u);
+    NonAccRepCacheSlot& slot = g_nonAccRepCache[cacheIdx];
+    uint8_t* hdr = reinterpret_cast<uint8_t*>(repEntry) + 0x18;
+
+    // Fast path: skip mesh loop & SEH frame for non-accessory map/building geometries
+    if (slot.repEntry == repEntry && slot.cfgMask == cfgMask)
+    {
+        const uint32_t ser = *reinterpret_cast<const uint32_t*>(hdr + 0x00);
+        const int32_t  cnt = *reinterpret_cast<const int32_t*>(hdr + 0x04);
+        if (slot.serialNumber == ser && slot.numMeshes == cnt)
+            return;
     }
 
+    uint32_t serialNumber = 0;
+    int32_t  numMeshes    = 0;
+    bool     matchedAny   = false;
+    bool     validHeader  = false;
+
     __try {
-        uint8_t* hdr = reinterpret_cast<uint8_t*>(repEntry) + 0x18;
-        int32_t numMeshes = *reinterpret_cast<int32_t*>(hdr + 0x04);
+        serialNumber = *reinterpret_cast<const uint32_t*>(hdr + 0x00);
+        numMeshes    = *reinterpret_cast<const int32_t*>(hdr + 0x04);
         if (numMeshes <= 0 || numMeshes > 64)
             return;
+        validHeader = true;
         for (int32_t i = 0; i < numMeshes; ++i)
         {
             uint8_t* inst = hdr + 0x40 + i * 0x24;
             RpMaterialPartial* mat = *reinterpret_cast<RpMaterialPartial**>(inst + 0x08);
-            if (mat && IsLikelyUserPtr(mat) && mat->texture)
-                TryUpdateAccessoryTexture(mat->texture, isOffscreenCam, outIsParrot, outIsSanta);
+            if (mat && IsLikelyUserPtr(mat))
+            {
+                RwTexturePartial* tex = mat->texture;
+                if (tex && IsLikelyUserPtr(tex) && CouldBeAccTexFirstChar(tex->name[0]))
+                {
+                    if (TryUpdateAccessoryTexture(tex, isOffscreenCam, outIsParrot, outIsSanta))
+                        matchedAny = true;
+                }
+            }
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+
+    if (validHeader && !matchedAny)
+    {
+        slot.repEntry     = repEntry;
+        slot.serialNumber = serialNumber;
+        slot.numMeshes    = numMeshes;
+        slot.cfgMask      = cfgMask;
     }
 }
 
@@ -1568,17 +1646,20 @@ static void __cdecl Hook_CFileLoader_LoadAtomicFile(void* stream, uint32_t model
 {
     if (Config::GetEnableParrot() && (modelIndex == 19078u || modelIndex == 19079u))
     {
+        ClearAccNegativeCaches();
         const char* rel = (modelIndex == 19078u) ? "parrot\\TheParrot1.hdpet" : "parrot\\TheParrot2.hdpet";
         if (TryLoadAtomicFromAsset(rel, modelIndex, "HD Parrot DFF"))
             return;
     }
     if (Config::GetEnableSantaHat() && (modelIndex == 19064u || modelIndex == 19065u || modelIndex == 19066u))
     {
+        ClearAccNegativeCaches();
         if (TryLoadAtomicFromAsset("santahat\\SantaHat.hdpet", modelIndex, "HD Santa Hat DFF"))
             return;
     }
     if (Config::GetEnableXmasTree() && modelIndex == 19076u)
     {
+        ClearAccNegativeCaches();
         if (TryLoadAtomicFromAsset("xmastree\\XmasTree1.hdpet", modelIndex, "HD Xmas Tree DFF"))
             return;
     }
@@ -1587,14 +1668,39 @@ static void __cdecl Hook_CFileLoader_LoadAtomicFile(void* stream, uint32_t model
 
 static int __cdecl Hook_RwD3D9SetTexture(void* rwTexture, uint32_t stage)
 {
-    if (rwTexture)
-        TryUpdateAccessoryTexture(reinterpret_cast<RwTexturePartial*>(rwTexture), false, nullptr, nullptr);
+    if (rwTexture && !g_bShuttingDown)
+    {
+        const uint8_t cfgMask = GetAccConfigMask();
+        if (cfgMask != 0 && IsLikelyUserPtr(rwTexture))
+        {
+            auto* tex = reinterpret_cast<RwTexturePartial*>(rwTexture);
+            if (CouldBeAccTexFirstChar(tex->name[0]))
+            {
+                const uint32_t name4 = *reinterpret_cast<const uint32_t*>(tex->name);
+                const size_t idx = HashPtr(tex, kNonAccTexCacheSize - 1u);
+                NonAccTexCacheSlot& slot = g_nonAccTexCache[idx];
+                if (slot.tex != tex || slot.name4 != name4 || slot.cfgMask != cfgMask)
+                {
+                    if (!TryUpdateAccessoryTexture(tex, false, nullptr, nullptr))
+                    {
+                        slot.tex     = tex;
+                        slot.name4   = name4;
+                        slot.cfgMask = cfgMask;
+                    }
+                }
+            }
+        }
+    }
     return reinterpret_cast<RwD3D9SetTextureFn>(g_origRwD3D9SetTexture)(rwTexture, stage);
 }
 
 static RwTexturePartial* __cdecl Hook_RwTextureSetName(RwTexturePartial* tex, const char* name)
 {
+    if (tex)
+        g_nonAccTexCache[HashPtr(tex, kNonAccTexCacheSize - 1u)].tex = nullptr;
     RwTexturePartial* ret = reinterpret_cast<RwTextureSetNameFn>(g_origRwTextureSetName)(tex, name);
+    if (ret && ret != tex)
+        g_nonAccTexCache[HashPtr(ret, kNonAccTexCacheSize - 1u)].tex = nullptr;
     if (name && ((name[0] == 't' && strcmp(name, "tony") == 0) || IsSantaHatTextureName(name) || IsXmasTreeTextureName(name)))
         TryUpdateAccessoryTexture(ret ? ret : tex, false, nullptr, nullptr);
     return ret;
@@ -1604,8 +1710,10 @@ static void InvokeRenderCBWithAcc(void* origCB, void* repEntry, void* object, ui
 {
     bool isParrot = false, isSantaHat = false;
     TryUpdateRepEntryAccTextures(repEntry, false, &isParrot, &isSantaHat);
-    UpdateParrotWingAnimation(repEntry, isParrot, false);
-    UpdateSantaTailAnimation(repEntry, isSantaHat, false);
+    if (isParrot)
+        UpdateParrotWingAnimation(repEntry, true, false);
+    if (isSantaHat)
+        UpdateSantaTailAnimation(repEntry, true, false);
     if (origCB)
         reinterpret_cast<RwD3D9RenderCBFn>(origCB)(repEntry, object, type, flags);
 }
@@ -1686,6 +1794,7 @@ static void __cdecl Hook_RenderEffects()
 
 static void OnDeviceLost()
 {
+    ClearAccNegativeCaches();
     WorldProps::UnloadAllModels();
     SettingsMenu::OnLostDevice();
 }
