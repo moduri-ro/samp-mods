@@ -5,10 +5,10 @@
 #include "MenuIcons.h"
 #include "ModLoaderConfig.h"
 #include "ModuriNav.h"
-#include "../../tools/shared/MenuRows.h"
+#include "../../../shared/MenuRows.h"
 #include "SampUtils.h"
 #include "SeasonArt.h"
-#include "../../tools/shared/EmbeddedInterFont.h"
+#include "../../../shared/EmbeddedInterFont.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -843,9 +843,9 @@ namespace
         const char* face = g_fontRegistered ? "Inter" : "Segoe UI";
         auto mkFont = [&](int h, UINT w, ID3DXFont** out) {
             if (*out) return;
-            D3DXCreateFontA(pDevice, h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
+            D3DXCreateFontA(pDevice, -h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
             if (!*out)
-                D3DXCreateFontA(pDevice, h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", out);
+                D3DXCreateFontA(pDevice, -h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", out);
         };
 
         mkFont(targetMainH, FW_NORMAL, &g_pFont);
@@ -1436,20 +1436,20 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
     if (!g_seasonStateSynced) SyncSeasonStateFromIni();
     EnsureSeasonTextures(dev);
     using Tab=ModuriNav::ModuriTab;
-    const float u=ModuriNav::Scale(width,height);
+    const float u=ModuriNav::WindowScale(width,height);
 
-    const float W=width/u;
-    const float rail=ModuriNav::RailWidth;
-    const float end=(std::min)(740.f,W-18.f);
-    const float left=rail+32, right=end-32, span=right-left;
+    const float origin=ModuriNav::WindowX(width,u)/u, end=origin+900, dy=ModuriNav::WindowY(height,u)/u-24;
     constexpr DWORD red=0xFFFF626B, ink=0xFFF9F8FA, dim=0xFFBEC0CA, line=0x29FFFFFF;
     auto hit=[&](float x,float y,float w,float h){
+        y+=dy;
         return mx>=x*u && mx<(x+w)*u && my>=y*u && my<(y+h)*u;
     };
     auto box=[&](float x,float y,float w,float h,DWORD c){
+        y+=dy;
         DrawUtils::DrawFilledBox(dev,x*u,y*u,w*u,h*u,c);
     };
     auto text=[&](ID3DXFont* font,const char* str,float x,float y,float w,float h,DWORD col,DWORD align=DT_LEFT){
+        y+=dy;
         RECT r={LONG(x*u),LONG(y*u),LONG((x+w)*u),LONG((y+h)*u)};
         if(!font || !str) return;
         auto label=TruncateTextToWidth(font,str,w*u);
@@ -1457,15 +1457,16 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
     };
     ModuriNav::Background(dev,end*u,u);
     if(ModuriNav::Sidebar(dev,g_pFont,g_pSmallFont,Tab::Count,mx,my,click,u,SettingsMenu::Close,true)) return;
+    const float left=origin+ModuriNav::ContentInset()+32, right=end-32, span=right-left;
     {
         const float closeW = 42.f;
         const bool closeHov = hit(end - closeW, 36.f, closeW, 50.f);
-        DrawUtils::DrawIconCross(dev, (end - closeW * 0.5f) * u, 61.f * u, 6.0f * u, 1.8f * u, closeHov ? 0xFFFFFFFF : COL_MUTED);
+        DrawUtils::DrawIconCross(dev, (end - closeW * 0.5f) * u, (dy+61.f) * u, 6.0f * u, 1.8f * u, closeHov ? 0xFFFFFFFF : COL_MUTED);
         if (closeHov && click) { SettingsMenu::Close(); return; }
     }
-    text(g_pTitleFont,"Winter & snow",left,36,span*.48f,50,ink);
+    text(g_pTitleFont,"Winter & snow",origin+78,36,360,50,ink);
     text(g_pSmallFont,g_psSnowSupported?"LIVE PREVIEW":"PROPER SHADERS 12-26+ REQUIRED",
-         left+span*.46f,36,span*.50f-20.f,50,g_psSnowSupported?dim:red,DT_RIGHT);
+         origin+450,36,285,50,g_psSnowSupported?dim:red,DT_RIGHT);
     text(g_pSmallFont,"Choose a season to switch instantly.",left,71,span,31,dim);
     const float card=(span-14)/2;
     for(int i=0;i<2;++i){
@@ -1473,8 +1474,8 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         bool selected=g_winterActive==(i!=0), over=hit(x,110,card,122);
         auto tex=i?g_pWinterTex:g_pSummerTex;
         box(x,110,card,122,0xFF272933);
-        if(tex) DrawUtils::DrawTexturedQuad(dev,tex,x*u,110*u,card*u,122*u,selected||over?0xFFFFFFFF:0xAAEEEEEE);
-        DrawUtils::DrawGradientBoxV(dev,x*u,110*u,card*u,122*u,0x10070810,0xEF070810);
+        if(tex) DrawUtils::DrawTexturedQuad(dev,tex,x*u,(dy+110)*u,card*u,122*u,selected||over?0xFFFFFFFF:0xAAEEEEEE);
+        DrawUtils::DrawGradientBoxV(dev,x*u,(dy+110)*u,card*u,122*u,0x10070810,0xEF070810);
         text(g_pTitleFont,i?"Winter":"Summer",x+16,172,card-110,48,ink);
         if(selected) text(g_pSmallFont,"ACTIVE",x+card-92,172,76,48,ink,DT_RIGHT);
         box(x,229,card,3,selected?red:over?ink:line);
@@ -1495,21 +1496,21 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
     auto setBrightness=trails ? reinterpret_cast<SetBrightness>(GetProcAddress(trails,"Moduri_SetSnowBrightness")) : nullptr;
     if (!g_winterActive)
     {
-        RECT rcEmpty = { LONG(left * u), LONG(262 * u), LONG(right * u), LONG(316 * u) };
+        RECT rcEmpty = { LONG(left * u), LONG((dy+262) * u), LONG(right * u), LONG((dy+316) * u) };
         if (g_pSmallFont)
             ModuriNav::Text(g_pSmallFont, nullptr, "Select Winter to enable falling snow and 3D snow in marked areas.", -1, &rcEmpty, DT_LEFT | DT_TOP | DT_WORDBREAK, dim);
         bottomY = 324.f;
     }
     else
     {
-        rows.section("WINTER EFFECTS",254);
+        rows.section("WINTER EFFECTS",dy+254);
         text(g_pSmallFont,"Proper Shaders",left+span*.5f,254,span*.5f,40,dim,DT_RIGHT);
         auto toggle=[&](float y,const char* name,const char* hint,bool& value){
-            if (!rows.toggle(y,name,hint,value)) return false;
+            if (!rows.toggle(dy+y,name,hint,value,true,62)) return false;
             value=!value;
             return true;
         };
-        if(rows.toggle(292,"Winter textures","Cover roads and rooftops with snow.",g_winterTextures)){
+        if(rows.toggle(dy+292,"Winter textures","Cover roads and rooftops with snow.",g_winterTextures,true,62)){
             if (SetWinterTextures(!g_winterTextures)) {
                 TriggerProperShadersReload();
                 ShowToast("Saved");
@@ -1517,7 +1518,7 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         }
         if(toggle(354,"Falling snow","Show snowflakes while you play.",g_snowfallEnabled)) apply();
         if(toggle(416,"Parked cars","Let snow settle on parked vehicles.",g_parkedCarsSnow)) apply();
-        rows.section("WORLD & INTERFACE",478);
+        rows.section("WORLD & INTERFACE",dy+478);
         if(toggle(522,"Winter HUD & map","Use winter artwork on the HUD, map and minimap.",g_winterHudMap)){
             SaveModManagerSeasonIni(); SyncWinterThemeToMods(g_winterActive && g_winterHudMap); ShowToast("Saved");
         }
@@ -1526,8 +1527,8 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         }
         const bool hasSnowTrails = IsSnowTrailsAvailable();
         bool snowTrailsOn = hasSnowTrails && IsSnowTrailsEnabled();
-        rows.section("SNOWTRAILS",660);
-        if(rows.toggle(704,"Interactive 3D snow","Footprints and tire tracks in marked areas.",snowTrailsOn,hasSnowTrails)){
+        rows.section("SNOWTRAILS",dy+660);
+        if(rows.toggle(dy+704,"Interactive 3D snow","Footprints and tire tracks in marked areas.",snowTrailsOn,hasSnowTrails,62)){
             const bool next = !snowTrailsOn;
             if(SetSnowTrailsEnabled(next)) ShowToast(next ? "3D snow enabled" : "3D snow disabled");
             else ShowToast("Save failed");
@@ -1539,13 +1540,12 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
             const float slot=span/4.f;
             for(int i=0;i<4;++i){
                 const float x=left+i*slot;
-                bool selected=brightness==i,hover=hit(x,808,slot,39);
-                text(g_pFont,presets[i],x,808,slot,37,selected?ink:hover?red:dim,DT_CENTER);
-                box(x+5,845,slot-10,selected?3.f:1.f,selected?red:line);
-                if(hover && click && !selected) ShowToast(setBrightness(i)?"Saved":"Save failed");
+                if(ModuriNav::SettingsRows::choice(dev,g_pSmallFont,presets[i],brightness==i,
+                    (x+2)*u,(dy+808)*u,(slot-4)*u,40*u,mx,my,click,u) && brightness!=i)
+                    ShowToast(setBrightness(i)?"Saved":"Save failed");
             }
         }
-        const float tipY=brightness>=0 ? 870.f : 792.f;
+        const float tipY=brightness>=0 ? 856.f : 784.f;
         const float tipX=left+14, tipW=span-28;
         auto measureTip=[&](const char* key){
             RECT rc{};
@@ -1557,7 +1557,7 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         const float widths[]={measureTip(hints[0]),measureTip(hints[1])};
         const bool stacked=widths[0]+8+measureTip(commands[0])>tipW ||
                            widths[1]+8+measureTip(commands[1])>tipW;
-        const float rowH=stacked ? 44.f : 26.f;
+        const float rowH=stacked ? 41.f : 26.f;
         const float top=stacked ? tipY-16 : tipY;
         box(left,top,span,36+2*rowH,0x0FFFFFFF);
         text(g_pSmallFont,"RECOMMENDATIONS",tipX,top+4,tipW,24,dim);
@@ -1570,7 +1570,7 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         bottomY=top+44+2*rowH;
     }
     const float btnGap = 14.f, btnW = (span - btnGap) * 0.5f, btnH = 50.f;
-    if (DrawSnowyButton(dev, g_pFont, "Reset to Defaults", left * u, bottomY * u, btnW * u, btnH * u, mx, my, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, click, u))
+    if (ModuriNav::FooterReset())
     {
         g_snowfallEnabled    = true;
         g_parkedCarsSnow     = true;
@@ -1582,11 +1582,6 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
         if (g_winterActive && IsGrassModAvailable()) SetGrassModEnabled(false);
         ApplySeasonSettings(g_winterActive, resetBrightness && resetTextures ? "Reset!" : "Save failed");
     }
-    if (DrawSnowyButton(dev, g_pFont, "Close", (left + btnW + btnGap) * u, bottomY * u, btnW * u, btnH * u, mx, my, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, click, u))
-    {
-        SettingsMenu::Close();
-    }
-    text(g_pSmallFont,"Auto-saved to .ini | /winter  /mods",left,bottomY+54,span,28,dim,DT_CENTER);
 }
 
 #include "GraphicsPage.inc"
@@ -1594,20 +1589,18 @@ static void DrawWinterPage(IDirect3DDevice9* dev,float width,float height,float 
 static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float height, float mx, float my, bool down, bool click)
 {
     using Tab = ModuriNav::ModuriTab;
-    const float u = ModuriNav::Scale(width, height);
-    const float W = width / u;
+    const float u = ModuriNav::WindowScale(width, height);
     const float rail = ModuriNav::RailWidth;
-    const float end = (std::min)(740.f, W - 18.f);
-    const float left = rail + 32.f, right = end - 32.f, span = right - left;
-    constexpr DWORD red = 0xFFFF505E, ink = 0xFFF9F8FA, dim = 0xFFBEC0CA, line = 0x29FFFFFF;
+    const float origin=ModuriNav::WindowX(width,u)/u, end=origin+900, dy=ModuriNav::WindowY(height,u)/u-24;
+    const float left=origin+rail+ 32.f, right = end - 32.f, span = right - left;
+    constexpr DWORD ink = 0xFFF9F8FA, dim = 0xFFBEC0CA;
 
     auto hit = [&](float x, float y, float w, float h) {
+        y+=dy;
         return mx >= x * u && mx < (x + w) * u && my >= y * u && my < (y + h) * u;
     };
-    auto box = [&](float x, float y, float w, float h, DWORD c) {
-        DrawUtils::DrawFilledBox(dev, x * u, y * u, w * u, h * u, c);
-    };
     auto text = [&](ID3DXFont* font, const char* str, float x, float y, float w, float h, DWORD col, DWORD align = DT_LEFT) {
+        y+=dy;
         RECT r = { LONG(x * u), LONG(y * u), LONG((x + w) * u), LONG((y + h) * u) };
         if (!font || !str) return;
         ModuriNav::Text(font, nullptr, str, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOCLIP | align, col);
@@ -1620,12 +1613,12 @@ static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float heigh
     {
         const float closeW = 42.f;
         const bool closeHov = hit(end - closeW, 36.f, closeW, 50.f);
-        DrawUtils::DrawIconCross(dev, (end - closeW * 0.5f) * u, 61.f * u, 6.0f * u, 1.8f * u, closeHov ? 0xFFFFFFFF : COL_MUTED);
+        DrawUtils::DrawIconCross(dev, (end - closeW * 0.5f) * u, (dy+61.f) * u, 6.0f * u, 1.8f * u, closeHov ? 0xFFFFFFFF : COL_MUTED);
         if (closeHov && click) { SettingsMenu::Close(); return; }
     }
 
-    text(g_pTitleFont, "Draw distance", left, 36.f, span * 0.55f, 50.f, ink);
-    text(g_pSmallFont, "LIVE PREVIEW", left + span * 0.50f, 36.f, span * 0.50f - 24.f, 50.f, dim, DT_RIGHT);
+    text(g_pTitleFont, "Draw distance", origin+78, 36.f, span * 0.55f, 50.f, ink);
+    text(g_pSmallFont, "LIVE PREVIEW", origin+450, 36.f, 285.f, 50.f, dim, DT_RIGHT);
     text(g_pSmallFont, "Extend trees, palms and distant buildings without restarting.", left, 74.f, span, 30.f, dim);
 
     const ModuriNav::SettingsRows rows{ dev, g_pFont, g_pSmallFont, u, left, right, mx, my, click };
@@ -1637,7 +1630,7 @@ static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float heigh
 
     // Live vector horizon preview (batched into 1 DrawPrimitiveUP call for minimal overhead)
     {
-        const float px = left, py = 112.f, pw = span, ph = 132.f;
+        const float px = left, py = dy+112.f, pw = span, ph = 132.f;
         const float t = static_cast<float>(pct) / 100.0f;
 
         struct TriVtx { float x, y, z, rhw; DWORD col; };
@@ -1749,10 +1742,10 @@ static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float heigh
         const float horizonKm = 1.0f + (pct == 0 ? 0.0f : (t * 2.0f));
         char reachBuf[64];
         snprintf(reachBuf, sizeof(reachBuf), "~%dm trees  |  ~%.1f km horizon", treeMeters, horizonKm);
-        text(g_pSmallFont, reachBuf, px + 12.f, py + ph - 26.f, pw - 24.f, 22.f, 0xDDE8ECF5, DT_RIGHT);
+        text(g_pSmallFont, reachBuf, px + 12.f, py - dy + ph - 26.f, pw - 24.f, 22.f, 0xDDE8ECF5, DT_RIGHT);
     }
 
-    rows.section("VISIBILITY", 258.f);
+    rows.section("VISIBILITY", dy+258.f);
 
     char valBuf[32];
     snprintf(valBuf, sizeof(valBuf), "%d%%", pct);
@@ -1760,7 +1753,7 @@ static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float heigh
     const float prevPos = static_cast<float>(pct) / 100.0f;
     const float newPos = ModuriNav::SettingsRows::slider(
         dev, g_pFont, "Draw distance", valBuf,
-        left * u, 302.f * u, span * u, 62.f * u,
+        left * u, (dy+302.f) * u, span * u, 62.f * u,
         prevPos, mx, my, down && avail, click && avail, g_drawDistSliderActive, 1, 0);
 
     if (avail && fabsf(newPos - prevPos) > 0.001f)
@@ -1783,10 +1776,8 @@ static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float heigh
     {
         const float x = left + i * slotW;
         const bool selected = (pct == presetVals[i]);
-        const bool over = avail && hit(x, 408.f, slotW, 40.f);
-        text(g_pFont, presetLabels[i], x, 408.f, slotW, 38.f, selected ? ink : (over ? red : dim), DT_CENTER);
-        box(x + 4.f, 446.f, slotW - 8.f, selected ? 3.f : 1.f, selected ? red : line);
-        if (over && click && !selected)
+        if (ModuriNav::SettingsRows::choice(dev,g_pSmallFont,presetLabels[i],selected,
+                (x+2)*u,(dy+408)*u,(slotW-4)*u,40*u,avail?mx:-1.f,my,click&&avail,u) && !selected)
         {
             if (SetDrawDistancePercent(presetVals[i]))
             {
@@ -1827,7 +1818,7 @@ static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float heigh
         impactBor   = D3DCOLOR_ARGB(195, 239, 68, 68);
     }
 
-    const float cardY = 472.f;
+    const float cardY = dy+472.f;
     const float cardH = 82.f;
     DrawUtils::DrawRoundedRect(dev, left * u, cardY * u, span * u, cardH * u, 4.0f * u, impactBg);
     DrawUtils::DrawRoundedBorder(dev, left * u, cardY * u, span * u, cardH * u, 4.0f * u, 1.0f * u, impactBor);
@@ -1846,16 +1837,11 @@ static void DrawDrawDistancePage(IDirect3DDevice9* dev, float width, float heigh
     // Bottom 2-column action row
     const float bottomY = 578.f;
     const float btnGap = 14.f, btnW = (span - btnGap) * 0.5f, btnH = 50.f;
-    if (DrawSnowyButton(dev, g_pFont, "Reset to Defaults", left * u, bottomY * u, btnW * u, btnH * u, mx, my, down, click, u))
+    if (ModuriNav::FooterReset())
     {
         if (avail) SetDrawDistancePercent(10);
         ShowToast("Reset!");
     }
-    if (DrawSnowyButton(dev, g_pFont, "Close", (left + btnW + btnGap) * u, bottomY * u, btnW * u, btnH * u, mx, my, down, click, u))
-    {
-        SettingsMenu::Close();
-    }
-    text(g_pSmallFont, "Auto-saved to .ini | /dd  /mods", left, bottomY + 54.f, span, 28.f, dim, DT_CENTER);
 }
 
 // Other plugins draw independently. Restore chat when the last sidebar stops drawing.
@@ -1865,7 +1851,7 @@ extern "C" __declspec(dllexport) void __cdecl Moduri_MenuVisible()
     otherSidebarVisible = true;
     if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
         g_suppressEscUntilTick = lastSidebarFrame + 350;
-    SampUtils::SetMenuChatHidden(true);
+
 }
 
 extern "C" __declspec(dllexport) bool __cdecl Moduri_ShouldSuppressEscPause()
@@ -1878,7 +1864,10 @@ void SettingsMenu::Render()
     Process();
     if (otherSidebarVisible && GetTickCount() - lastSidebarFrame > 100) {
         otherSidebarVisible = false;
-        if (!g_isOpen) SampUtils::SetMenuChatHidden(false);
+        if (!g_isOpen) {
+            SampUtils::SetMenuChatHidden(false);
+            ModuriNav::SetNameTagsHidden(false);
+        }
     }
     if (!g_isOpen)
         return;
@@ -1897,9 +1886,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     pDevice->GetViewport(&vp);
     const float screenW = static_cast<float>(vp.Width);
     const float screenH = static_cast<float>(vp.Height);
-    const float uiScale = ModuriNav::Scale(screenW,screenH);
+    const float uiScale = ModuriNav::WindowScale(screenW,screenH);
 
-    SampUtils::SetMenuChatHidden(true);
+
     EnsureFonts(pDevice, uiScale);
 
     if (g_pMenuSB && g_menuSbDev != pDevice)
@@ -1993,6 +1982,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         DrawUtils::DrawCursor(pDevice, mouseX, mouseY, uiScale);
 
     };
+    g_dragging = ModuriNav::TrackWindow(screenW,screenH,uiScale,mouseX,mouseY,lmbDown,lmbClicked);
     if(g_winterView){
         DrawWinterPage(pDevice,screenW,screenH,mouseX,mouseY,lmbClicked);
         if(!g_isOpen) SampUtils::SetMenuChatHidden(false);
@@ -2077,23 +2067,8 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     }
 
     const float closeAreaW = 42.0f * uiScale;
-    const bool inTitleBar = (mouseX >= g_winPosX && mouseX <= g_winPosX + winW - closeAreaW &&
-                             mouseY >= g_winPosY && mouseY <= g_winPosY + titleH);
-
-    if (lmbClicked && inTitleBar && s_resizingEdge == 0)
-    {
-        g_dragging = false;
-        g_dragOffX = mouseX - g_winPosX;
-        g_dragOffY = mouseY - g_winPosY;
-    }
-    if (lmbReleased) g_dragging = false;
-    if (g_dragging && lmbDown)
-    {
-        g_winPosX = mouseX - g_dragOffX;
-        g_winPosY = mouseY - g_dragOffY;
-    }
-    g_winPosX = 0.f;
-    g_winPosY = (std::max)(0.f,(std::min)(38.f*uiScale,screenH-winH));
+    g_winPosX = ModuriNav::WindowX(screenW,uiScale);
+    g_winPosY = ModuriNav::WindowY(screenH,uiScale)+13*uiScale;
 
     const float winX = g_winPosX;
     const float winY = g_winPosY;
@@ -2107,7 +2082,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     // Header Title
     RECT rcTitle = {
-        static_cast<LONG>(winX + 326.0f * uiScale),
+        static_cast<LONG>(winX + 78.0f * uiScale),
         static_cast<LONG>(winY),
         static_cast<LONG>(winX + winW - closeAreaW),
         static_cast<LONG>(winY + titleH)
@@ -2118,7 +2093,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             ? "Low FPS? - Performance Helper"
             : (g_winterView
                 ? "Season Switcher - Summer / Winter"
-                : (g_fixesView ? "Settings - Fixes & Anti-AFK" : "Settings - Mod Commands"));
+                : (g_fixesView ? "Fixes & Anti-AFK" : "Mod Commands"));
         const DWORD hdrCol = g_lowFpsView ? COL_RED : (g_winterView ? (g_winterActive ? COL_ICE : COL_AMBER) : COL_TEXT);
         ModuriNav::Text(g_pTitleFont,nullptr, hdrTitle, -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, hdrCol);
     }
@@ -2153,14 +2128,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     if (g_pSmallFont)
     {
         RECT rcCol1Cap = { static_cast<LONG>(col1X + 2.0f * uiScale), static_cast<LONG>(secLabelY), static_cast<LONG>(col1X + colW), static_cast<LONG>(secLabelY + 18.0f * uiScale) };
-        RECT rcCol2Cap = { static_cast<LONG>(col2X + 2.0f * uiScale), static_cast<LONG>(secLabelY), static_cast<LONG>(col2X + colW), static_cast<LONG>(secLabelY + 18.0f * uiScale) };
         if (g_lowFpsView)
         {
             ModuriNav::Text(g_pSmallFont,nullptr, "PERFORMANCE BOOST", -1, &rcCol1Cap, DT_LEFT | DT_VCENTER | DT_SINGLELINE, COL_RED);
-        }
-        else if (!g_fixesView)
-        {
-            ModuriNav::Text(g_pSmallFont,nullptr, "HOTKEYS", -1, &rcCol1Cap, DT_LEFT | DT_VCENTER | DT_SINGLELINE, COL_MUTED);
         }
     }
 
@@ -2343,13 +2313,6 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             ShowToast(changedRestart ? "Reset - Restart game" : "Reset!");
         }
 
-        if (DrawSnowyButton(pDevice, g_pFont, "Close", col2X, actionY, colW, btnH,
-                            mouseX, mouseY, uiDown, uiClicked, uiScale))
-        {
-            Close();
-            cleanupAndExit();
-            return;
-        }
     }
     else if (g_fixesView)
     {
@@ -2416,7 +2379,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         }
         y += rows.Height;
 
-        y += 20;
+        y += 26;
         rows.section("SAMP FIXES",y);
         y += 42;
         const bool hasSf = !sampFixIni.empty();
@@ -2499,7 +2462,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     else
     {
         // =====================================================================
-        // Stacked full-width layout: Hotkeys -> Chat Commands -> Open Mod Settings
+        // Two-tab layout: Tab 0 = Hotkeys & chat, Tab 1 = Mod commands
         // =====================================================================
         constexpr DWORD COL_LINE_SUB = D3DCOLOR_ARGB(255, 30, 30, 40);
         constexpr DWORD COL_ROW_HOV  = D3DCOLOR_ARGB(255, 16, 16, 26);
@@ -2507,9 +2470,28 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         constexpr DWORD COL_KEY_BG   = D3DCOLOR_ARGB(255, 24, 25, 36);
         constexpr DWORD COL_KEY_BOR  = D3DCOLOR_ARGB(255, 48, 50, 68);
 
-        const float rowH1 = 46.0f * uiScale;
-        const float cmdColW = 112.0f * uiScale;
-        float c1y = rowsTopY;
+        static int s_cmdTab = 0;
+        const char* cmdTabs[] = { "Hotkeys & chat", "Mod commands" };
+        ModuriNav::SettingsRows::scale = uiScale;
+        ModuriNav::SettingsRows::pageCaption = g_pSmallFont;
+        s_cmdTab = ModuriNav::SettingsRows::tabStrip(
+            pDevice, g_pFont, rightX, secLabelY, rightAreaW,
+            cmdTabs, 2, s_cmdTab, mouseX, mouseY, uiClicked, uiScale);
+
+        const float pageTop = secLabelY + 78.0f * uiScale;
+        const float rowH1 = 56.0f * uiScale;
+        const float cmdColW = 152.0f * uiScale;
+
+        if (s_cmdTab == 0)
+        {
+        float c1y = pageTop;
+
+        if (g_pSmallFont)
+        {
+            RECT rcHkCap = { static_cast<LONG>(rightX + 4.0f * uiScale), static_cast<LONG>(c1y), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(c1y + 18.0f * uiScale) };
+            ModuriNav::Text(g_pSmallFont,nullptr, "HOTKEYS", -1, &rcHkCap, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+        }
+        c1y += 24.0f * uiScale;
 
         auto drawKeycap = [&](float kx, float ky, const char* label) -> float {
             ID3DXFont* kFont = g_pFont ? g_pFont : g_pSmallFont;
@@ -2520,7 +2502,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 ModuriNav::Text(kFont,nullptr, label, -1, &rcCalc, DT_CALCRECT | DT_SINGLELINE, 0);
                 kw = (std::max)(26.0f * uiScale, static_cast<float>(rcCalc.right - rcCalc.left) + 14.0f * uiScale);
             }
-            const float kh = 24.0f * uiScale;
+            const float kh = 32.0f * uiScale;
             DrawUtils::DrawRoundedRect(pDevice, kx, ky, kw, kh, 3.0f * uiScale, COL_KEY_BG);
             DrawUtils::DrawRoundedBorder(pDevice, kx, ky, kw, kh, 3.0f * uiScale, 1.0f * uiScale, COL_KEY_BOR);
             if (kFont)
@@ -2554,7 +2536,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             if (i > 0)
                 DrawUtils::DrawFilledBox(pDevice, rightX + 4.0f * uiScale, c1y, rightAreaW - 8.0f * uiScale, 1.0f, COL_LINE_SUB);
 
-            const float ky = c1y + (rowH1 - 24.0f * uiScale) * 0.5f;
+            const float ky = c1y + (rowH1 - 32.0f * uiScale) * 0.5f;
             float kx = rightX + 6.0f * uiScale;
             float w1 = drawKeycap(kx, ky, h.k1);
             if (h.k2)
@@ -2566,29 +2548,28 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 const float tx = rightX + cmdColW;
                 const float tw = (std::max)(40.0f * uiScale, rightX + rightAreaW - tx - 8.0f * uiScale);
                 std::string fitTitle = TruncateTextToWidth(titleFont, h.title, tw);
-                RECT rcT = { static_cast<LONG>(tx), static_cast<LONG>(c1y + 3.0f * uiScale), static_cast<LONG>(tx + tw), static_cast<LONG>(c1y + 23.0f * uiScale) };
+                RECT rcT = { static_cast<LONG>(tx), static_cast<LONG>(c1y + 5.0f * uiScale), static_cast<LONG>(tx + tw), static_cast<LONG>(c1y + 26.0f * uiScale) };
                 ModuriNav::Text(titleFont,nullptr, fitTitle.c_str(), -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
                 if (g_pSmallFont)
                 {
                     std::string fitSub = TruncateTextToWidth(g_pSmallFont, h.sub, tw);
-                    RECT rcS = { static_cast<LONG>(tx), static_cast<LONG>(c1y + 24.0f * uiScale), static_cast<LONG>(tx + tw), static_cast<LONG>(c1y + 44.0f * uiScale) };
+                    RECT rcS = { static_cast<LONG>(tx), static_cast<LONG>(c1y + 27.0f * uiScale), static_cast<LONG>(tx + tw), static_cast<LONG>(c1y + 48.0f * uiScale) };
                     ModuriNav::Text(g_pSmallFont,nullptr, fitSub.c_str(), -1, &rcS, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
                 }
             }
-
 
             c1y += rowH1;
         }
 
         // Sub-caption: CHAT COMMANDS
-        c1y += 10.0f * uiScale;
+        c1y += 22.0f * uiScale;
         if (g_pSmallFont)
         {
             RECT rcSubCap = { static_cast<LONG>(rightX + 4.0f * uiScale), static_cast<LONG>(c1y), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(c1y + 18.0f * uiScale) };
             ModuriNav::Text(g_pSmallFont,nullptr, "CHAT COMMANDS", -1, &rcSubCap, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
         }
-        c1y += 20.0f * uiScale;
+        c1y += 24.0f * uiScale;
 
         struct ChatCmdEntry { const char* cmd; const char* arg; const char* title; const char* sub; bool openSnow; };
         const ChatCmdEntry chatCmds[] = {
@@ -2609,7 +2590,6 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             ID3DXFont* titleFont = g_pFont ? g_pFont : g_pSmallFont;
             if (titleFont)
             {
-                // Draw command in soft purple + optional muted arg (no heavy box)
                 RECT rcCmd = { static_cast<LONG>(rightX + 6.0f * uiScale), static_cast<LONG>(c1y), static_cast<LONG>(rightX + cmdColW - 4.0f * uiScale), static_cast<LONG>(c1y + rowH1) };
                 ModuriNav::Text(titleFont,nullptr, c.cmd, -1, &rcCmd, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, c.openSnow ? COL_ICE : COL_CMD_TXT);
 
@@ -2625,13 +2605,13 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 const float tx = rightX + cmdColW;
                 const float tw = (std::max)(40.0f * uiScale, rightX + rightAreaW - tx - 8.0f * uiScale);
                 std::string fitTitle = TruncateTextToWidth(titleFont, c.title, tw);
-                RECT rcT = { static_cast<LONG>(tx), static_cast<LONG>(c1y + 3.0f * uiScale), static_cast<LONG>(tx + tw), static_cast<LONG>(c1y + 23.0f * uiScale) };
+                RECT rcT = { static_cast<LONG>(tx), static_cast<LONG>(c1y + 5.0f * uiScale), static_cast<LONG>(tx + tw), static_cast<LONG>(c1y + 26.0f * uiScale) };
                 ModuriNav::Text(titleFont,nullptr, fitTitle.c_str(), -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
                 if (g_pSmallFont)
                 {
                     std::string fitSub = TruncateTextToWidth(g_pSmallFont, c.sub, tw);
-                    RECT rcS = { static_cast<LONG>(tx), static_cast<LONG>(c1y + 24.0f * uiScale), static_cast<LONG>(tx + tw), static_cast<LONG>(c1y + 44.0f * uiScale) };
+                    RECT rcS = { static_cast<LONG>(tx), static_cast<LONG>(c1y + 27.0f * uiScale), static_cast<LONG>(tx + tw), static_cast<LONG>(c1y + 48.0f * uiScale) };
                     ModuriNav::Text(g_pSmallFont,nullptr, fitSub.c_str(), -1, &rcS, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
                 }
             }
@@ -2653,22 +2633,30 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             c1y += rowH1;
         }
 
-        // =====================================================================
-        // Bottom section: Open Mod Settings (3-col grid across full rightAreaW)
-        // =====================================================================
-        c1y += 12.0f * uiScale;
         if (g_pSmallFont)
         {
-            RECT rcModCap = { static_cast<LONG>(rightX + 4.0f * uiScale), static_cast<LONG>(c1y), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(c1y + 18.0f * uiScale) };
+            RECT rcHint = { static_cast<LONG>(rightX + 4.0f * uiScale), static_cast<LONG>(c1y + 18.0f * uiScale), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(c1y + 40.0f * uiScale) };
+            ModuriNav::Text(g_pSmallFont,nullptr, "Click a command to copy it or open its settings.", -1, &rcHint, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+        }
+        }
+        else
+        {
+        // =====================================================================
+        // Tab 1: Mod commands (Open Mod Settings 2-col grid + quick panels)
+        // =====================================================================
+        float c2y = pageTop;
+        if (g_pSmallFont)
+        {
+            RECT rcModCap = { static_cast<LONG>(rightX + 4.0f * uiScale), static_cast<LONG>(c2y), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(c2y + 18.0f * uiScale) };
             ModuriNav::Text(g_pSmallFont,nullptr, "OPEN MOD SETTINGS", -1, &rcModCap, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
         }
-        c1y += 20.0f * uiScale;
+        c2y += 24.0f * uiScale;
 
         struct ModShortcut { const char* cmd; const char* label; ModuriNav::ModuriTab tab; const char* dynId; };
         const ModShortcut shortcuts[] = {
             { "/hudmod",       "Card HUD",        ModuriNav::ModuriTab::Hud,            nullptr },
             { "/modminimap",   "Minimap (3D)",    ModuriNav::ModuriTab::Minimap,        nullptr },
-            { "/modspeedo",     "Speedometer",     ModuriNav::ModuriTab::Speedo,         nullptr },
+            { "/modspeedo",    "Speedometer",     ModuriNav::ModuriTab::Speedo,         nullptr },
             { "/modmap",       "Map (M)",         ModuriNav::ModuriTab::Map,            nullptr },
             { "/modtab",       "Scoreboard",      ModuriNav::ModuriTab::ModManager,     "scoreboard" },
             { "/moddialogs",   "Dialogs",         ModuriNav::ModuriTab::Dialogs,        nullptr },
@@ -2693,14 +2681,13 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             return nullptr;
         };
 
-        const float cellGap = 8.0f * uiScale;
-        const float cellW = (rightAreaW - cellGap * 2.0f) / 3.0f;
-        const float modRowH = 46.0f * uiScale;
-        float c2y = c1y;
+        const float cellGap = 10.0f * uiScale;
+        const float cellW = (rightAreaW - cellGap) / 2.0f;
+        const float modRowH = 58.0f * uiScale;
 
-        for (int i = 0; i < numShortcuts; i += 3)
+        for (int i = 0; i < numShortcuts; i += 2)
         {
-            for (int col = 0; col < 3 && (i + col) < numShortcuts; ++col)
+            for (int col = 0; col < 2 && (i + col) < numShortcuts; ++col)
             {
                 const auto& sc = shortcuts[i + col];
                 const float cx = rightX + static_cast<float>(col) * (cellW + cellGap);
@@ -2716,14 +2703,14 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 ID3DXFont* cmdFont = g_pFont ? g_pFont : g_pSmallFont;
                 if (cmdFont)
                 {
-                    const float innerW = cellW - 10.0f * uiScale;
-                    RECT rcCmd = { static_cast<LONG>(cx + 5.0f * uiScale), static_cast<LONG>(c2y + 2.0f * uiScale), static_cast<LONG>(cx + cellW - 5.0f * uiScale), static_cast<LONG>(c2y + 22.0f * uiScale) };
+                    const float innerW = cellW - 12.0f * uiScale;
+                    RECT rcCmd = { static_cast<LONG>(cx + 6.0f * uiScale), static_cast<LONG>(c2y + 5.0f * uiScale), static_cast<LONG>(cx + cellW - 6.0f * uiScale), static_cast<LONG>(c2y + 27.0f * uiScale) };
                     ModuriNav::Text(cmdFont,nullptr, sc.cmd, -1, &rcCmd, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, avail ? COL_CMD_TXT : COL_MUTED);
 
                     if (g_pSmallFont)
                     {
                         std::string fitLbl = TruncateTextToWidth(g_pSmallFont, sc.label, innerW);
-                        RECT rcLbl = { static_cast<LONG>(cx + 5.0f * uiScale), static_cast<LONG>(c2y + 22.0f * uiScale), static_cast<LONG>(cx + cellW - 5.0f * uiScale), static_cast<LONG>(c2y + modRowH - 1.0f) };
+                        RECT rcLbl = { static_cast<LONG>(cx + 6.0f * uiScale), static_cast<LONG>(c2y + 28.0f * uiScale), static_cast<LONG>(cx + cellW - 6.0f * uiScale), static_cast<LONG>(c2y + modRowH - 3.0f * uiScale) };
                         ModuriNav::Text(g_pSmallFont,nullptr, fitLbl.c_str(), -1, &rcLbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, avail ? COL_TEXT2 : D3DCOLOR_ARGB(140, 154, 154, 176));
                     }
                 }
@@ -2743,41 +2730,38 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             c2y += modRowH;
         }
 
-        // Bottom Action Row for Commands view: 3 equal buttons across full rightAreaW
-        const float cmdsActionY = (std::max)(actionY, c2y + 8.0f * uiScale);
-        const float btnGap3 = 10.0f * uiScale;
-        const float thirdW = (rightAreaW - 2.0f * btnGap3) / 3.0f;
-        if (DrawSnowyButton(pDevice, g_pSmallFont ? g_pSmallFont : g_pFont, "Fixes & Anti-AFK", rightX, cmdsActionY, thirdW, btnH,
-                            mouseX, mouseY, uiDown, uiClicked, uiScale))
+        // Quick jump buttons neatly spaced below the grid, clear of the footer
+        const float cmdsActionY = c2y + 26.0f * uiScale;
+        const float btnGap3 = 12.0f * uiScale;
+        const float halfW = (rightAreaW - btnGap3) / 2.0f;
+        const float quickBtnH = 46.0f * uiScale;
+        if (ModuriNav::SettingsRows::choice(pDevice, g_pFont, "Fixes & Anti-AFK", false,
+                rightX, cmdsActionY, halfW, quickBtnH, mouseX, mouseY, uiClicked, uiScale))
         {
             g_fixesView = true;
             g_lowFpsView = false;
         }
-        if (DrawSnowyButton(pDevice, g_pSmallFont ? g_pSmallFont : g_pFont, "Performance / FPS", rightX + thirdW + btnGap3, cmdsActionY, thirdW, btnH,
-                            mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (ModuriNav::SettingsRows::choice(pDevice, g_pFont, "Performance / FPS", false,
+                rightX + halfW + btnGap3, cmdsActionY, halfW, quickBtnH, mouseX, mouseY, uiClicked, uiScale))
         {
             g_lowFpsView = true;
             g_fixesView = false;
             g_fpsOnOpen = g_currentFps;
         }
 
-        if (DrawSnowyButton(pDevice, g_pFont, "Close", rightX + 2.0f * (thirdW + btnGap3), cmdsActionY, thirdW, btnH,
-                            mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (g_pSmallFont)
         {
-            Close();
-            cleanupAndExit();
-            return;
+            RECT rcHint = { static_cast<LONG>(rightX + 4.0f * uiScale), static_cast<LONG>(cmdsActionY + quickBtnH + 18.0f * uiScale), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(cmdsActionY + quickBtnH + 40.0f * uiScale) };
+            ModuriNav::Text(g_pSmallFont,nullptr, "Click any command to open its settings page.", -1, &rcHint, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+        }
         }
     }
 
-    const float footY = winY + winH - 28.0f * uiScale;
-    RECT rcFoot = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * uiScale) };
-    if (g_pSmallFont && !g_fixesView)
+    if (g_pSmallFont && g_winterView)
     {
-        const char* footTxt = g_winterView
-            ? "Applies live via Proper Shaders (no restart) | /snow  /mods"
-            : "/sett, /setw and /recon copy to clipboard. /snow and mod links open settings.";
-        ModuriNav::Text(g_pSmallFont,nullptr, footTxt, -1, &rcFoot, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+        const float footY = winY + winH - 28.0f * uiScale;
+        RECT rcFoot = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * uiScale) };
+        ModuriNav::Text(g_pSmallFont,nullptr, "Applies live via Proper Shaders (no restart) | /snow  /mods", -1, &rcFoot, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
     }
 
     ModuriNav::DrawResizeGripAndTooltip(pDevice, g_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * uiScale, hoveredRailTipCy, uiScale);

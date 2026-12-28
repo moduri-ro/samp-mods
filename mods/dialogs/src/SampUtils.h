@@ -1,6 +1,23 @@
 #pragma once
 #include <windows.h>
 #include <cstdint>
+#include <string>
+
+struct ActiveDialogSignature
+{
+    int id = -1;
+    int style = 0;
+    uintptr_t textPtr = 0;
+    size_t textLen = 0;
+    uint64_t contentHash = 0;
+
+    bool operator==(const ActiveDialogSignature& o) const
+    {
+        return id == o.id && style == o.style && textPtr == o.textPtr &&
+               textLen == o.textLen && contentHash == o.contentHash;
+    }
+    bool operator!=(const ActiveDialogSignature& o) const { return !(*this == o); }
+};
 
 enum class SampVersion
 {
@@ -46,4 +63,10 @@ public:
     // Sync modified editbox/listbox values back into SA-MP's internal CDXUT controls before CDialog::Close
     static bool SetEditboxText(void* pDialog, const char* ansiText);
     static bool SetListboxSelectedIndex(void* pDialog, int index);
+
+    // Fallback CDialog memory inspection (handles SA-MP Addon / samp.asi when CDialog::Show is bypassed)
+    static bool ReadActiveDialogSignature(void* pDialog, ActiveDialogSignature& outSig);
+    static bool ReadActiveDialogInfo(void* pDialog, int& outId, int& outStyle,
+                                     std::string& outCaption, std::string& outText,
+                                     std::string& outButton1, std::string& outButton2);
 };

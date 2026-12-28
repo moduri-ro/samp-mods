@@ -7,6 +7,7 @@
 #include "CPad.h"
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 #include <vector>
 #include <safetyhook.hpp>
 #include <windows.h>
@@ -16,6 +17,21 @@ namespace
     HWND g_hWnd = nullptr;
     WNDPROC g_origWndProc = nullptr;
     bool g_dialogHooksInstalled = false;
+    bool g_sharedEvents = false;
+    unsigned g_traceRemaining = 0;
+    std::string g_tracePath;
+
+    void Trace(const char* event)
+    {
+        if (!g_traceRemaining) return;
+        --g_traceRemaining;
+        FILE* file = nullptr;
+        if (fopen_s(&file, g_tracePath.c_str(), "a") == 0)
+        {
+            fprintf(file, "%lu pid=%lu %s\n", GetTickCount(), GetCurrentProcessId(), event);
+            fclose(file);
+        }
+    }
     int g_framesAfterSamp = 0;
     bool g_settingsRenderedBeforePresent = false;
     bool g_fallbackRenderInScene = false;
@@ -28,12 +44,68 @@ namespace
     uintptr_t g_hookedAddrDraw  = 0;
     uintptr_t g_hookedAddrShow  = 0;
     uintptr_t g_hookedAddrClose = 0;
+    uint8_t   g_expectedDrawBytes[5] = {};
     uint8_t   g_expectedShowBytes[5] = {};
     DWORD     g_lastHookIntegrityCheckTick = 0;
 
+    bool g_hasSyncedSig = false;
+    ActiveDialogSignature g_lastSyncedSig{};
+
+    void RecordSyncedDialog(void* pThis)
+    {
+        ActiveDialogSignature sig{};
+        if (SampUtils::ReadActiveDialogSignature(pThis, sig))
+        {
+            g_lastSyncedSig = sig;
+            g_hasSyncedSig = true;
+        }
+        else
+        {
+            g_hasSyncedSig = false;
+        }
+    }
+
+    void SyncDialogFromMemory(void* pThis)
+    {
+        if (!Config::GetEnabled() || !pThis)
+            return;
+
+        ActiveDialogSignature sig{};
+        if (!SampUtils::ReadActiveDialogSignature(pThis, sig))
+        {
+            if (g_hasSyncedSig || DialogRenderer::HasActiveDialog())
+            {
+                g_hasSyncedSig = false;
+                DialogRenderer::OnDialogHide();
+            }
+            return;
+        }
+
+        if (g_hasSyncedSig && DialogRenderer::HasActiveDialog() && sig == g_lastSyncedSig)
+            return;
+
+        int id = -1, style = 0;
+        std::string caption, text, btn1, btn2;
+        if (SampUtils::ReadActiveDialogInfo(pThis, id, style, caption, text, btn1, btn2))
+        {
+            g_lastSyncedSig = sig;
+            g_hasSyncedSig = true;
+            Trace("show fallback");
+            DialogRenderer::OnDialogShow(pThis, id, style, caption.c_str(), text.c_str(), btn1.c_str(), btn2.c_str());
+        }
+    }
+
     void __fastcall Hooked_CDialog_Draw(void* pThis, void* /*edx*/)
     {
-        if (DialogRenderer::ShouldSuppressStockDialog())
+        SyncDialogFromMemory(pThis);
+        const bool custom = DialogRenderer::ShouldSuppressStockDialog();
+        static int lastDraw = -1;
+        if (g_traceRemaining && lastDraw != int(custom))
+        {
+            lastDraw = int(custom);
+            Trace(custom ? "draw custom" : "draw stock");
+        }
+        if (custom)
         {
             if (g_fallbackRenderInScene)
                 return;
@@ -84,12 +156,15 @@ namespace
         if (g_hookDialogShow)
             g_hookDialogShow.thiscall<void>(pThis, id, style, szCaption, szText, szButton1, szButton2, bServerside);
 
+        Trace("show direct");
         DialogRenderer::OnDialogShow(pThis, id, style, szCaption, szText, szButton1, szButton2);
+        RecordSyncedDialog(pThis);
         s_inShow = false;
     }
 
     void __fastcall Hooked_CDialog_Close(void* pThis, void* /*edx*/, char button)
     {
+        g_hasSyncedSig = false;
         DialogRenderer::OnDialogClose(pThis, button);
         if (g_hookDialogClose)
             g_hookDialogClose.thiscall<void>(pThis, button);
@@ -97,6 +172,7 @@ namespace
 
     void __fastcall Hooked_CDialog_Hide(void* pThis, void* /*edx*/)
     {
+        g_hasSyncedSig = false;
         DialogRenderer::OnDialogHide();
         if (g_hookDialogHide)
             g_hookDialogHide.thiscall<void>(pThis);
@@ -106,6 +182,8 @@ namespace
     {
         if (g_hookDialogClose)
             g_hookDialogClose.thiscall<void>(pDialog, button);
+        else if (const uintptr_t addr = SampUtils::GetDialogCloseAddr())
+            reinterpret_cast<void(__thiscall*)(void*, char)>(addr)(pDialog, button);
     }
 
     LRESULT CALLBACK Hooked_WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -188,23 +266,26 @@ namespace
 
         if (g_dialogHooksInstalled)
         {
-            // Self-heal check (every 500ms): ONLY re-chain if SA-MP Addon (samp.asi) overwrote
-            // CDialog::Show's first 5 bytes with its own raw JMP. Never re-chain over other
-            // safetyhook plugins (e.g. AutoLogin.asi), which already chain cleanly into us!
+            // Self-heal check (every 500ms): re-chain if SA-MP Addon (samp.asi) overwrote
+            // CDialog::Draw or CDialog::Show with its own raw JMP.
             const DWORD now = GetTickCount();
-            if (g_hookedAddrShow && (now - g_lastHookIntegrityCheckTick) >= 500)
+            if ((now - g_lastHookIntegrityCheckTick) >= 500)
             {
                 g_lastHookIntegrityCheckTick = now;
-                uint8_t curBytes[5] = {};
-                if (SafeRead5Bytes(g_hookedAddrShow, curBytes) &&
-                    memcmp(curBytes, g_expectedShowBytes, 5) != 0)
-                {
+
+                auto checkHook = [](uintptr_t addr, uint8_t expected[5], safetyhook::InlineHook& hook,
+                                    void* detour, const char* tag) {
+                    if (!addr) return;
+                    uint8_t curBytes[5] = {};
+                    if (!SafeRead5Bytes(addr, curBytes) || memcmp(curBytes, expected, 5) == 0)
+                        return;
+
                     bool isSampAddon = false;
                     if (curBytes[0] == 0xE9)
                     {
                         int32_t rel = 0;
                         memcpy(&rel, curBytes + 1, 4);
-                        const uintptr_t jmpTarget = g_hookedAddrShow + 5 + rel;
+                        const uintptr_t jmpTarget = addr + 5 + rel;
                         HMODULE hOwner = nullptr;
                         if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                                reinterpret_cast<LPCSTR>(jmpTarget), &hOwner) && hOwner)
@@ -216,22 +297,31 @@ namespace
 
                     if (isSampAddon)
                     {
-                        DialogRenderer::LogDiagnostics("[Dialogs] CDialog::Show prologue modified by samp.asi; re-chaining hook.");
-                        static std::vector<safetyhook::InlineHook> s_retiredShowHooks;
-                        s_retiredShowHooks.push_back(std::move(g_hookDialogShow));
-                        auto newHook = safetyhook::create_inline(reinterpret_cast<void*>(g_hookedAddrShow), Hooked_CDialog_Show);
+                        static std::vector<safetyhook::InlineHook> s_retiredHooks;
+                        auto newHook = safetyhook::create_inline(reinterpret_cast<void*>(addr), detour);
                         if (newHook)
                         {
-                            g_hookDialogShow = std::move(newHook);
-                            SafeRead5Bytes(g_hookedAddrShow, g_expectedShowBytes);
+                            s_retiredHooks.push_back(std::move(hook));
+                            char msg[64];
+                            snprintf(msg, sizeof(msg), "restored %s after Addon", tag);
+                            Trace(msg);
+                            hook = std::move(newHook);
+                            SafeRead5Bytes(addr, expected);
                         }
                     }
                     else
                     {
-                        // Another plugin cleanly chained on top of us — accept new prologue bytes.
-                        memcpy(g_expectedShowBytes, curBytes, 5);
+                        char msg[64];
+                        snprintf(msg, sizeof(msg), "%s bytes %02X %02X %02X %02X %02X",
+                                 tag, curBytes[0], curBytes[1], curBytes[2], curBytes[3], curBytes[4]);
+                        Trace(msg);
+                        memcpy(expected, curBytes, 5);
                     }
-                }
+                };
+
+                checkHook(g_hookedAddrDraw, g_expectedDrawBytes, g_hookDialogDraw, reinterpret_cast<void*>(Hooked_CDialog_Draw), "draw");
+                if (!g_sharedEvents)
+                    checkHook(g_hookedAddrShow, g_expectedShowBytes, g_hookDialogShow, reinterpret_cast<void*>(Hooked_CDialog_Show), "show");
             }
             return;
         }
@@ -244,15 +334,43 @@ namespace
         if (!addrDraw || !addrShow || !addrClose)
             return;
 
-        g_hookDialogDraw  = safetyhook::create_inline(reinterpret_cast<void*>(addrDraw), Hooked_CDialog_Draw);
-        g_hookDialogShow  = safetyhook::create_inline(reinterpret_cast<void*>(addrShow), Hooked_CDialog_Show);
-        g_hookDialogClose = safetyhook::create_inline(reinterpret_cast<void*>(addrClose), Hooked_CDialog_Close);
-        if (addrHide)
+        static DWORD retryAt = 0;
+        const DWORD now = GetTickCount();
+        if (retryAt && LONG(now - retryAt) < 0) return;
+        retryAt = now + 500;
+        if (!g_hookDialogDraw)
+            g_hookDialogDraw = safetyhook::create_inline(reinterpret_cast<void*>(addrDraw), Hooked_CDialog_Draw);
+        if (!g_hookDialogDraw) { Trace("draw install failed"); return; }
+
+        // Only one plugin should restore the shared callbacks after Addon replaces them.
+        // Older AutoLogin builds and standalone installs keep the direct path.
+        auto login = GetModuleHandleA("AutoLogin.asi");
+        using EnsureEvents = bool(__cdecl*)();
+        auto ensure = login ? reinterpret_cast<EnsureEvents>(GetProcAddress(login, "Moduri_AutoLogin_EnsureDialogEventsV1")) : nullptr;
+        if (ensure && !g_hookDialogShow && !g_hookDialogClose && !g_hookDialogHide)
+        {
+            if (!ensure()) { Trace("waiting for shared events"); return; }
+            g_hookedAddrDraw = addrDraw;
+            SafeRead5Bytes(addrDraw, g_expectedDrawBytes);
+            g_lastHookIntegrityCheckTick = GetTickCount();
+            DialogRenderer::SetOriginalCloseFn(&OrigCloseBridge);
+            g_sharedEvents = g_dialogHooksInstalled = true;
+            Trace("shared events ready");
+            return;
+        }
+        if (!g_hookDialogShow)
+            g_hookDialogShow = safetyhook::create_inline(reinterpret_cast<void*>(addrShow), Hooked_CDialog_Show);
+        if (!g_hookDialogClose)
+            g_hookDialogClose = safetyhook::create_inline(reinterpret_cast<void*>(addrClose), Hooked_CDialog_Close);
+        if (addrHide && !g_hookDialogHide)
             g_hookDialogHide = safetyhook::create_inline(reinterpret_cast<void*>(addrHide), Hooked_CDialog_Hide);
+        if (!g_hookDialogShow || !g_hookDialogClose) { Trace("direct install failed"); return; }
+        Trace("direct events ready");
 
         g_hookedAddrDraw  = addrDraw;
         g_hookedAddrShow  = addrShow;
         g_hookedAddrClose = addrClose;
+        SafeRead5Bytes(addrDraw, g_expectedDrawBytes);
         SafeRead5Bytes(addrShow, g_expectedShowBytes);
         g_lastHookIntegrityCheckTick = GetTickCount();
 
@@ -262,6 +380,7 @@ namespace
 
     void ShutdownAll()
     {
+        g_sharedEvents = false;
         if (g_hWnd && g_origWndProc)
         {
             SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_origWndProc));
@@ -279,6 +398,29 @@ namespace
     }
 }
 
+extern "C" __declspec(dllexport) void __cdecl Moduri_Dialogs_ShowV1(void* dlg, int id, int style,
+    const char* caption, const char* body, const char* first, const char* second)
+{
+    if (!g_sharedEvents) return;
+    Trace("show shared");
+    DialogRenderer::OnDialogShow(dlg, id, style, caption, body, first, second);
+    RecordSyncedDialog(dlg);
+}
+
+extern "C" __declspec(dllexport) void __cdecl Moduri_Dialogs_CloseV1(void* dlg, char button)
+{
+    if (!g_sharedEvents) return;
+    g_hasSyncedSig = false;
+    DialogRenderer::OnDialogClose(dlg, button);
+}
+
+extern "C" __declspec(dllexport) void __cdecl Moduri_Dialogs_HideV1()
+{
+    if (!g_sharedEvents) return;
+    g_hasSyncedSig = false;
+    DialogRenderer::OnDialogHide();
+}
+
 class DialogsPlugin
 {
 public:
@@ -286,6 +428,12 @@ public:
     {
         plugin::Events::initRwEvent += []() {
             Config::Load();
+            g_tracePath = Config::GetIniPath() + ".trace";
+            if (GetFileAttributesA(g_tracePath.c_str()) != INVALID_FILE_ATTRIBUTES)
+            {
+                g_traceRemaining = 80;
+                Trace(GetModuleHandleA("samp.asi") ? "start Addon" : "start");
+            }
             DialogRenderer::Initialize();
             SettingsMenu::Initialize();
             EnsureDialogHooks();

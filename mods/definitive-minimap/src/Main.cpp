@@ -14,6 +14,7 @@
 #include "GpsRender.h"
 #include "GameState.h"
 #include "SettingsMenu.h"
+#include "../../../shared/ModuriNav.h"
 #include "PerfLog.h"
 #include "safetyhook.hpp"
 #include "CTimer.h"
@@ -53,7 +54,8 @@ public:
         };
 
         plugin::Events::drawAfterFadeEvent += [this]() {
-            if (SettingsMenu::IsOpen() && Config::GetEnabled() && !FrontEndMenuManager.m_bMenuActive && !s_drewInHud)
+            if (!s_drewInHud && Config::GetEnabled() && !FrontEndMenuManager.m_bMenuActive &&
+                (SettingsMenu::IsOpen() || ModuriNav::IsAnyMenuOpen(ModuriNav::ModuriTab::Minimap)))
             {
                 DrawRadar_Detour();
             }

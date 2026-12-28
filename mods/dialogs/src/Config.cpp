@@ -9,9 +9,9 @@ namespace
     bool s_enabled = true;
     int s_language = 0;
     int s_themeStyle = 0;
-    int s_accentR = 139;
-    int s_accentG = 92;
-    int s_accentB = 246;
+    int s_accentR = 255;
+    int s_accentG = 80;
+    int s_accentB = 94;
     int s_fontSize = 21;
     int s_opacity = 100;
     int s_backdropDim = 0;
@@ -115,9 +115,9 @@ void Config::Load()
     s_enabled       = GetPrivateProfileIntA("Settings", "Enabled", 1, p) != 0;
     s_language      = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "Language", 0, p)), 0, 1);
     s_themeStyle    = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "ThemeStyle", 0, p)), 0, 2);
-    s_accentR       = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "AccentR", 139, p)), 0, 255);
-    s_accentG       = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "AccentG", 92, p)), 0, 255);
-    s_accentB       = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "AccentB", 246, p)), 0, 255);
+    s_accentR       = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "AccentR", 255, p)), 0, 255);
+    s_accentG       = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "AccentG", 80, p)), 0, 255);
+    s_accentB       = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "AccentB", 94, p)), 0, 255);
     s_fontSize      = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "FontSize", 21, p)), 13, 26);
     s_opacity       = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "Opacity", 100, p)), 65, 100);
     s_backdropDim   = std::clamp(static_cast<int>(GetPrivateProfileIntA("Settings", "BackdropDim", 0, p)), 0, 70);
@@ -166,9 +166,9 @@ void Config::ResetToDefault()
 {
     s_enabled = true;
     s_themeStyle = 0;
-    s_accentR = 139;
-    s_accentG = 92;
-    s_accentB = 246;
+    s_accentR = 255;
+    s_accentG = 80;
+    s_accentB = 94;
     s_fontSize = 21;
     s_opacity = 100;
     s_backdropDim = 0;

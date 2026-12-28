@@ -40,7 +40,7 @@ namespace
     };
     constexpr DWORD FVF_TEX2D = (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
 
-    // MODURI.RO Compact Menu Tokens:
+    // MODURI.RO Compact UI Tokens:
     // --bg:#0b0b12; --btn:#050509; --btn-h:#15151f; --border:#23232f;
     // --text:#e8e8f0; --muted:#9a9ab0; --thumb:#3b3b5e; --thumb-h:#4a4a78; --accent:#8b5cf6;
     constexpr DWORD COL_WIN_BG    = D3DCOLOR_ARGB(252, 14, 15, 22);     // #0B0B12 / #0E0F16 Window Bg
@@ -120,10 +120,10 @@ namespace
             {
                 int oldStyle = Config::GetHudStyle();
                 Config::SetHudStyle(selectedIdx, false);
-                float oldDefX = (oldStyle == 3) ? 18.0f : ((oldStyle == 4) ? 24.0f : 38.0f);
-                float oldDefY = (oldStyle == 3) ? 12.0f : ((oldStyle == 4) ? 18.0f : 24.0f);
-                float newDefX = (selectedIdx == 3) ? 18.0f : ((selectedIdx == 4) ? 24.0f : 38.0f);
-                float newDefY = (selectedIdx == 3) ? 12.0f : ((selectedIdx == 4) ? 18.0f : 24.0f);
+                float oldDefX = oldStyle == 5 ? 32.f : (oldStyle == 3) ? 18.0f : ((oldStyle == 4) ? 24.0f : 38.0f);
+                float oldDefY = oldStyle == 5 ? 32.f : (oldStyle == 3) ? 12.0f : ((oldStyle == 4) ? 18.0f : 24.0f);
+                float newDefX = selectedIdx == 5 ? 32.f : (selectedIdx == 3) ? 18.0f : ((selectedIdx == 4) ? 24.0f : 38.0f);
+                float newDefY = selectedIdx == 5 ? 32.f : (selectedIdx == 3) ? 12.0f : ((selectedIdx == 4) ? 18.0f : 24.0f);
                 if (Config::GetOffsetX() == oldDefX && Config::GetOffsetY() == oldDefY)
                 {
                     Config::SetOffsetX(newDefX, false);
@@ -140,11 +140,11 @@ namespace
                     Config::SetScale(1.00f, false);
                     Config::SetShowClockSeconds(false);
                 }
-                else if (selectedIdx == 2 && oldStyle != 2)
+                else if ((selectedIdx == 2 || selectedIdx == 5) && oldStyle != selectedIdx)
                 {
                     Config::SetScale(1.00f, false);
                 }
-                else if (selectedIdx != 3 && selectedIdx != 4 && (oldStyle == 3 || oldStyle == 4))
+                else if (selectedIdx < 3 && oldStyle >= 3)
                 {
                     Config::SetScale(1.15f, false);
                 }
@@ -570,32 +570,32 @@ void SettingsMenu::EnsureFonts(IDirect3DDevice9* pDevice, float uiScale)
 
     if (!s_pFont)
     {
-        D3DXCreateFontA(pDevice, targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pFont);
         if (!s_pFont)
-            D3DXCreateFontA(pDevice, targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pFont);
     }
     if (!s_pTitleFont)
     {
-        D3DXCreateFontA(pDevice, targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pTitleFont);
         if (!s_pTitleFont)
-            D3DXCreateFontA(pDevice, targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pTitleFont);
     }
     if (!s_pSmallFont)
     {
-        D3DXCreateFontA(pDevice, targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pSmallFont);
         if (!s_pSmallFont)
-            D3DXCreateFontA(pDevice, targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pSmallFont);
     }
 }
@@ -806,7 +806,7 @@ void SettingsMenu::Render()
     const float screenH = (RsGlobal.maximumHeight > 0) ? static_cast<float>(RsGlobal.maximumHeight) : static_cast<float>(vp.Height);
 
 
-    g_uiScale = ModuriNav::Scale(screenW,screenH);
+    g_uiScale = ModuriNav::WindowScale(screenW,screenH);
 
     EnsureFonts(pDevice, g_uiScale);
 
@@ -854,13 +854,14 @@ void SettingsMenu::Render()
     const bool lmbReleased = !lmbDown && s_lmbWasDown;
     s_lmbWasDown = lmbDown;
 
-    const int curHudStyle = std::clamp(Config::GetHudStyle(), 0, 4);
-    const char* hudStyleNames[5] = {
-        "Style: Standard Card",
-        "Style: Minimalist (Arizona)",
-        "Style: GTA 6 (Vice)",
-        "Style: RPG Compact",
-        "Style: RPG 2"
+    const int curHudStyle = std::clamp(Config::GetHudStyle(), 0, 5);
+    const char* hudStyleNames[6] = {
+        "Standard Card",
+        "Minimalist (Arizona)",
+        "GTA 6 (Vice)",
+        "RPG Compact",
+        "RPG 2",
+        "Essential"
     };
 
     // =========================================================================
@@ -880,15 +881,15 @@ void SettingsMenu::Render()
     float rightAreaOffX = padX + railW + splitGap * 2.0f;
     float rightAreaW = colW * 2.0f + colGap;
     float winW = rightAreaOffX + rightAreaW + padX;
-    const float btnH = 50.0f * g_uiScale;
-    const float gap = 12.0f * g_uiScale;
+    const float btnH = 78.0f * g_uiScale;
+    const float gap = 0.0f * g_uiScale;
     const float titleH = 48.0f * g_uiScale;
 
     const int col1Rows = 9;
     const int hasStaminaOpt = (curHudStyle == 1 || curHudStyle == 2) ? 1 : 0;
     const int col2Rows = (Config::ShowFPS() ? 8 : 4) + hasStaminaOpt;
     const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Hud, (std::max)(col1Rows, col2Rows));
-    const float winH =  22.f * g_uiScale + titleH + 30.0f * g_uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * g_uiScale;
+    const float winH =  57.f * g_uiScale + titleH + 30.0f * g_uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * g_uiScale;
 
     if (g_winPosX < 0.0f || g_winPosY < 0.0f || g_winPosX > screenW - 80.0f || g_winPosY > screenH - 80.0f)
     {
@@ -916,25 +917,9 @@ void SettingsMenu::Render()
     }
 
     const float closeAreaW = 42.0f * g_uiScale;
-    const bool inTitleBar = (mouseX >= g_winPosX && mouseX <= g_winPosX + winW - closeAreaW &&
-                             mouseY >= g_winPosY && mouseY <= g_winPosY + titleH);
-    if (lmbClicked && inTitleBar && !popupOpen && s_resizingEdge == 0)
-    {
-        g_dragging = false;
-        g_dragOffX = mouseX - g_winPosX;
-        g_dragOffY = mouseY - g_winPosY;
-    }
-    if (lmbReleased)
-    {
-        g_dragging = false;
-    }
-    if (g_dragging && lmbDown)
-    {
-        g_winPosX = mouseX - g_dragOffX;
-        g_winPosY = mouseY - g_dragOffY;
-    }
-    g_winPosX = 0.f;
-    g_winPosY = (std::max)(0.f,(std::min)(38.f*g_uiScale,screenH-winH));
+    g_dragging = ModuriNav::TrackWindow(screenW,screenH,g_uiScale,mouseX,mouseY,lmbDown,lmbClicked && !popupOpen);
+    g_winPosX = ModuriNav::WindowX(screenW,g_uiScale);
+    g_winPosY = ModuriNav::WindowY(screenH,g_uiScale)+13*g_uiScale;
 
     const float winX = g_winPosX;
     const float winY = g_winPosY;
@@ -958,9 +943,9 @@ void SettingsMenu::Render()
     };
 
     // Title bar
-    RECT rcTitle = { static_cast<LONG>(winX + 326.0f * g_uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
+    RECT rcTitle = { static_cast<LONG>(winX + 78.0f * g_uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
     if (s_pTitleFont)
-        ModuriNav::Text(s_pTitleFont,nullptr, "Settings - Card HUD", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+        ModuriNav::Text(s_pTitleFont,nullptr, "Card HUD", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
     // Close button
     const float closeAreaX = winX + winW - closeAreaW;
@@ -986,7 +971,7 @@ void SettingsMenu::Render()
         const float sepX = winX + padX + railW + splitGap;
         MenuIcons::DrawFilledBox(pDevice, sepX, winY + titleH + 1.0f, 1.0f, winH - titleH - 2.0f, COL_BORDER);
 
-        const float secLabelY = winY + titleH + 8.0f * g_uiScale;
+        const float secLabelY = winY + titleH + 13.0f * g_uiScale;
         const float rowsTopY = secLabelY + 22.0f * g_uiScale;
         const float rx = winX + padX;
         const float rightX = winX + rightAreaOffX;
@@ -1023,9 +1008,9 @@ void SettingsMenu::Render()
 
         // 2. Column 1: Layout & Appearance
         const float pageWidth = colW * 2.f + colGap;
-        const float pageTop = rowsTopY + 22.f * g_uiScale;
-        if (!ModuriNav::SettingsRows::tabs(pDevice, s_pSmallFont, col1X, secLabelY, pageWidth,
-            "LAYOUT & APPEARANCE", "CLOCK & FPS", mouseX, mouseY, uiClicked && !popupOpen, g_uiScale)) {
+        const float pageTop = secLabelY + 74.f * g_uiScale;
+        if (!ModuriNav::SettingsRows::tabs(pDevice, s_pFont, s_pSmallFont, col1X, secLabelY, pageWidth,
+            "Layout", "Clock & FPS", mouseX, mouseY, uiClicked && !popupOpen, g_uiScale)) {
         float c1y = pageTop;
 
         {
@@ -1039,22 +1024,25 @@ void SettingsMenu::Render()
             c1y += btnH + gap;
         }
 
-        if (DrawSnowyDropdown(pDevice, s_pFont, hudStyleNames[curHudStyle], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 1, mouseX, mouseY, uiDown, uiClicked))
         {
-            if (g_activeDropdown.id == 1) g_activeDropdown.id = 0;
-            else
+            ModuriNav::SettingsRows::DropdownBox ddBox{};
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "HUD Style", hudStyleNames[curHudStyle], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 1, mouseX, mouseY, uiClicked, &ddBox))
             {
-                g_activeDropdown.id = 1;
-                g_activeDropdown.x = col1X;
-                g_activeDropdown.y = c1y + btnH + 2.0f;
-                g_activeDropdown.w = pageWidth;
-                g_activeDropdown.selectedIdx = curHudStyle;
-                g_activeDropdown.items = {
-                    { hudStyleNames[0] }, { hudStyleNames[1] }, { hudStyleNames[2] }, { hudStyleNames[3] }, { hudStyleNames[4] }
-                };
+                if (g_activeDropdown.id == 1) g_activeDropdown.id = 0;
+                else
+                {
+                    g_activeDropdown.id = 1;
+                    g_activeDropdown.x = ddBox.x;
+                    g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * g_uiScale;
+                    g_activeDropdown.w = ddBox.w;
+                    g_activeDropdown.selectedIdx = curHudStyle;
+                    g_activeDropdown.items = {
+                        { hudStyleNames[0] }, { hudStyleNames[1] }, { hudStyleNames[2] }, { hudStyleNames[3] }, { hudStyleNames[4] }, { hudStyleNames[5] }
+                    };
+                }
             }
+            c1y += btnH + gap;
         }
-        c1y += btnH + gap;
 
         float curOffX = Config::GetOffsetX();
         if (DrawSnowySlider(pDevice, s_pFont, "Position X", col1X, c1y, pageWidth, btnH, 0.0f, 300.0f, curOffX, "%.0f px", mouseX, mouseY, uiDown, uiClicked, 2))
@@ -1083,20 +1071,21 @@ void SettingsMenu::Render()
         if (curHudStyle == 3)
         {
             const char* rpgNames[Config::NUM_RPG_MASCOT_STYLES] = {
-                "Mascot: 1. Cyber Hood", "Mascot: 2. Vice Crest", "Mascot: 3. Street Grove",
-                "Mascot: 4. Crimson Boss", "Mascot: 5. Street Purple", "Mascot: 6. Fist Shield",
-                "Mascot: 7. Frozen Red", "Mascot: 8. Frozen Ice", "Mascot: 9. Santa Street"
+                "1. Cyber Hood", "2. Vice Crest", "3. Street Grove",
+                "4. Crimson Boss", "5. Street Purple", "6. Fist Shield",
+                "7. Frozen Red", "8. Frozen Ice", "9. Santa Street"
             };
             int curRpgStyle = std::clamp(Config::GetRpgMascotStyle(), 0, Config::NUM_RPG_MASCOT_STYLES - 1);
-            if (DrawSnowyDropdown(pDevice, s_pFont, rpgNames[curRpgStyle], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 7, mouseX, mouseY, uiDown, uiClicked))
+            ModuriNav::SettingsRows::DropdownBox ddBox{};
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "Mascot", rpgNames[curRpgStyle], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 7, mouseX, mouseY, uiClicked, &ddBox))
             {
                 if (g_activeDropdown.id == 7) g_activeDropdown.id = 0;
                 else
                 {
                     g_activeDropdown.id = 7;
-                    g_activeDropdown.x = col1X;
-                    g_activeDropdown.y = c1y + btnH + 2.0f;
-                    g_activeDropdown.w = pageWidth;
+                    g_activeDropdown.x = ddBox.x;
+                    g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * g_uiScale;
+                    g_activeDropdown.w = ddBox.w;
                     g_activeDropdown.selectedIdx = curRpgStyle;
                     g_activeDropdown.items.clear();
                     for (int k = 0; k < Config::NUM_RPG_MASCOT_STYLES; ++k)
@@ -1106,19 +1095,19 @@ void SettingsMenu::Render()
             c1y += btnH + gap;
 
             const char* animNames[Config::NUM_RPG_ANIM_MODES] = {
-                "Animation: Off", "Animation: Border Tracer", "Animation: Border Sweep",
-                "Animation: Body Sheen", "Animation: Both (Border + Sheen)"
+                "Off", "Border Tracer", "Border Sweep",
+                "Body Sheen", "Both (Border + Sheen)"
             };
             int curAnim = std::clamp(Config::GetRpgAnimMode(), 0, Config::NUM_RPG_ANIM_MODES - 1);
-            if (DrawSnowyDropdown(pDevice, s_pFont, animNames[curAnim], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 8, mouseX, mouseY, uiDown, uiClicked))
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "Animation", animNames[curAnim], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 8, mouseX, mouseY, uiClicked, &ddBox))
             {
                 if (g_activeDropdown.id == 8) g_activeDropdown.id = 0;
                 else
                 {
                     g_activeDropdown.id = 8;
-                    g_activeDropdown.x = col1X;
-                    g_activeDropdown.y = c1y + btnH + 2.0f;
-                    g_activeDropdown.w = pageWidth;
+                    g_activeDropdown.x = ddBox.x;
+                    g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * g_uiScale;
+                    g_activeDropdown.w = ddBox.w;
                     g_activeDropdown.selectedIdx = curAnim;
                     g_activeDropdown.items.clear();
                     for (int k = 0; k < Config::NUM_RPG_ANIM_MODES; ++k)
@@ -1130,20 +1119,21 @@ void SettingsMenu::Render()
         else
         {
             const char* fistNames[Config::NUM_FIST_STYLES] = {
-                "Fist: 1. Classic SA", "Fist: 2. Red Fist", "Fist: 3. Combat",
-                "Fist: 4. Front Punch", "Fist: 5. Paint Drip", "Fist: 6. Blood Drip",
-                "Fist: 7. Winter Snow"
+                "1. Classic SA", "2. Red Fist", "3. Combat",
+                "4. Front Punch", "5. Paint Drip", "6. Blood Drip",
+                "7. Winter Snow"
             };
             int curFStyle = std::clamp(Config::GetFistStyle(), 0, Config::NUM_FIST_STYLES - 1);
-            if (DrawSnowyDropdown(pDevice, s_pFont, fistNames[curFStyle], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 2, mouseX, mouseY, uiDown, uiClicked))
+            ModuriNav::SettingsRows::DropdownBox ddBox{};
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "Fist Style", fistNames[curFStyle], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 2, mouseX, mouseY, uiClicked, &ddBox))
             {
                 if (g_activeDropdown.id == 2) g_activeDropdown.id = 0;
                 else
                 {
                     g_activeDropdown.id = 2;
-                    g_activeDropdown.x = col1X;
-                    g_activeDropdown.y = c1y + btnH + 2.0f;
-                    g_activeDropdown.w = pageWidth;
+                    g_activeDropdown.x = ddBox.x;
+                    g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * g_uiScale;
+                    g_activeDropdown.w = ddBox.w;
                     g_activeDropdown.selectedIdx = curFStyle;
                     g_activeDropdown.items.clear();
                     for (int k = 0; k < Config::NUM_FIST_STYLES; ++k)
@@ -1152,17 +1142,20 @@ void SettingsMenu::Render()
             }
             c1y += btnH + gap;
 
-            const bool showBox = Config::ShowWeaponBox();
-            if (DrawSnowyToggle(pDevice, s_pFont, "Dark Weapon Box", showBox, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked))
+            if (curHudStyle != 5)
             {
-                Config::SetShowWeaponBox(!showBox);
-                ShowToast("Saved");
+                const bool showBox = Config::ShowWeaponBox();
+                if (DrawSnowyToggle(pDevice, s_pFont, "Dark Weapon Box", showBox, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked))
+                {
+                    Config::SetShowWeaponBox(!showBox);
+                    ShowToast("Saved");
+                }
+                c1y += btnH + gap;
             }
-            c1y += btnH + gap;
         }
 
         {
-            const bool isRpg = (curHudStyle == 3 || curHudStyle == 4);
+            const bool isRpg = (curHudStyle >= 3);
             const bool showW = isRpg ? Config::ShowWeatherRpg() : Config::ShowWeather();
             if (DrawSnowyToggle(pDevice, s_pFont, "Weather Icon", showW, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked))
             {
@@ -1173,22 +1166,24 @@ void SettingsMenu::Render()
             c1y += btnH + gap;
         }
 
+        if (curHudStyle != 5)
         {
             const char* barModeNames[Config::NUM_BAR_MODES] = {
-                "Bars: Separate (2 Rows)",
-                "Bars: Twin Strips (Merged)",
-                "Bars: Single 50/50 Bar"
+                "Separate (2 Rows)",
+                "Twin Strips (Merged)",
+                "Single 50/50 Bar"
             };
             int curBarMode = std::clamp(Config::GetHpArmourBarMode(), 0, Config::NUM_BAR_MODES - 1);
-            if (DrawSnowyDropdown(pDevice, s_pFont, barModeNames[curBarMode], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 9, mouseX, mouseY, uiDown, uiClicked))
+            ModuriNav::SettingsRows::DropdownBox ddBox{};
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "HP & Armor Bars", barModeNames[curBarMode], col1X, c1y, pageWidth, btnH, g_activeDropdown.id == 9, mouseX, mouseY, uiClicked, &ddBox))
             {
                 if (g_activeDropdown.id == 9) g_activeDropdown.id = 0;
                 else
                 {
                     g_activeDropdown.id = 9;
-                    g_activeDropdown.x = col1X;
-                    g_activeDropdown.y = c1y + btnH + 2.0f;
-                    g_activeDropdown.w = pageWidth;
+                    g_activeDropdown.x = ddBox.x;
+                    g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * g_uiScale;
+                    g_activeDropdown.w = ddBox.w;
                     g_activeDropdown.selectedIdx = curBarMode;
                     g_activeDropdown.items.clear();
                     for (int k = 0; k < Config::NUM_BAR_MODES; ++k)
@@ -1256,36 +1251,37 @@ void SettingsMenu::Render()
         if (Config::ShowFPS())
         {
             const char* posNames[4] = {
-                "FPS Corner: Top-Left", "FPS Corner: Top-Right",
-                "FPS Corner: Bottom-Left", "FPS Corner: Bottom-Right"
+                "Top-Left", "Top-Right",
+                "Bottom-Left", "Bottom-Right"
             };
             const int curPos = std::clamp(Config::GetFpsPosition(), 0, 3);
-            if (DrawSnowyDropdown(pDevice, s_pFont, posNames[curPos], col1X, c2y, pageWidth, btnH, g_activeDropdown.id == 5, mouseX, mouseY, uiDown, uiClicked))
+            ModuriNav::SettingsRows::DropdownBox ddBox{};
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "FPS Corner", posNames[curPos], col1X, c2y, pageWidth, btnH, g_activeDropdown.id == 5, mouseX, mouseY, uiClicked, &ddBox))
             {
                 if (g_activeDropdown.id == 5) g_activeDropdown.id = 0;
                 else
                 {
                     g_activeDropdown.id = 5;
-                    g_activeDropdown.x = col1X;
-                    g_activeDropdown.y = c2y + btnH + 2.0f;
-                    g_activeDropdown.w = pageWidth;
+                    g_activeDropdown.x = ddBox.x;
+                    g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * g_uiScale;
+                    g_activeDropdown.w = ddBox.w;
                     g_activeDropdown.selectedIdx = curPos;
                     g_activeDropdown.items = { { posNames[0] }, { posNames[1] }, { posNames[2] }, { posNames[3] } };
                 }
             }
             c2y += btnH + gap;
 
-            const char* szNames[3] = { "FPS Size: Small (85%)", "FPS Size: Medium (100%)", "FPS Size: Large (125%)" };
+            const char* szNames[3] = { "Small (85%)", "Medium (100%)", "Large (125%)" };
             const int curSz = std::clamp(Config::GetFpsSize(), 0, 2);
-            if (DrawSnowyDropdown(pDevice, s_pFont, szNames[curSz], col1X, c2y, pageWidth, btnH, g_activeDropdown.id == 6, mouseX, mouseY, uiDown, uiClicked))
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "FPS Size", szNames[curSz], col1X, c2y, pageWidth, btnH, g_activeDropdown.id == 6, mouseX, mouseY, uiClicked, &ddBox))
             {
                 if (g_activeDropdown.id == 6) g_activeDropdown.id = 0;
                 else
                 {
                     g_activeDropdown.id = 6;
-                    g_activeDropdown.x = col1X;
-                    g_activeDropdown.y = c2y + btnH + 2.0f;
-                    g_activeDropdown.w = pageWidth;
+                    g_activeDropdown.x = ddBox.x;
+                    g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * g_uiScale;
+                    g_activeDropdown.w = ddBox.w;
                     g_activeDropdown.selectedIdx = curSz;
                     g_activeDropdown.items = { { szNames[0] }, { szNames[1] }, { szNames[2] } };
                 }
@@ -1311,25 +1307,13 @@ void SettingsMenu::Render()
         // 4. Bottom Action Row (Reset & Close side by side) + Footer
         }
         const float actionY = pageTop + static_cast<float>(maxRows) * (btnH + gap);
-        if (DrawSnowyButton(pDevice, s_pFont, "Reset to Defaults", col1X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked))
+        if (ModuriNav::FooterReset())
         {
             g_sliderDirty = false;
             Config::ResetToDefaults();
             g_activeDropdown.id = 0;
             ShowToast("Saved");
         }
-
-        if (DrawSnowyButton(pDevice, s_pFont, "Close", col2X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked))
-        {
-            Close();
-            finishAndExit();
-            return;
-        }
-
-        const float footY = winY + winH - 28.0f * g_uiScale;
-        RECT rcMuted = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * g_uiScale) };
-        if (s_pSmallFont)
-            ModuriNav::Text(s_pSmallFont,nullptr, "Auto-saved to .ini | /hudmod  /modhud  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
         ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * g_uiScale, hoveredRailTipCy, g_uiScale);
     }
@@ -1342,7 +1326,7 @@ void SettingsMenu::Render()
         const float popupH = static_cast<float>(g_activeDropdown.items.size()) * itemH + 4.0f * g_uiScale;
         float popupY = g_activeDropdown.y;
         if (popupY + popupH > screenH - 10.0f)
-            popupY = g_activeDropdown.y - btnH - 4.0f * g_uiScale - popupH;
+            popupY = g_activeDropdown.y - 44.0f * g_uiScale - 8.0f * g_uiScale - popupH;
 
         DrawRoundedRect(pDevice, g_activeDropdown.x + 2.0f * g_uiScale, popupY + 3.0f * g_uiScale, g_activeDropdown.w, popupH, 3.0f * g_uiScale, COL_SHADOW);
         DrawRoundedRect(pDevice, g_activeDropdown.x, popupY, g_activeDropdown.w, popupH, 3.0f * g_uiScale, COL_BTN);

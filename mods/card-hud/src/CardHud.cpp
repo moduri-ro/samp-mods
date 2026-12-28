@@ -6,6 +6,8 @@
 #include "EmbeddedFpsFont.h"
 #include "WinterFistArt.h"
 #include "ModuriWelcome.h"
+#include "ModuriNav.h"
+#include "../../../shared/ChatSurface.h"
 #include "Logger.h"
 #include "PerfLog.h"
 #include "plugin.h"
@@ -65,6 +67,15 @@ ID3DXFont* CardHud::s_pFontLabel = nullptr;
 ID3DXFont* CardHud::s_pFontMetaVal = nullptr;
 ID3DXFont* CardHud::s_pFontSmall = nullptr;
 ID3DXFont* CardHud::s_pFontFps[3] = { nullptr, nullptr, nullptr };
+static ID3DXFont* essentialFonts[6]{};
+static float essentialScale(float height)
+{
+    return std::clamp(height / 1600.f, .64f, 1.35f) * Config::GetScale();
+}
+static void releaseEssentialFonts()
+{
+    for (auto& f : essentialFonts) if (f) { f->Release(); f = nullptr; }
+}
 ID3DXFont* CardHud::s_pFontBoldTime = nullptr;
 ID3DXFont* CardHud::s_pFontBoldCash = nullptr;
 ID3DXFont* CardHud::s_pFontBoldHp = nullptr;
@@ -1598,6 +1609,7 @@ void CardHud::EnsureFonts(IDirect3DDevice9* pDevice, UINT viewportHeight)
     {
         FlushTextBatch();
         ClearTextRenderCaches();
+        releaseEssentialFonts();
         if (s_pFontClock)      { s_pFontClock->Release();      s_pFontClock = nullptr; }
         if (s_pFontDate)       { s_pFontDate->Release();       s_pFontDate = nullptr; }
         if (s_pFontMoney)      { s_pFontMoney->Release();      s_pFontMoney = nullptr; }
@@ -1698,6 +1710,17 @@ void CardHud::EnsureFonts(IDirect3DDevice9* pDevice, UINT viewportHeight)
         }
     }
 
+    if (hudStyle == 5)
+    {
+        const int sizes[] = {42, 34, 21, 21, 19, 18};
+        const float k = essentialScale(float(viewportHeight));
+        for (int i = 0; i < 6; ++i)
+            if (!essentialFonts[i])
+                D3DXCreateFontA(pDevice, -std::max(9, int(roundf(k * sizes[i]))), 0,
+                    (i == 3 || i == 5) && k >= .8f ? FW_NORMAL : FW_BOLD, 1, FALSE, DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                    "Arial", &essentialFonts[i]);
+    }
     if (hudStyle == 4 && (!s_pFontBoldTime || !s_pFontBoldCash || !s_pFontBoldHp || !s_pFontBoldInfo || !s_pFontBoldMicro))
     {
         const float boldS = 0.92f * scale;
@@ -1759,6 +1782,7 @@ void CardHud::ReleaseFonts()
     FlushTextBatch();
     ClearTextRenderCaches();
     ClearTexDimCache();
+    releaseEssentialFonts();
     if (s_pFontClock)      { s_pFontClock->Release();      s_pFontClock = nullptr; }
     if (s_pFontDate)       { s_pFontDate->Release();       s_pFontDate = nullptr; }
     if (s_pFontMoney)      { s_pFontMoney->Release();      s_pFontMoney = nullptr; }
@@ -1788,6 +1812,7 @@ void CardHud::OnLostDevice()
     s_legacySpriteActive = false;
     ClearTextRenderCaches();
     ClearTexDimCache();
+    for (auto f : essentialFonts) if (f) f->OnLostDevice();
     if (s_pFontClock)      s_pFontClock->OnLostDevice();
     if (s_pFontDate)       s_pFontDate->OnLostDevice();
     if (s_pFontMoney)      s_pFontMoney->OnLostDevice();
@@ -1817,6 +1842,7 @@ void CardHud::OnResetDevice()
     s_legacySpriteActive = false;
     ClearTextRenderCaches();
     ClearTexDimCache();
+    for (auto f : essentialFonts) if (f) f->OnResetDevice();
     if (s_pFontClock)      s_pFontClock->OnResetDevice();
     if (s_pFontDate)       s_pFontDate->OnResetDevice();
     if (s_pFontMoney)      s_pFontMoney->OnResetDevice();
@@ -4675,7 +4701,7 @@ void CardHud::RecordFpsFrame()
 
     s_frameTicks.push_back(now);
 
-    // 1.0-second sliding QPC window matching standard frame rate measurement
+    // 1.0-second sliding QPC window matching RTSS / MSI Afterburner / SkyGFX frame rate measurement
     const LONGLONG windowTicks = s_freq.QuadPart;
     while (s_frameTicks.size() > 2 && (now - s_frameTicks.front()) > windowTicks)
     {
@@ -5740,6 +5766,134 @@ void CardHud::RenderRpgHud(IDirect3DDevice9* pDevice, CPlayerPed* pPed, float sc
     RenderAdminReportsBadge(pDevice, rightEdge, curY, scale);
 }
 
+void CardHud::RenderEssentialHud(IDirect3DDevice9* dev, CPlayerPed* ped, float k, float screenW)
+{
+    for (auto f : essentialFonts) if (!f) return;
+    EnsureRpgTextures(dev);
+    constexpr DWORD white=0xffffffff, grey=0xffa5abb4;
+    const float right=roundf(screenW-(Config::GetOffsetX()+18)*k);
+    const float top=roundf(Config::GetOffsetY()*k);
+    const float left=right-354*k;
+    auto width=[](int f,const char* str){ return MeasureTextWidthCached(essentialFonts[f],str); };
+    // Place runs from right to left so changing counters never shift the right edge.
+    auto run=[&](int f,const char* str,float x,float cy,DWORD color=0xffffffff){
+        float w=width(f,str);
+        DrawTextCached(4,essentialFonts[f],str,roundf(x-w),roundf(cy-26*k),w+3,52*k,
+                            color,0,DT_LEFT|DT_VCENTER|DT_SINGLELINE,0.f);
+        return x-w;
+    };
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    char time[24],date[20],seconds[8];
+    sprintf_s(time,"%02d:%02d",now.wHour,now.wMinute);
+    sprintf_s(seconds,"%02d",now.wSecond);
+    sprintf_s(date,"%02d.%02d.%04d",now.wDay,now.wMonth,now.wYear);
+    if(!s_liveClockTime.empty()) sprintf_s(time,"%.5s",s_liveClockTime.c_str());
+    if(!s_liveClockDate.empty()) sprintf_s(date,"%.16s",s_liveClockDate.c_str());
+    if(Config::ShowClockSeconds())
+        sprintf_s(time+5,sizeof(time)-5,":%.2s",s_liveClockSeconds.empty()?seconds:s_liveClockSeconds.c_str());
+
+    std::string host=Config::IsAutoServerName()?SampUtils::GetServerHostName():Config::GetServerName();
+    if(host.empty()) host="SA-MP";
+    const float limit=354*k-width(5,date)-18*k;
+    if(width(4,host.c_str())>limit){
+        auto split=host.find(" - ");
+        if(split!=std::string::npos) host.resize(split);
+        if(width(4,host.c_str())>limit){
+            size_t lo=0,hi=host.size();
+            while(lo+1<hi){
+                size_t mid=(lo+hi)/2;
+                if(width(4,(host.substr(0,mid)+"...").c_str())<=limit) lo=mid; else hi=mid;
+            }
+            host.resize(lo);
+            host+="...";
+        }
+    }
+
+    const bool armor=ped->m_fArmour>0;
+    const bool oxygen=ped->m_pPlayerData && IsPlayerPedSubmerged(ped);
+    const int wanted=GetPlayerWantedLevelSafe(ped);
+    const float footerY=top+(213+35*int(armor)+35*int(oxygen)+36*int(wanted>0))*k;
+    const float footerW=std::min(390*k,width(5,date)+18*k+width(4,host.c_str())+36*k);
+    Setup2DPrimitiveStates(dev);
+    ChatSurface::panel(dev,left-18*k,top,390*k,footerY-top+36*k,44*k,36*k,12*k,1,1,footerW,true);
+
+    char buf[48];
+    float x=run(3,ModuriNav::Romanian()?" / 1000 jucatori":" / 1000 players",right,top+22*k,grey);
+    sprintf_s(buf,"%d",SampUtils::GetOnlinePlayersCount());
+    x=run(2,buf,x,top+22*k);
+    sprintf_s(buf,"%d",SampUtils::GetLocalPlayerId());
+    x=run(2,buf,left+width(3,"ID")+6*k+width(2,buf),top+22*k);
+    run(3,"ID",x-6*k,top+22*k,grey);
+
+    const float column=right-114*k;
+    const int clockFont=width(0,time)>(Config::ShowWeatherRpg()?194.f:240.f)*k?1:0;
+    x=run(clockFont,time,column,top+84*k);
+    if(Config::ShowWeatherRpg())
+        if(auto weather=GetCurrentWeatherTexture(dev,atoi(time)))
+            DrawTexturedRect(dev,weather,x-40*k,top+69*k,30*k,30*k,white);
+    auto info=ped->GetPlayerInfoForThisPlayerPed();
+    const int balance=info?info->m_nMoney:CWorld::Players[0].m_nMoney;
+    static int lastBalance=0;
+    static std::string cash;
+    if(cash.empty() || balance!=lastBalance){
+        cash=FormatMoneyDots(balance);
+        lastBalance=balance;
+    }
+    const int cashFont=width(1,cash.c_str())>206*k?2:1;
+    x=run(cashFont,cash.c_str(),column,top+136*k);
+    run(cashFont,"$",x-9*k,top+136*k,0xff4ade80);
+
+    auto weapon=ped->GetWeapon();
+    int type=weapon?int(weapon->m_eWeaponType):0;
+    const bool ammo=type>=16 && type<=43 && type!=40 && weapon->m_nAmmoTotal>0;
+    auto icon=type>0?GetWeaponTexture(dev,ped):
+        (Config::GetFistStyle()==0 && s_pRpgFistCleanTexture?s_pRpgFistCleanTexture:GetFistTexture(dev));
+    DrawRoundedRect(dev,right-96*k,top+60*k,96*k,96*k,8*k,0xeb141519);
+    const float cx=right-48*k,cy=top+(ammo?97:108)*k;
+    if(icon){
+        float w=58*k,h=w;
+        UINT tw=0,th=0;
+        if(GetTextureDimensionsCached(icon,tw,th) && tw && th){
+            if(tw>th) h*=float(th)/tw; else w*=float(tw)/th;
+        }
+        DrawTexturedRect(dev,icon,cx-w/2,cy-h/2,w,h,white);
+    }else{
+        const char* name=GetWeaponDisplayName(type);
+        if(name && width(5,name)<96*k) run(5,name,cx+width(5,name)/2,cy);
+    }
+    if(ammo){
+        unsigned total=weapon->m_nAmmoTotal,clip=std::min(total,unsigned(weapon->m_nAmmoInClip));
+        if(type>=22 && type<=34) sprintf_s(buf,"%u / %u",clip,total-clip);
+        else sprintf_s(buf,"%u",total);
+        if(width(4,buf)>96*k) sprintf_s(buf,"%u",total);
+        run(4,buf,cx+width(4,buf)/2,top+138*k);
+    }
+
+    float y=top+182*k;
+    auto bar=[&](const char* label,float ratio,DWORD color){
+        ratio=std::clamp(ratio,0.f,1.f);
+        float bx=left+48*k,by=roundf(y-5*k),bw=252*k;
+        DrawRoundedRect(dev,bx,by,bw,10*k,5*k,0x1affffff);
+        if(ratio>0) DrawRoundedRect(dev,bx,by,bw*ratio,10*k,5*k,color);
+        run(5,label,left+width(5,label),y,grey);
+        sprintf_s(buf,"%d",int(roundf(100*ratio)));
+        run(4,buf,right,y);
+        y+=35*k;
+    };
+    bar("HP",ped->m_fHealth/(ped->m_fMaxHealth>0?ped->m_fMaxHealth:100.f),0xffff505e);
+    if(armor) bar("AR",ped->m_fArmour/100.f,0xffe8e9ec);
+    if(oxygen)
+        bar("O2",ped->m_pPlayerData->m_fBreath/std::max(1.f,GetPlayerMaxBreath()),0xff38bdf8);
+    if(wanted>0){
+        for(int i=0;i<6;++i)
+            DrawVectorStar(dev,right-(12+28*(5-i))*k,y,12*k,i<wanted?0xffffc247:0xff4a4e55,0);
+    }
+    x=run(4,host.c_str(),right,footerY+18*k);
+    run(5,date,x-18*k,footerY+18*k,grey);
+    RenderAdminReportsBadge(dev,right+18*k,footerY+44*k,k);
+}
+
 void CardHud::RenderDigitalBoldHud(IDirect3DDevice9* pDevice, CPlayerPed* pPed, float scale, float screenW)
 {
     // Style 4: RPG 2 ("HUD 9 — matches Digital Bold speedo")
@@ -6549,7 +6703,7 @@ void CardHud::Render()
     Update();
 
     if (!Config::IsEnabled()) return;
-    if (!SettingsMenu::IsOpen() && SettingsMenu::IsOtherModMenuOpen()) return;
+
 
     CPlayerPed* pPed = FindPlayerPed(0);
     if (!pPed) return;
@@ -6619,6 +6773,10 @@ void CardHud::Render()
     else if (Config::GetHudStyle() == 4)
     {
         RenderDigitalBoldHud(pDevice, pPed, scale, screenW);
+    }
+    else if (Config::GetHudStyle() == 5)
+    {
+        RenderEssentialHud(pDevice, pPed, essentialScale(screenH), screenW);
     }
     else
     {

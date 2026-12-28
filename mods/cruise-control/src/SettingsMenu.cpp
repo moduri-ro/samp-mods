@@ -78,14 +78,14 @@ namespace
         const char* face = g_fontRegistered ? "Inter" : "Segoe UI";
         auto makeFont = [&](float px, UINT weight) -> ID3DXFont* {
             ID3DXFont* f = nullptr;
-            D3DXCreateFontA(pDevice, (std::max)(11, static_cast<int>(px * uiScale + 0.5f)),
+            D3DXCreateFontA(pDevice, -(std::max)(11, static_cast<int>(px * uiScale + 0.5f)),
                 0, weight, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
-                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, &f);
+                ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, &f);
             if (!f)
             {
-                D3DXCreateFontA(pDevice, (std::max)(11, static_cast<int>(px * uiScale + 0.5f)),
+                D3DXCreateFontA(pDevice, -(std::max)(11, static_cast<int>(px * uiScale + 0.5f)),
                     0, weight, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
-                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &f);
+                    ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &f);
             }
             return f;
         };
@@ -221,7 +221,7 @@ namespace SettingsMenu
     void Indicator(IDirect3DDevice9* dev, const char* text) {
         D3DVIEWPORT9 vp{};
         if (FAILED(dev->GetViewport(&vp))) return;
-        float scale=ModuriNav::Scale(float(vp.Width),float(vp.Height));
+        float scale=ModuriNav::WindowScale(float(vp.Width),float(vp.Height));
         EnsureFonts(dev,scale);
         if (!g_pFont) return;
         const float width=210*scale, height=28*scale;
@@ -268,7 +268,7 @@ namespace SettingsMenu
 
         const float screenW = static_cast<float>(vp.Width);
         const float screenH = static_cast<float>(vp.Height);
-        const float uiScale = ModuriNav::Scale(screenW,screenH);
+        const float uiScale = ModuriNav::WindowScale(screenW,screenH);
         EnsureFonts(pDevice, uiScale);
 
         SampUtils::ToggleCursor(true);
@@ -279,8 +279,10 @@ namespace SettingsMenu
         GetCursorPos(&pt);
         HWND hGameWnd = *reinterpret_cast<HWND*>(0x00C97C1C);
         if (hGameWnd) ScreenToClient(hGameWnd, &pt);
-        const float mx = static_cast<float>(pt.x);
-        const float my = static_cast<float>(pt.y);
+        RECT client{};
+        if(hGameWnd)GetClientRect(hGameWnd,&client);
+        const float mx=pt.x*(client.right>0?screenW/client.right:1.f);
+        const float my=pt.y*(client.bottom>0?screenH/client.bottom:1.f);
 
         const bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         const bool lmbClicked = lmbDown && !g_wasLmbDown;
@@ -310,8 +312,8 @@ namespace SettingsMenu
         float rightAreaOffX = padX + railW + splitGap * 2.0f;
         float rightAreaW    = colW * 2.0f + colGap;
         float winW          = rightAreaOffX + rightAreaW + padX;
-        const float btnH    = 50.0f * uiScale;
-        const float gap     = 12.0f * uiScale;
+        const float btnH    = 78.0f * uiScale;
+        const float gap     = 0.0f * uiScale;
         const float titleH  = 48.0f * uiScale;
 
         const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Count, 7);
@@ -341,21 +343,9 @@ namespace SettingsMenu
         }
 
         const float closeAreaW = 42.0f * uiScale;
-        const bool inTitleBar = (mx >= g_winX && mx <= g_winX + winW - closeAreaW &&
-                                 my >= g_winY && my <= g_winY + titleH);
-        if (lmbClicked && inTitleBar && s_resizingEdge == 0)
-        {
-            g_draggingWin = false;
-            g_dragOffX = mx - g_winX;
-            g_dragOffY = my - g_winY;
-        }
-        if (g_draggingWin && lmbDown)
-        {
-            g_winX = mx - g_dragOffX;
-            g_winY = my - g_dragOffY;
-        }
-        g_winX = 0.f;
-        g_winY = (std::max)(0.f,(std::min)(38.f*uiScale,screenH-winH));
+        g_draggingWin = ModuriNav::TrackWindow(screenW,screenH,uiScale,mx,my,lmbDown,lmbClicked);
+        g_winX = ModuriNav::WindowX(screenW,uiScale);
+        g_winY = ModuriNav::WindowY(screenH,uiScale)+13*uiScale;
 
         const bool uiClicked = lmbClicked && !g_draggingWin && (s_resizingEdge == 0);
         const bool uiDown    = lmbDown && !g_draggingWin && (s_resizingEdge == 0);
@@ -368,7 +358,7 @@ namespace SettingsMenu
 
 
 
-        DrawTextStr(g_pTitleFont, "Settings - Cruise Control", g_winX + 326.0f * uiScale, g_winY, winW - closeAreaW - 20.0f * uiScale, titleH,
+        DrawTextStr(g_pTitleFont, "Cruise Control", g_winX + 78.0f * uiScale, g_winY, winW - closeAreaW - 20.0f * uiScale, titleH,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
         const float closeAreaX = g_winX + winW - closeAreaW;
@@ -381,11 +371,10 @@ namespace SettingsMenu
         }
 
 
-        const float sepX = g_winX + padX + railW + splitGap;
-        DrawUtils::DrawFilledBox(pDevice, sepX, g_winY + titleH + 1.0f, 1.0f, winH - titleH - 2.0f, COL_BORDER);
-
-        const float secLabelY = g_winY + titleH + 8.0f * uiScale;
-        const float rowsTopY  = secLabelY + 22.0f * uiScale;
+        ModuriNav::SettingsRows::scale=uiScale;
+        ModuriNav::SettingsRows::pageCaption=g_pSmallFont;
+        const float secLabelY = g_winY + titleH + 24.0f * uiScale;
+        const float rowsTopY  = secLabelY + 32.0f * uiScale;
         const float rx        = g_winX + padX;
         const float col1X     = g_winX + rightAreaOffX;
         const float col2X     = col1X + colW + colGap;
@@ -445,10 +434,11 @@ namespace SettingsMenu
         toggle(3,"Keep cruise on Alt+Tab",cfg.background);
         char keyName[64]{};
         GetKeyNameTextA(MapVirtualKeyA(cfg.key,MAPVK_VK_TO_VSC)<<16,keyName,63);
-        if (DrawCycleRow(pDevice,col1X,at(4),pageWidth,btnH,uiScale,"Activation key",
-            binding ? "Press a key" : keyName,mx,my,uiClicked)) {
+        if (ModuriNav::SettingsRows::keycap(pDevice,g_pFont,"Activation key",
+            binding ? "Press key..." : keyName,binding,col1X,at(4),pageWidth,btnH,mx,my,uiClicked)) {
             binding = !binding;
         }
+        if(ModuriNav::Find::focus)binding=false;
         static bool held[256]{};
         for(int vk=8;vk<255;++vk) {
             if (!Cruise::Allowed(vk)) continue;
@@ -467,23 +457,13 @@ namespace SettingsMenu
         if (dirty) { Cruise::Save(); ShowToast("Saved"); }
 
         const float actionY = rowsTopY + static_cast<float>(maxRows) * (btnH + gap);
-        if (DrawActionBtn(pDevice, col1X, actionY, colW, btnH, uiScale, "Reset to Defaults", COL_RED, mx, my, uiClicked))
+        if (ModuriNav::FooterReset())
         {
             binding=false;
             Cruise::ResetDefaults();
             Cruise::Save();
             ShowToast("Reset!", 1000);
         }
-        if (DrawActionBtn(pDevice, col2X, actionY, colW, btnH, uiScale, "Close", COL_PURPLE, mx, my, uiClicked))
-        {
-            Close();
-            return;
-        }
-
-        // Footer hint
-        const float footY = g_winY + winH - 28.0f * uiScale;
-        DrawTextStr(g_pSmallFont, "Auto-saved to .ini | /cruisemod  /mods", col1X, footY, winW - railW - padX * 2.0f, 20.0f * uiScale,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
         DrawVectorCursor(pDevice, mx, my, uiScale);
     }

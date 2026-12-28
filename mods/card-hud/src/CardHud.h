@@ -42,6 +42,7 @@ private:
     static void RenderMinimalistHud(IDirect3DDevice9* pDevice, class CPlayerPed* pPed, float scale, float screenW);
     static void RenderGta6Hud(IDirect3DDevice9* pDevice, class CPlayerPed* pPed, float scale, float screenW);
     static void RenderRpgHud(IDirect3DDevice9* pDevice, class CPlayerPed* pPed, float scale, float screenW);
+    static void RenderEssentialHud(IDirect3DDevice9*, class CPlayerPed*, float, float);
     static void RenderDigitalBoldHud(IDirect3DDevice9* pDevice, class CPlayerPed* pPed, float scale, float screenW);
     static void RenderAdminReportsBadge(IDirect3DDevice9* pDevice, float rightEdge, float curY, float scale);
     static void RenderFPSCounter(IDirect3DDevice9* pDevice, float scale);

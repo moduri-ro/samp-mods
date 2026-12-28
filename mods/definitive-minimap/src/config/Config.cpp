@@ -163,10 +163,15 @@ namespace RadarConfig
 
         char zoomBuf[32]{};
         GetPrivateProfileStringA("Radar", "ZoomKey", "G", zoomBuf, sizeof(zoomBuf), ini.c_str());
+        int savedVk = GetPrivateProfileIntA("Radar", "ZoomKeyVk", 0, ini.c_str());
         if (zoomBuf[0] != '\0')
         {
             s_zoomKeyStr = zoomBuf;
-            s_zoomKeyVk = toupper(static_cast<unsigned char>(zoomBuf[0]));
+            s_zoomKeyVk = (savedVk > 0 && savedVk < 256) ? savedVk : toupper(static_cast<unsigned char>(zoomBuf[0]));
+        }
+        else if (savedVk > 0 && savedVk < 256)
+        {
+            s_zoomKeyVk = savedVk;
         }
 
         char buf[128]{};
@@ -234,6 +239,8 @@ namespace RadarConfig
         writeInt("Radar", "OffsetY", s_offsetY);
         writeInt("Radar", "BlipIconScale", s_blipScalePercent);
         writeInt("Radar", "MapDistance", s_mapDistancePercent);
+        writeStr("Radar", "ZoomKey", s_zoomKeyStr.c_str());
+        writeInt("Radar", "ZoomKeyVk", s_zoomKeyVk);
 
         writeInt("Settings", "Language", s_language);
 
@@ -266,6 +273,8 @@ namespace RadarConfig
         s_offsetY          = 19;
         s_blipScalePercent = 70;
         s_mapDistancePercent = 100;
+        s_zoomKeyVk        = 'G';
+        s_zoomKeyStr       = "G";
         s_circleColorR     = 255;
         s_circleColorG     = 255;
         s_circleColorB     = 255;
@@ -524,6 +533,17 @@ namespace RadarConfig
         s_borderColorG = std::clamp(g, 0, 255);
         s_borderColorB = std::clamp(b, 0, 255);
         s_borderColorA = std::clamp(a, 0, 255);
+        Save();
+    }
+
+    void SetZoomKey(int vk, const std::string& keyName)
+    {
+        if (vk <= 0 || vk >= 256) return;
+        s_zoomKeyVk = vk;
+        if (!keyName.empty())
+            s_zoomKeyStr = keyName;
+        else if (vk >= '0' && vk <= 'Z')
+            s_zoomKeyStr = std::string(1, static_cast<char>(vk));
         Save();
     }
 

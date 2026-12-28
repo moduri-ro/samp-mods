@@ -4,7 +4,7 @@
 #include "DrawUtils.h"
 #include "SampUtils.h"
 #include "ModuriNav.h"
-#include "../../../shared/EmbeddedInterFont.h"
+#include "../../../shared/ChatSurface.h"
 #include "SettingsMenu.h"
 #include "plugin.h"
 #include "RenderWare.h"
@@ -98,7 +98,7 @@ namespace
     ID3DXFont* s_pBoldFont = nullptr;
     ID3DXFont* s_pSmallFont = nullptr;
     int s_loadedFontHeight = 0;
-    bool s_fontResourceLoaded = false;
+
 
     void* s_currentDialogPtr = nullptr;
     DialogRenderer::FnDialogClose s_origCloseFn = nullptr;
@@ -198,8 +198,8 @@ namespace
     {
         DialogMetrics m;
         m.compact = (theme == 2);
-        m.padX = (m.compact ? 11.0f : 14.0f) * uiScale;
-        m.headerH = (m.compact ? 42.0f : 48.0f) * uiScale;
+        m.padX = (m.compact ? 12.0f : 17.0f) * uiScale;
+        m.headerH = (m.compact ? 44.0f : 52.0f) * uiScale;
         m.itemH = m.compact
             ? (std::max)(28.0f * uiScale, fontH + 6.0f * uiScale)
             : (std::max)(32.0f * uiScale, fontH + 8.0f * uiScale);
@@ -210,8 +210,8 @@ namespace
         m.inputH = (m.compact ? 38.0f : 44.0f) * uiScale;
         m.btnH = m.compact ? (38.0f * uiScale) : (44.0f * uiScale);
         m.footerH = m.btnH + (m.compact ? 16.0f : 20.0f) * uiScale;
-        m.radWin = 6.0f * uiScale;
-        m.radCtrl = 3.0f * uiScale;
+        m.radWin = 9.0f * uiScale;
+        m.radCtrl = 6.0f * uiScale;
         return m;
     }
 
@@ -398,15 +398,10 @@ namespace
         if (!pDevice)
             return;
 
-        if (!s_fontResourceLoaded)
-        {
-            s_fontResourceLoaded = ModuriFont::EnsureInterLoaded();
-        }
-
         const float baseFs = static_cast<float>(Config::GetFontSize());
-        const int targetH = std::clamp(static_cast<int>(baseFs * uiScale + 0.5f), 12, 72);
+        const int targetH = std::clamp(static_cast<int>(baseFs * uiScale + 0.5f), 14, 72);
         const int targetBoldH = std::clamp(static_cast<int>((baseFs + 3.0f) * uiScale + 0.5f), 14, 82);
-        const int targetSmallH = std::clamp(static_cast<int>((std::max)(11.0f, baseFs - 4.0f) * uiScale + 0.5f), 11, 62);
+        const int targetSmallH = std::clamp(static_cast<int>((std::max)(11.0f, baseFs - 3.0f) * uiScale + 0.5f), 11, 62);
         if (s_pBodyFont && s_loadedFontHeight != targetH)
         {
             if (s_pBodyFont)  { s_pBodyFont->Release();  s_pBodyFont = nullptr; }
@@ -417,23 +412,23 @@ namespace
         }
         s_loadedFontHeight = targetH;
 
-        const char* face = s_fontResourceLoaded ? "Inter" : "Segoe UI";
+        const char* face = ChatSurface::Face;
         auto createF = [&](int h, UINT weight, ID3DXFont** out, const char* tag) {
             if (*out) return;
             HRESULT hr1 = D3DXCreateFontA(pDevice, h, 0, weight, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
             HRESULT hr2 = S_OK;
             if (!*out)
                 hr2 = D3DXCreateFontA(pDevice, h, 0, weight, 1, FALSE, DEFAULT_CHARSET,
-                    OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", out);
+                    OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", out);
             if (!s_loggedFonts)
                 WriteDiagLog("[Dialogs] Font %s (h=%d, face=%s): ptr=%p hr1=0x%08X hr2=0x%08X",
                              tag, h, face, *out, static_cast<unsigned>(hr1), static_cast<unsigned>(hr2));
         };
 
-        createF(targetH, FW_NORMAL, &s_pBodyFont, "Body");
-        createF(targetBoldH, FW_SEMIBOLD, &s_pBoldFont, "Bold");
-        createF(targetSmallH, FW_NORMAL, &s_pSmallFont, "Small");
+        createF(targetH, FW_BOLD, &s_pBodyFont, "Body");
+        createF(targetBoldH, FW_BOLD, &s_pBoldFont, "Bold");
+        createF(targetSmallH, FW_BOLD, &s_pSmallFont, "Small");
         s_loggedFonts = true;
     }
 
@@ -760,7 +755,7 @@ namespace
             const bool showSearch = (Config::GetSearchMode() == 2) ||
                                     (Config::GetSearchMode() != 3 && s_searchOpen);
             const float searchBarH = showSearch ? (m.searchH + m.searchGap) : 0.0f;
-            const float tabHdrH = s_dialog.hasHeaders ? (32.0f * uiScale + 4.0f * uiScale) : 0.0f;
+            const float tabHdrH = s_dialog.hasHeaders ? 32.0f * uiScale : 0.0f;
 
             const int visibleCount = (std::max)(1, static_cast<int>(s_filteredRows.size()));
             const int targetRows = (std::max)(3, (std::min)(visibleCount, 10));
@@ -844,9 +839,9 @@ namespace
         const bool hov = rcBtn.Contains(mouseX, mouseY);
         const DWORD fill = (hov && lmbDown) ? colBtnAct : (hov ? colBtnHover : colBtn);
         const DWORD bor = hov ? colBorderHover : colBorder;
-        const float rad = 3.0f * uiScale;
+        const float rad = 6.0f * uiScale;
         DrawUtils::DrawRoundedRect(pDevice, rcBtn.x, rcBtn.y, rcBtn.w, rcBtn.h, rad, fill);
-        DrawUtils::DrawRoundedBorder(pDevice, rcBtn.x, rcBtn.y, rcBtn.w, rcBtn.h, rad, 1.0f * uiScale, bor);
+        DrawUtils::DrawRoundedBorder(pDevice, rcBtn.x, rcBtn.y, rcBtn.w, rcBtn.h, rad, 1.0f, bor);
 
         if (pFont && label && label[0])
         {
@@ -863,16 +858,16 @@ namespace
                              float mouseX, float mouseY, float uiScale, float alphaMul,
                              DWORD accentCol, DWORD bgPanelCol, DWORD borderCol, DWORD textCol, DWORD mutedCol)
     {
-        const float rad = 3.0f * uiScale;
+        const float rad = 6.0f * uiScale;
         const bool hovered = box.Contains(mouseX, mouseY);
-        const DWORD fillCol = DrawUtils::ScaleAlpha(D3DCOLOR_ARGB(255, 5, 5, 9), alphaMul);
-        const DWORD borHoverCol = DrawUtils::MakeColor(255, 52, 54, 74, alphaMul);
-        const DWORD borFocusedCol = DrawUtils::MakeColor(255, 68, 71, 95, alphaMul);
+        const DWORD fillCol = DrawUtils::ScaleAlpha(0xeb141519, alphaMul);
+        const DWORD borHoverCol = DrawUtils::ScaleAlpha(0x50ffffff, alphaMul);
+        const DWORD borFocusedCol = DrawUtils::ScaleAlpha(accentCol, alphaMul*.45f);
         const DWORD borCol = st.focused ? borFocusedCol
                                         : (hovered ? borHoverCol : DrawUtils::ScaleAlpha(borderCol, alphaMul));
 
         DrawUtils::DrawRoundedRect(pDevice, box.x, box.y, box.w, box.h, rad, fillCol);
-        DrawUtils::DrawRoundedBorder(pDevice, box.x, box.y, box.w, box.h, rad, 1.0f * uiScale, borCol);
+        DrawUtils::DrawRoundedBorder(pDevice, box.x, box.y, box.w, box.h, rad, 1.0f, borCol);
 
         float rightReserved = 10.0f * uiScale;
 
@@ -1606,6 +1601,11 @@ bool DialogRenderer::IsCustomDialogVisible()
     return ShouldSuppressStockDialog() && !SettingsMenu::IsOpen();
 }
 
+bool DialogRenderer::HasActiveDialog()
+{
+    return s_hasDialog;
+}
+
 bool DialogRenderer::Render()
 {
     if (!Config::GetEnabled() || !s_hasDialog)
@@ -1739,28 +1739,27 @@ bool DialogRenderer::Render()
     // Colors matching /mods Dark OLED SettingsMenu
     const int theme = Config::GetThemeStyle();
     const DialogMetrics m = ComputeDialogMetrics(theme, static_cast<float>(s_loadedFontHeight), uiScale);
-    const float baseThemeOpacity = (theme == 1) ? 0.80f : 1.0f;
-    const float winOpacity = (static_cast<float>(Config::GetOpacity()) / 100.0f) * baseThemeOpacity * animT;
+    const auto surface = theme == 1 ? ChatSurface::Surface::Midnight : ChatSurface::Surface::Window;
+    const float winOpacity = (static_cast<float>(Config::GetOpacity()) / 100.0f) * animT;
     const float fgAlpha = animT;
 
-    int accR = 139, accG = 92, accB = 246;
+    int accR=255, accG=80, accB=94;
     Config::GetAccentColor(accR, accG, accB);
     const DWORD colAccent = D3DCOLOR_ARGB(255, accR, accG, accB);
-    const DWORD colBg = DrawUtils::MakeColor(255, 11, 11, 18, winOpacity);
-    const DWORD colPanel = DrawUtils::MakeColor(255, 14, 14, 22, (std::min)(1.0f, winOpacity + 0.03f));
-    const DWORD colRowSel = DrawUtils::MakeColor(255, 21, 21, 29, fgAlpha);
-    const DWORD colRowSelHover = DrawUtils::MakeColor(255, 28, 28, 39, fgAlpha);
-    const DWORD colRowHov = DrawUtils::MakeColor(255, 12, 12, 19, fgAlpha);
-    const DWORD colRowAct = DrawUtils::MakeColor(255, 17, 17, 25, fgAlpha);
-    const DWORD colBorder = DrawUtils::MakeColor(255, 35, 35, 47, fgAlpha);
-    const DWORD colBorHover = DrawUtils::MakeColor(255, 52, 54, 74, fgAlpha);
-    const DWORD colLine = DrawUtils::MakeColor(255, 35, 35, 43, fgAlpha);
-    const DWORD colBtn = DrawUtils::MakeColor(255, 5, 5, 9, fgAlpha);
-    const DWORD colBtnHover = DrawUtils::MakeColor(255, 21, 21, 31, fgAlpha);
-    const DWORD colBtnAct = DrawUtils::MakeColor(255, 26, 26, 38, fgAlpha);
-    const DWORD colText = D3DCOLOR_ARGB(255, 232, 232, 240);
-    const DWORD colText2 = D3DCOLOR_ARGB(255, 197, 203, 218);
-    const DWORD colMuted = D3DCOLOR_ARGB(255, 154, 154, 176);
+    const DWORD colPanel = DrawUtils::ScaleAlpha(0xeb141519,winOpacity);
+    const DWORD colRowSel = DrawUtils::ScaleAlpha(colAccent,fgAlpha*.15f);
+    const DWORD colRowSelHover = DrawUtils::ScaleAlpha(colAccent,fgAlpha*.22f);
+    const DWORD colRowHov = DrawUtils::ScaleAlpha(ChatSurface::Hover,fgAlpha);
+    const DWORD colRowAct = DrawUtils::ScaleAlpha(0x24ffffff,fgAlpha);
+    const DWORD colBorder = DrawUtils::ScaleAlpha(ChatSurface::Stroke,fgAlpha);
+    const DWORD colBorHover = DrawUtils::ScaleAlpha(0x50ffffff,fgAlpha);
+    const DWORD colLine = DrawUtils::ScaleAlpha(ChatSurface::Separator,fgAlpha);
+    const DWORD colBtn = DrawUtils::ScaleAlpha(0xff32353c,fgAlpha);
+    const DWORD colBtnHover = DrawUtils::ScaleAlpha(0xff464951,fgAlpha);
+    const DWORD colBtnAct = DrawUtils::ScaleAlpha(0xff272a30,fgAlpha);
+    const DWORD colText = ChatSurface::Ink;
+    const DWORD colText2 = ChatSurface::Secondary;
+    const DWORD colMuted = ChatSurface::Muted;
 
     HWND hGameWnd = RsGlobal.ps ? RsGlobal.ps->window : GetActiveWindow();
     const bool isFgWnd = (!hGameWnd || GetForegroundWindow() == hGameWnd);
@@ -1781,11 +1780,7 @@ bool DialogRenderer::Render()
     const float headerH = m.headerH;
     const float footerH = m.footerH;
 
-    // Base dark background (strictly bounded inside the window, no outer offset texture)
-    DrawUtils::DrawRoundedRect(pDevice, wx, wy, s_winW, s_winH, m.radWin,
-                               DrawUtils::MakeColor(255, 0, 0, 0, winOpacity));
-    DrawUtils::DrawRoundedRect(pDevice, wx, wy, s_winW, s_winH, m.radWin, colBg);
-    DrawUtils::DrawFilledBox(pDevice, wx + padX, wy + headerH - 1.0f, s_winW - padX * 2.0f, 1.0f, colLine);
+    ChatSurface::panel(pDevice,wx,wy,s_winW,s_winH,headerH,footerH,m.radWin,winOpacity,fgAlpha,0,false,surface);
 
     // Header buttons (right to left): Close X, Gear Settings, Search (lists), Copy (msgbox)
     const float iconBtnSz = 28.0f * uiScale;
@@ -1810,7 +1805,7 @@ bool DialogRenderer::Render()
         if (hov)
             DrawUtils::DrawRoundedRect(pDevice, s_rcBtnGear.x, s_rcBtnGear.y, iconBtnSz, iconBtnSz, m.radCtrl, colBtnHover);
         DrawUtils::DrawIconGear(pDevice, s_rcBtnGear.x + iconBtnSz * 0.5f, s_rcBtnGear.y + iconBtnSz * 0.5f,
-                                0.85f * uiScale, DrawUtils::ScaleAlpha(hov ? colText : colMuted, fgAlpha));
+                                1.0f * uiScale, DrawUtils::ScaleAlpha(hov ? colText : colMuted, fgAlpha));
     }
 
     const bool isListStyle = (s_dialog.style == SampDialogStyle::List ||
@@ -1898,9 +1893,6 @@ bool DialogRenderer::Render()
             const float msgLineH = static_cast<float>(s_loadedFontHeight) + 5.0f * uiScale;
             const float totalContentH = static_cast<float>(s_msgVisualLines.size()) * msgLineH + 12.0f * uiScale;
 
-            DrawUtils::DrawRoundedRect(pDevice, contentX, curY, contentW, msgAreaH, m.radCtrl, colPanel);
-            DrawUtils::DrawRoundedBorder(pDevice, contentX, curY, contentW, msgAreaH, m.radCtrl, 1.0f * uiScale, colBorder);
-
             s_maxScrollY = (std::max)(0.0f, totalContentH - msgAreaH);
             s_scrollY = std::clamp(s_scrollY, 0.0f, s_maxScrollY);
             s_targetScrollY = std::clamp(s_targetScrollY, 0.0f, s_maxScrollY);
@@ -1960,7 +1952,7 @@ bool DialogRenderer::Render()
 
                 DrawUtils::DrawRoundedRect(pDevice, trackX, trackY, scrollW, trackH, scrollW * 0.5f, DrawUtils::ScaleAlpha(colBtn, fgAlpha));
                 const bool thumbHov = s_rcScrollThumb.Contains(mouseX, mouseY) || s_draggingScrollbar;
-                const DWORD thumbCol = thumbHov ? DrawUtils::MakeColor(255, 78, 78, 122, fgAlpha) : DrawUtils::MakeColor(255, 59, 59, 94, fgAlpha);
+                const DWORD thumbCol = thumbHov ? DrawUtils::ScaleAlpha(colMuted,fgAlpha) : DrawUtils::ScaleAlpha(0x887d828b,fgAlpha);
                 DrawUtils::DrawRoundedRect(pDevice, trackX, thumbY, scrollW, thumbH, scrollW * 0.5f, thumbCol);
             }
 
@@ -2064,9 +2056,7 @@ bool DialogRenderer::Render()
         if (s_dialog.hasHeaders)
         {
             const float tabHdrH = 32.0f * uiScale;
-            DrawUtils::DrawRoundedRect(pDevice, contentX, curY, contentW, tabHdrH, m.radCtrl, colPanel);
-            DrawUtils::DrawRoundedBorder(pDevice, contentX, curY, contentW, tabHdrH, m.radCtrl, 1.0f * uiScale, colBorder);
-
+            DrawUtils::DrawFilledBox(pDevice,contentX,curY+tabHdrH-1,contentW,1,colLine);
             float cx = contentX + 14.0f * uiScale;
             for (int c = 0; c < s_dialog.columnCount && c < static_cast<int>(s_dialog.headerColumns.size()); ++c)
             {
@@ -2075,7 +2065,7 @@ bool DialogRenderer::Render()
                           cx, curY, tabHdrH, colMuted, fgAlpha, cx + cw - 8.0f * uiScale);
                 cx += cw;
             }
-            listViewTop += tabHdrH + 4.0f * uiScale;
+            listViewTop += tabHdrH;
         }
 
         const float listViewH = (std::max)(itemH, curY + listContainerH - listViewTop);
@@ -2091,12 +2081,9 @@ bool DialogRenderer::Render()
         const float rowsWidth = contentW - (hasScroll ? (scrollW + 10.0f * uiScale) : 0.0f);
         s_rcBodyViewport = { contentX, listViewTop, rowsWidth, listViewH };
 
-        // Outer background for unified solid list container
-        DrawUtils::DrawRoundedRect(pDevice, contentX, listViewTop, rowsWidth, listViewH, m.radCtrl, colBtn);
-
         RECT scissor = {
             static_cast<LONG>(contentX - 1.0f),
-            static_cast<LONG>(listViewTop - 1.0f),
+            static_cast<LONG>(ceilf(listViewTop)),
             static_cast<LONG>(contentX + rowsWidth + 1.0f),
             static_cast<LONG>(listViewTop + listViewH + 1.0f)
         };
@@ -2165,7 +2152,7 @@ bool DialogRenderer::Render()
         pDevice->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
 
         // Outer border for the unified solid list container
-        DrawUtils::DrawRoundedBorder(pDevice, contentX, listViewTop, rowsWidth, listViewH, m.radCtrl, 1.0f * uiScale, colBorder);
+
 
         if (hasScroll)
         {
@@ -2179,12 +2166,12 @@ bool DialogRenderer::Render()
 
             DrawUtils::DrawRoundedRect(pDevice, trackX, trackY, scrollW, trackH, scrollW * 0.5f, DrawUtils::ScaleAlpha(colBtn, fgAlpha));
             const bool thumbHov = s_rcScrollThumb.Contains(mouseX, mouseY) || s_draggingScrollbar;
-            const DWORD thumbCol = thumbHov ? DrawUtils::MakeColor(255, 78, 78, 122, fgAlpha) : DrawUtils::MakeColor(255, 59, 59, 94, fgAlpha);
+            const DWORD thumbCol = thumbHov ? DrawUtils::ScaleAlpha(colMuted,fgAlpha) : DrawUtils::ScaleAlpha(0x887d828b,fgAlpha);
             DrawUtils::DrawRoundedRect(pDevice, trackX, thumbY, scrollW, thumbH, scrollW * 0.5f, thumbCol);
         }
     }
 
-    // Footer buttons matching /mods (both Select and Close share the same clean #050509 + #23232F style)
+    // Primary action uses the configured accent and the chat tab marker.
     const float footerY = wy + s_winH - footerH;
     DrawUtils::DrawFilledBox(pDevice, wx + padX, footerY, s_winW - padX * 2.0f, 1.0f, colLine);
 
@@ -2215,7 +2202,11 @@ bool DialogRenderer::Render()
 
     s_rcBtn1 = { btnsStartX, btnY, btn1W, btnH };
     DrawDialogFooterButton(pDevice, s_pBodyFont, s_dialog.button1.c_str(), s_rcBtn1, uiScale, fgAlpha,
-                           mouseX, mouseY, lmbDownNow, colBtn, colBtnHover, colBtnAct, colBorder, colBorHover, colText);
+                           mouseX, mouseY, lmbDownNow, DrawUtils::ScaleAlpha(colAccent,.18f*fgAlpha),
+                           DrawUtils::ScaleAlpha(colAccent,.28f*fgAlpha),DrawUtils::ScaleAlpha(colAccent,.36f*fgAlpha),
+                           DrawUtils::ScaleAlpha(colAccent,.25f*fgAlpha),DrawUtils::ScaleAlpha(colAccent,.55f*fgAlpha),colText);
+    DrawUtils::DrawFilledBox(pDevice,btnsStartX+9*uiScale,btnY+btnH-2*uiScale,btn1W-18*uiScale,2*uiScale,
+                             DrawUtils::ScaleAlpha(colAccent,fgAlpha));
     {
         int drawRet = s_pBodyFont ? 1 : -1;
         if (s_pBodyFont)
@@ -2249,7 +2240,7 @@ bool DialogRenderer::Render()
     }
 
     // Outer window border
-    DrawUtils::DrawRoundedBorder(pDevice, wx, wy, s_winW, s_winH, m.radWin, 1.0f * uiScale, colBorder);
+
 
     // Copied toast pill
     if (s_copiedToastTick != 0 && GetTickCount() - s_copiedToastTick < 1300 && s_pSmallFont)
@@ -2291,11 +2282,8 @@ bool DialogRenderer::Render()
         if (tipX + tipW > screenW - 10.0f) tipX = (std::max)(10.0f, screenW - tipW - 10.0f);
         if (tipY + tipH > screenH - 10.0f) tipY = (std::max)(10.0f, wy - tipH - 8.0f * uiScale);
 
-        // Soft shadow + dark tooltip card + accent left bar
-        DrawUtils::DrawRoundedRect(pDevice, tipX + 2.0f * uiScale, tipY + 4.0f * uiScale, tipW, tipH,
-                                   5.0f * uiScale, DrawUtils::ScaleAlpha(0x88000000u, fgAlpha));
         DrawUtils::DrawRoundedRect(pDevice, tipX, tipY, tipW, tipH,
-                                   5.0f * uiScale, DrawUtils::ScaleAlpha(0xF611131Bu, fgAlpha));
+                                   5.0f * uiScale, DrawUtils::ScaleAlpha(0xfa202226u, fgAlpha));
         DrawUtils::DrawRoundedBorder(pDevice, tipX, tipY, tipW, tipH,
                                      5.0f * uiScale, 1.0f * uiScale, DrawUtils::ScaleAlpha(colAccent, fgAlpha * 0.55f));
         DrawUtils::DrawFilledBox(pDevice, tipX + 1.0f, tipY + 7.0f * uiScale,

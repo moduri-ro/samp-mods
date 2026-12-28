@@ -12,6 +12,7 @@
 
 #include "Config.h"
 #include "DrawUtils.h"
+#include "../../../shared/ChatSurface.h"
 #include "MenuIcons.h"
 #include "ModuriNav.h"
 #include "SampUtils.h"
@@ -47,6 +48,8 @@ namespace
     int   g_lastClickId = -999;
     DWORD g_lastClickMs = 0;
     bool  g_prevLmb     = false;
+    bool  g_draggingScrollbar = false;
+    float g_scrollDragOffsetY = 0.0f;
 
     inline D3DCOLOR ApplyAlpha(D3DCOLOR col, float alphaScale)
     {
@@ -87,21 +90,21 @@ namespace
         {
             HRESULT hr = D3DXCreateFontA(
                 pDevice, (std::max)(8, height), 0, weight, 1, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                "Inter", out);
+                OUT_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                ChatSurface::Face, out);
             if (FAILED(hr) || !*out)
             {
                 D3DXCreateFontA(
                     pDevice, (std::max)(8, height), 0, weight, 1, FALSE, DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                    OUT_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                     "Segoe UI", out);
             }
         };
 
-        createFont(static_cast<int>(22.0f * uiScale + 0.5f), FW_SEMIBOLD, &s_pHeadFont);
-        createFont(static_cast<int>(19.0f * uiScale + 0.5f), FW_NORMAL,   &s_pBodyFont);
-        createFont(static_cast<int>(19.0f * uiScale + 0.5f), FW_SEMIBOLD, &s_pSemiFont);
-        createFont(static_cast<int>(16.0f * uiScale + 0.5f), FW_SEMIBOLD, &s_pColFont);
+        createFont(static_cast<int>(22.0f * uiScale + 0.5f), FW_BOLD, &s_pHeadFont);
+        createFont(static_cast<int>(18.0f * uiScale + 0.5f), FW_BOLD,     &s_pBodyFont);
+        createFont(static_cast<int>(19.0f * uiScale + 0.5f), FW_BOLD, &s_pSemiFont);
+        createFont(static_cast<int>(16.0f * uiScale + 0.5f), FW_BOLD, &s_pColFont);
         s_fontScale = uiScale;
     }
 
@@ -758,6 +761,10 @@ namespace
             }
             if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK)
             {
+                if (msg == WM_LBUTTONUP && g_draggingScrollbar)
+                {
+                    return 0;
+                }
                 float mx = static_cast<float>(static_cast<short>(LOWORD(lp)));
                 float my = static_cast<float>(static_cast<short>(HIWORD(lp)));
                 if (mx >= g_sbWinX && mx <= g_sbWinX + g_sbWinW &&
@@ -889,29 +896,29 @@ namespace
         // Keep the table anchored as players join and leave. Fit the configured
         // page to the viewport, reducing rows before shrinking the type.
         if (screenW < 240 || screenH < 180) return;
-        const float footerUnits = ScoreboardCfg::g_cfg.showFps ? 30.f : 12.f;
-        const float fixedUnits = 43.f + 4.f + 26.f + footerUnits;
+        const float footerUnits = 32.f;
+        const float fixedUnits = 48.f + 30.f + 8.f + footerUnits;
         const float requested = (std::clamp)(screenH / 1080.f, 0.80f, 3.5f) * ScoreboardCfg::g_cfg.scale;
         const float uiScale = (std::min)({requested, (screenW - 24.f) / 580.f,
-                                          (screenH - 24.f) / (fixedUnits + 8.f * 25.f)});
+                                          (screenH - 24.f) / (fixedUnits + 8.f * 31.f)});
         EnsureFonts(pDevice, uiScale);
         EnsureWndProcHooked();
 
-        const int capacity = (std::max)(8, int(((screenH - 24.f) / uiScale - fixedUnits) / 25.f));
+        const int capacity = (std::max)(8, int(((screenH - 24.f) / uiScale - fixedUnits) / 31.f));
         const int visibleRows = (std::min)(ScoreboardCfg::g_cfg.maxRows, capacity);
         const int displayRows = (std::min)(visibleRows, g_cachedCount);
         const int maxScroll = (std::max)(0, g_cachedCount - visibleRows);
         g_scrollOffset = (std::clamp)(g_scrollOffset, 0, maxScroll);
 
         float winW      = 580.f * uiScale;
-        float padX      = 12.f * uiScale;
-        float headerH   = 43.f * uiScale;
-        float topGap    = 4.f * uiScale;
-        float colHdrH   = 26.f * uiScale;
-        float rowH      = 25.f * uiScale;
+        float padX      = 18.f * uiScale;
+        float headerH   = 48.f * uiScale;
+        constexpr float topGap = 0.f;
+        float colHdrH   = 30.f * uiScale;
+        float rowH      = 31.f * uiScale;
         float listH     = visibleRows * rowH;
         float footerH   = footerUnits * uiScale;
-        float winH      = headerH + topGap + colHdrH + listH + footerH;
+        float winH      = headerH + topGap + colHdrH + listH + 8.f * uiScale + footerH;
         float winX      = (screenW - winW) * 0.5f;
         float winY      = (screenH - winH) * 0.5f;
 
@@ -925,40 +932,46 @@ namespace
         g_sbWinW = winW * toClientX;
         g_sbWinH = winH * toClientY;
 
-        float radius = 6.0f * uiScale;
-
-        // Dialogs.asi Dark OLED palette (keep default 90% look solid; fade inner table when lowered below 90%)
-        float innerScale   = fadeAlpha * ((ScoreboardCfg::g_cfg.opacity < 0.90f) ? (ScoreboardCfg::g_cfg.opacity / 0.90f) : 1.0f);
-        int panelAlpha     = static_cast<int>(255.0f * ScoreboardCfg::g_cfg.opacity * fadeAlpha + 0.5f);
-        D3DCOLOR colBg     = D3DCOLOR_ARGB((std::clamp)(panelAlpha, 0, 255), 11, 11, 18); // #0B0B12
-        D3DCOLOR colPanel  = ApplyAlpha(D3DCOLOR_ARGB(255, 14, 14, 22), innerScale);     // #0E0E16
-        D3DCOLOR colBox    = ApplyAlpha(D3DCOLOR_ARGB(255, 5, 5, 9), innerScale);        // #050509
-        D3DCOLOR colBorder = ApplyAlpha(D3DCOLOR_ARGB(255, 35, 35, 47), innerScale);     // #23232F
-        D3DCOLOR colLine   = ApplyAlpha(D3DCOLOR_ARGB(255, 35, 35, 43), innerScale);     // #23232B
-        D3DCOLOR colRowDiv = ApplyAlpha(D3DCOLOR_ARGB(255, 22, 22, 32), innerScale);
-        D3DCOLOR colRowSel = ApplyAlpha(D3DCOLOR_ARGB(255, 46, 35, 75), innerScale);
-        D3DCOLOR colPurple = ApplyAlpha(D3DCOLOR_ARGB(255, 139, 92, 246), fadeAlpha);    // #8B5CF6
-        D3DCOLOR colThumb  = ApplyAlpha(D3DCOLOR_ARGB(255, 59, 59, 94), fadeAlpha);      // #3B3B5E
-        D3DCOLOR colWhite  = ApplyAlpha(D3DCOLOR_ARGB(255, 232, 232, 240), fadeAlpha);   // #E8E8F0
-        D3DCOLOR colMuted  = ApplyAlpha(D3DCOLOR_ARGB(255, 154, 154, 176), fadeAlpha);   // #9A9AB0
-        D3DCOLOR colText   = ApplyAlpha(D3DCOLOR_ARGB(255, 230, 232, 239), fadeAlpha);
-        D3DCOLOR colText2  = ApplyAlpha(D3DCOLOR_ARGB(255, 197, 203, 218), fadeAlpha);   // #C5CBDA
-
-        // Base dark window (Dialogs.asi style)
-        DrawUtils::DrawRoundedRect(pDevice, winX, winY, winW, winH, radius, colBg);
-        DrawUtils::DrawRoundedBorder(pDevice, winX, winY, winW, winH, radius, 1.0f, colBorder);
+        const float opacity=ScoreboardCfg::g_cfg.opacity;
+        const auto colLine=ApplyAlpha(ChatSurface::Separator,fadeAlpha);
+        const auto colRowDiv=ApplyAlpha(0x0dffffff,fadeAlpha);
+        const auto colRowSel=ApplyAlpha(0x25ff505e,fadeAlpha);
+        const auto colAccent=ApplyAlpha(ChatSurface::Coral,fadeAlpha);
+        const auto colPanel=ApplyAlpha(0x16ffffff,fadeAlpha);
+        const auto colThumb=ApplyAlpha(0x887d828b,fadeAlpha);
+        const auto colWhite=ApplyAlpha(ChatSurface::Ink,fadeAlpha);
+        const auto colMuted=ApplyAlpha(ChatSurface::Muted,fadeAlpha);
+        const auto colText=ApplyAlpha(ChatSurface::Ink,fadeAlpha);
+        const auto colText2=ApplyAlpha(ChatSurface::Secondary,fadeAlpha);
+        const bool ro = ModuriNav::Romanian();
+        const char* sortLabel = ro ? "Sortare" : "Sort";
+        const char* scoreLabel = ro ? "Scor" : "Score";
+        const float labelW = (ro ? 82.f : 60.f)*uiScale;
+        const float idTabW = 46.f*uiScale, scoreTabW = 72.f*uiScale;
+        const float idTabX = winX + labelW, scoreTabX = idTabX + idTabW;
+        const float fpsW = ScoreboardCfg::g_cfg.showFps ? 94.f*uiScale : 10.f*uiScale;
+        const float stripW = labelW + idTabW + scoreTabW + fpsW;
+        const float footerY = winY + winH - footerH;
+        ChatSurface::panel(pDevice,winX,winY,winW,winH,headerH,footerH,9.f*uiScale,
+            opacity*fadeAlpha,fadeAlpha,stripW,false,ChatSurface::Surface::Window);
 
         float colGap = 14.0f * uiScale;
 
         char cntBuf[32];
-        std::snprintf(cntBuf, sizeof(cntBuf), "Players: %d", g_cachedCount);
-        const float countW = MeasureTextWidth(s_pHeadFont, cntBuf) + 2.f;
+        if (g_scrollOffset > 0)
+            std::snprintf(cntBuf,sizeof(cntBuf),"%d - %d  /  %d",g_scrollOffset+1,g_scrollOffset+displayRows,g_cachedCount);
+        else
+            std::snprintf(cntBuf,sizeof(cntBuf),"%s: %d",ro ? "Jucatori" : "Players",g_cachedCount);
+        const float countW = MeasureTextWidth(s_pColFont, cntBuf) + 2.f;
         const float countX = winX + winW - padX - countW;
-        DrawTextRight(s_pHeadFont, cntBuf, countX, winY, countW, headerH, colWhite);
+        const float chipH=26.f*uiScale;
+        DrawUtils::DrawRoundedRect(pDevice,countX-10*uiScale,winY+(headerH-chipH)*.5f,
+                                   countW+18*uiScale,chipH,chipH*.5f,ApplyAlpha(0x17ffffff,fadeAlpha));
+        DrawTextRight(s_pColFont, cntBuf, countX, winY, countW, headerH, colWhite);
 
         std::string host = SampUtils::GetServerHostName();
         if (host.empty()) host = "SA-MP Server";
-        float hostMaxW = (std::max)(80.0f, (countX - 16.0f * uiScale) - (winX + padX));
+        float hostMaxW = (std::max)(80.0f, (countX - 24.0f * uiScale) - (winX + padX));
         char trimmedHost[128];
         TrimTextToWidth(s_pHeadFont, host.c_str(), hostMaxW, trimmedHost, sizeof(trimmedHost));
         DrawTextLeft(s_pHeadFont, trimmedHost, winX + padX, winY, hostMaxW, headerH, colWhite);
@@ -975,21 +988,15 @@ namespace
         bool lmbClicked = lmbDown && !g_prevLmb;
         g_prevLmb = lmbDown;
 
-        // Inner list container (#050509 + #23232F border, Dialogs.asi list style)
-        float boxX = winX + padX;
+        float boxX = winX + 6.f*uiScale;
         float boxY = winY + headerH + topGap;
-        float boxW = winW - padX * 2.0f;
+        float boxW = winW - 12.f*uiScale;
         float boxH = colHdrH + listH;
-        DrawUtils::DrawRoundedRect(pDevice, boxX, boxY, boxW, boxH, 4.0f * uiScale, colBox);
-        DrawUtils::DrawRoundedBorder(pDevice, boxX, boxY, boxW, boxH, 4.0f * uiScale, 1.0f, colBorder);
-
-        // Column header strip inside container (#0E0E16)
-        DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, boxY + 1.0f, boxW - 2.0f, colHdrH - 1.0f, colPanel);
-        DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, boxY + colHdrH - 1.0f, boxW - 2.0f, 1.0f, colLine);
+        DrawUtils::DrawFilledBox(pDevice, boxX, boxY+colHdrH-1, boxW, 1, colLine);
 
         // Columns: ID 46 (left-aligned) | Name flex | Score 84 | Ping 68 + scrollbar gutter
         float sbReserve = (g_cachedCount > visibleRows) ? 14.0f * uiScale : 0.0f;
-        float inPadX    = 14.0f * uiScale;
+        float inPadX    = 12.0f * uiScale;
         float colIdW    = 46.0f * uiScale;
         float colScoreW = 84.0f * uiScale;
         float colPingW  = 68.0f * uiScale;
@@ -1001,12 +1008,88 @@ namespace
         float xPing  = xScore + colScoreW + colGap;
 
         float colHdrY = boxY;
-        DrawTextLeft( s_pColFont, "ID",    xId,    colHdrY, colIdW,    colHdrH, colMuted);
-        DrawTextLeft( s_pColFont, "NAME",  xName,  colHdrY, colNameW,  colHdrH, colMuted);
-        DrawTextRight(s_pColFont, "SCORE", xScore, colHdrY, colScoreW, colHdrH, colMuted);
-        DrawTextRight(s_pColFont, "PING",  xPing,  colHdrY, colPingW,  colHdrH, colMuted);
+        auto hit = [&](float x,float y,float w,float h){
+            return !g_draggingScrollbar && mx>=x && mx<x+w && my>=y && my<y+h;
+        };
+        const bool overId = hit(idTabX,footerY,idTabW,footerH) || hit(xId,colHdrY,colIdW,colHdrH);
+        const bool overScore = hit(scoreTabX,footerY,scoreTabW,footerH) || hit(xScore,colHdrY,colScoreW,colHdrH);
+        auto& sort = ScoreboardCfg::g_cfg.sort;
+        if(lmbClicked && (overId || overScore) && sort != int(overScore)){
+            sort = int(overScore);
+            g_scrollOffset = 0;
+            g_lastClickId = -999;
+            ScoreboardCfg::Save();
+            g_lastCacheTick = 0; // Re-sort at the next refresh before computing row bounds.
+        }
+        DrawTextLeft(s_pColFont,"ID",xId,colHdrY,colIdW,colHdrH,!sort || overId ? colWhite : colMuted);
+        DrawTextLeft(s_pColFont,ro?"Nume":"Name",xName,colHdrY,colNameW,colHdrH,colMuted);
+        DrawTextRight(s_pColFont,scoreLabel,xScore,colHdrY,colScoreW,colHdrH,sort || overScore ? colWhite : colMuted);
+        DrawTextRight(s_pColFont,"Ping",xPing,colHdrY,colPingW,colHdrH,colMuted);
 
         float rowsY = colHdrY + colHdrH;
+
+        // Scrollbar geometry & click/drag handling (before row loop so gutter clicks never select/open a player)
+        const bool hasScrollbar = (g_cachedCount > visibleRows) && (maxScroll > 0);
+        float sbW = 5.0f * uiScale;
+        float sbX = boxX + boxW - sbW - 5.0f * uiScale;
+        float sbY = rowsY + 5.0f * uiScale;
+        float sbH = listH - 10.0f * uiScale;
+        float thumbH = 0.0f;
+        float thumbY = sbY;
+        bool sbHovered = false;
+        if (hasScrollbar)
+        {
+            float ratio = static_cast<float>(visibleRows) / static_cast<float>(g_cachedCount);
+            thumbH = (std::max)(22.0f * uiScale, sbH * ratio);
+            float travel = (std::max)(0.0f, sbH - thumbH);
+            float posRatio = static_cast<float>(g_scrollOffset) / static_cast<float>(maxScroll);
+            thumbY = sbY + travel * posRatio;
+
+            // Generous hit area covering the full right scrollbar gutter
+            const float sbHitLeft  = boxX + boxW - sbReserve - 2.0f * uiScale;
+            const float sbHitRight = boxX + boxW + 2.0f * uiScale;
+            const float sbHitTop   = rowsY;
+            const float sbHitBot   = rowsY + listH;
+            sbHovered = (mx >= sbHitLeft && mx <= sbHitRight && my >= sbHitTop && my <= sbHitBot);
+
+            if (!lmbDown)
+            {
+                g_draggingScrollbar = false;
+            }
+            else if (lmbClicked && sbHovered)
+            {
+                if (my >= thumbY && my <= thumbY + thumbH)
+                {
+                    g_scrollDragOffsetY = my - thumbY;
+                }
+                else
+                {
+                    g_scrollDragOffsetY = thumbH * 0.5f;
+                    if (travel > 0.0f)
+                    {
+                        float pct = (std::clamp)((my - sbY - g_scrollDragOffsetY) / travel, 0.0f, 1.0f);
+                        g_scrollOffset = (std::clamp)(static_cast<int>(pct * static_cast<float>(maxScroll) + 0.5f), 0, maxScroll);
+                    }
+                }
+                g_draggingScrollbar = true;
+            }
+
+            if (g_draggingScrollbar && lmbDown && travel > 0.0f)
+            {
+                float pct = (std::clamp)((my - sbY - g_scrollDragOffsetY) / travel, 0.0f, 1.0f);
+                g_scrollOffset = (std::clamp)(static_cast<int>(pct * static_cast<float>(maxScroll) + 0.5f), 0, maxScroll);
+            }
+
+            // Recompute thumb position after any click/drag jump for zero-lag rendering
+            posRatio = static_cast<float>(g_scrollOffset) / static_cast<float>(maxScroll);
+            thumbY = sbY + travel * posRatio;
+        }
+        else
+        {
+            g_draggingScrollbar = false;
+        }
+
+        const float rowClickRight = boxX + boxW - 1.0f - sbReserve;
         for (int r = 0; r < displayRows; ++r)
         {
             int idx = g_scrollOffset + r;
@@ -1019,14 +1102,16 @@ namespace
 
             // Highlight only the clicked player once selected; otherwise highlight local player
             const bool isSelectedRow = (g_selectedId >= 0) ? (row.id == g_selectedId) : row.isLocal;
+            if (!isSelectedRow && !g_draggingScrollbar && mx >= boxX && mx <= rowClickRight && my >= ry && my < ry+rowH)
+                DrawUtils::DrawFilledBox(pDevice,boxX,ry,boxW-sbReserve,rowH,ApplyAlpha(ChatSurface::Hover,fadeAlpha));
             if (isSelectedRow)
             {
-                DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, ry + 1.0f, boxW - 2.0f - sbReserve, rowH - 1.0f, colRowSel);
-                DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, ry + 2.0f, 3.0f * uiScale, rowH - 3.0f, colPurple);
+                DrawUtils::DrawFilledBox(pDevice,boxX,ry,boxW-sbReserve,rowH,colRowSel);
+                DrawUtils::DrawFilledBox(pDevice, boxX + 1.0f, ry + 4*uiScale, 3.0f * uiScale, rowH - 8*uiScale, colAccent);
             }
 
-            if (lmbClicked && row.id >= 0 &&
-                mx >= boxX + 1.0f && mx <= boxX + boxW - 1.0f &&
+            if (lmbClicked && !g_draggingScrollbar && row.id >= 0 &&
+                mx >= boxX + 1.0f && mx <= rowClickRight &&
                 my >= ry && my <= ry + rowH)
             {
                 DWORD nowMs = GetTickCount();
@@ -1094,30 +1179,33 @@ namespace
             DrawTextRight(s_pBodyFont, pingStr, xPing, ry, colPingW, rowH, ApplyAlpha(pingCol, fadeAlpha));
         }
 
-        // Scrollbar inside list box (Dialogs.asi track + pill thumb)
-        if (g_cachedCount > visibleRows)
+        // Scrollbar inside list box (Dialogs.asi track + interactive pill thumb)
+        if (hasScrollbar)
         {
-            float sbW = 5.0f * uiScale;
-            float sbX = boxX + boxW - sbW - 5.0f * uiScale;
-            float sbY = rowsY + 5.0f * uiScale;
-            float sbH = listH - 10.0f * uiScale;
-            float ratio = static_cast<float>(visibleRows) / static_cast<float>(g_cachedCount);
-            float thumbH = (std::max)(22.0f * uiScale, sbH * ratio);
-            float posRatio = maxScroll > 0 ? static_cast<float>(g_scrollOffset) / static_cast<float>(maxScroll) : 0.0f;
-            float thumbY = sbY + (sbH - thumbH) * posRatio;
+            D3DCOLOR thumbCol = g_draggingScrollbar
+                ? colAccent
+                : (sbHovered ? ApplyAlpha(ChatSurface::Muted, fadeAlpha) : colThumb);
             DrawUtils::DrawRoundedRect(pDevice, sbX, sbY, sbW, sbH, sbW * 0.5f, colPanel);
-            DrawUtils::DrawRoundedRect(pDevice, sbX, thumbY, sbW, thumbH, sbW * 0.5f, colThumb);
+            DrawUtils::DrawRoundedRect(pDevice, sbX, thumbY, sbW, thumbH, sbW * 0.5f, thumbCol);
         }
 
-        // Footer bar: optional FPS on bottom-left (no extra hint text)
-        float footerY = boxY + boxH;
-        if (ScoreboardCfg::g_cfg.showFps)
-        {
-            int fpsVal = g_fpsTracker.Sample();
-            char fpsBuf[24];
-            if (fpsVal >= 0) std::snprintf(fpsBuf, sizeof(fpsBuf), "FPS: %d", fpsVal);
-            else             std::snprintf(fpsBuf, sizeof(fpsBuf), "FPS: -");
-            DrawTextLeft(s_pColFont, fpsBuf, winX + padX, footerY, 160.0f * uiScale, footerH, colMuted);
+        DrawTextCenter(s_pColFont,sortLabel,winX,footerY,labelW,footerH,colMuted);
+        auto drawTab = [&](float x,float w,const char* text,bool active,bool hover){
+            if(active || hover)
+                DrawUtils::DrawFilledBox(pDevice,x,footerY,w,footerH-1,ApplyAlpha(active?0x10ffffff:0x09ffffff,fadeAlpha));
+            if(active){
+                float stripe = (std::max)(2.f,roundf(3.f*uiScale));
+                DrawUtils::DrawFilledBox(pDevice,x,roundf(footerY+footerH)-stripe-1,w,stripe,colAccent);
+            }
+            DrawTextCenter(s_pColFont,text,x,footerY,w,footerH,active || hover ? colWhite : colMuted);
+        };
+        drawTab(idTabX,idTabW,"ID",sort==0,overId);
+        drawTab(scoreTabX,scoreTabW,scoreLabel,sort==1,overScore);
+        if(ScoreboardCfg::g_cfg.showFps){
+            int fps = g_fpsTracker.Sample();
+            char buf[24] = "FPS -";
+            if(fps >= 0) std::snprintf(buf,sizeof(buf),"FPS %d",fps);
+            DrawTextCenter(s_pColFont,buf,scoreTabX+scoreTabW,footerY,fpsW,footerH,colMuted);
         }
     }
 
@@ -1140,6 +1228,7 @@ namespace
         {
             g_fpsTracker.Reset();
             g_lastClickId = -999;
+            g_draggingScrollbar = false;
         }
         g_wasSbOpen = sbWantOpen;
 

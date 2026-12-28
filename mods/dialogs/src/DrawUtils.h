@@ -285,30 +285,66 @@ namespace DrawUtils
         DrawThickLine(pDevice, cx + r, cy - r, cx - r, cy + r, thick, col);
     }
 
-    inline void DrawIconGear(IDirect3DDevice9* pDevice, float cx, float cy, float scale, DWORD col)
+    // Cache subpixel coverage at the current UI scale. One draw per icon,
+    // independent of game MSAA, with no textures to recreate on reset.
+    template<class Shape>
+    inline void DrawHeaderGlyph(IDirect3DDevice9* dev, float cx, float cy, float scale, DWORD color, Shape inside)
     {
-        const float rOuter = 5.6f * scale;
-        const float rTooth = 7.4f * scale;
-        const float rInner = 2.2f * scale;
-        constexpr float pi = 3.14159265f;
-        DrawCircleOutline(pDevice, cx, cy, rOuter, 1.6f * scale, col, 14);
-        DrawCircleOutline(pDevice, cx, cy, rInner, 1.4f * scale, col, 10);
-        for (int i = 0; i < 6; ++i)
+        struct Pixel { int x,y; float coverage; };
+        static std::vector<Pixel> mask;
+        static std::vector<Vertex2D> mesh;
+        static float cachedScale = 0;
+        if (scale <= 0) return;
+        if (scale != cachedScale)
         {
-            const float a = (static_cast<float>(i) / 6.0f) * 2.0f * pi;
-            DrawThickLine(pDevice,
-                cx + cosf(a) * (rOuter - 0.3f * scale), cy + sinf(a) * (rOuter - 0.3f * scale),
-                cx + cosf(a) * rTooth, cy + sinf(a) * rTooth, 1.9f * scale, col);
+            mask.clear();
+            const int extent = static_cast<int>(ceilf(9 * scale));
+            for (int y = -extent; y < extent; ++y)
+                for (int x = -extent; x < extent; ++x)
+                {
+                    int hits = 0;
+                    for (int j = 0; j < 4; ++j)
+                        for (int i = 0; i < 4; ++i)
+                            hits += inside((x + (i + .5f) / 4) / scale, (y + (j + .5f) / 4) / scale);
+                    if (hits) mask.push_back({x,y,hits / 16.f});
+                }
+            mesh.resize(mask.size() * 6);
+            cachedScale = scale;
         }
+        const float ox = roundf(cx) - .5f, oy = roundf(cy) - .5f;
+        size_t k = 0;
+        for (const auto& pixel : mask)
+        {
+            float x = ox + pixel.x, y = oy + pixel.y;
+            DWORD c = ScaleAlpha(color, pixel.coverage);
+            Vertex2D a{x,y,0,1,c}, b{x+1,y,0,1,c}, d{x,y+1,0,1,c}, e{x+1,y+1,0,1,c};
+            mesh[k++] = a; mesh[k++] = b; mesh[k++] = d;
+            mesh[k++] = d; mesh[k++] = b; mesh[k++] = e;
+        }
+        SetFlatStageState(dev);
+        if (!mesh.empty()) dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(mesh.size()/3), mesh.data(), sizeof(Vertex2D));
     }
 
-    inline void DrawIconSearch(IDirect3DDevice9* pDevice, float cx, float cy, float scale, DWORD col)
+    inline void DrawIconGear(IDirect3DDevice9* dev, float cx, float cy, float scale, DWORD col)
     {
-        const float r = 4.6f * scale;
-        const float gx = cx - 1.2f * scale;
-        const float gy = cy - 1.2f * scale;
-        DrawCircleOutline(pDevice, gx, gy, r, 1.5f * scale, col, 14);
-        DrawThickLine(pDevice, gx + r * 0.72f, gy + r * 0.72f, cx + 6.0f * scale, cy + 6.0f * scale, 1.8f * scale, col);
+        DrawHeaderGlyph(dev,cx,cy,scale,col,[](float x,float y) {
+            float rr = x*x + y*y;
+            if (rr < 4.4f*4.4f) return rr >= 1.45f*1.45f && rr <= 3.f*3.f;
+            if (rr <= 6.f*6.f) return true;
+            x = fabsf(x); y = fabsf(y);
+            return ((std::min)(x,y) <= 1.15f && (std::max)(x,y) <= 7.5f)
+                || (fabsf(x-y) <= 1.63f && x+y <= 10.61f);
+        });
+    }
+
+    inline void DrawIconSearch(IDirect3DDevice9* dev, float cx, float cy, float scale, DWORD col)
+    {
+        DrawHeaderGlyph(dev,cx,cy,scale,col,[](float x,float y) {
+            float dx=x+1.6f, dy=y+1.6f, rr=dx*dx+dy*dy;
+            if (rr >= 4.25f*4.25f && rr <= 6.f*6.f) return true;
+            float t=std::clamp((x+y)*.5f,2.1f,6.6f);
+            return (x-t)*(x-t)+(y-t)*(y-t) <= 1.f;
+        });
     }
 
     inline void DrawIconCopy(IDirect3DDevice9* pDevice, float cx, float cy, float scale, DWORD col)

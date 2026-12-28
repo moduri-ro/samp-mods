@@ -83,6 +83,7 @@ namespace
     float g_colorPickerX = 0.0f;
     float g_colorPickerY = 0.0f;
     bool g_draggingWheel = false;
+    bool g_listeningZoomKey = false;
 
     struct BorderColorPreset
     {
@@ -594,6 +595,7 @@ void SettingsMenu::Open(float x, float y)
     s_activeCategory = 0;
     g_colorPickerOpen = false;
     g_draggingWheel = false;
+    g_listeningZoomKey = false;
     SampUtils::ToggleCursor(true);
     while (ShowCursor(TRUE) < 0);
     SetCursor(LoadCursor(NULL, IDC_ARROW));
@@ -612,6 +614,7 @@ void SettingsMenu::Close()
         g_activeDropdown.id = 0;
         g_colorPickerOpen = false;
         g_draggingWheel = false;
+        g_listeningZoomKey = false;
         CPad* pad = CPad::GetPad(0);
         if (pad)
         {
@@ -677,32 +680,32 @@ void SettingsMenu::EnsureFonts(IDirect3DDevice9* pDevice, float uiScale)
     const char* fontFace = g_fontRegistered ? "Inter" : "Segoe UI";
     if (!s_pFont)
     {
-        D3DXCreateFontA(pDevice, targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pFont);
         if (!s_pFont)
-            D3DXCreateFontA(pDevice, targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pFont);
     }
     if (!s_pTitleFont)
     {
-        D3DXCreateFontA(pDevice, targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pTitleFont);
         if (!s_pTitleFont)
-            D3DXCreateFontA(pDevice, targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pTitleFont);
     }
     if (!s_pSmallFont)
     {
-        D3DXCreateFontA(pDevice, targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pSmallFont);
         if (!s_pSmallFont)
-            D3DXCreateFontA(pDevice, targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pSmallFont);
     }
 }
@@ -744,7 +747,11 @@ void SettingsMenu::Process()
     if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) && (now - g_lastActionTick > 200))
     {
         g_lastActionTick = now;
-        if (g_activeDropdown.id != 0)
+        if (g_listeningZoomKey)
+        {
+            g_listeningZoomKey = false;
+        }
+        else if (g_activeDropdown.id != 0)
         {
             g_activeDropdown.id = 0;
         }
@@ -795,7 +802,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float screenH = (RsGlobal.maximumHeight > 0) ? static_cast<float>(RsGlobal.maximumHeight) : static_cast<float>(vp.Height);
 
 
-    const float uiScale = ModuriNav::Scale(screenW,screenH);
+    const float uiScale = ModuriNav::WindowScale(screenW,screenH);
 
     EnsureFonts(pDevice, uiScale);
 
@@ -912,14 +919,14 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     float rightAreaOffX = padX + railW + splitGap * 2.0f;
     float rightAreaW = colW * 2.0f + colGap;
     float winW = rightAreaOffX + rightAreaW + padX;
-    const float btnH = 50.0f * uiScale;
-    const float gap = 12.0f * uiScale;
+    const float btnH = 78.0f * uiScale;
+    const float gap = 0.0f * uiScale;
     const float titleH = 48.0f * uiScale;
 
     const int col1Rows = 9;
     const int col2Rows = 8;
     const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Minimap, (std::max)(col1Rows, col2Rows));
-    const float winH =  22.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
+    const float winH =  57.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
 
     if (g_winPosX < 0.0f || g_winPosY < 0.0f || g_winPosX > screenW - 80.0f || g_winPosY > screenH - 80.0f)
     {
@@ -950,25 +957,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     // Titlebar dragging EXCLUDES the right close button area
     const float closeAreaW = 42.0f * uiScale;
-    const bool inTitleBar = (mouseX >= g_winPosX && mouseX <= g_winPosX + winW - closeAreaW &&
-                             mouseY >= g_winPosY && mouseY <= g_winPosY + titleH);
-    if (lmbClicked && inTitleBar && !popupOpen && s_resizingEdge == 0)
-    {
-        g_dragging = false;
-        g_dragOffX = mouseX - g_winPosX;
-        g_dragOffY = mouseY - g_winPosY;
-    }
-    if (lmbReleased)
-    {
-        g_dragging = false;
-    }
-    if (g_dragging && lmbDown)
-    {
-        g_winPosX = mouseX - g_dragOffX;
-        g_winPosY = mouseY - g_dragOffY;
-    }
-    g_winPosX = 0.f;
-    g_winPosY = (std::max)(0.f,(std::min)(38.f*uiScale,screenH-winH));
+    g_dragging = ModuriNav::TrackWindow(screenW,screenH,uiScale,mouseX,mouseY,lmbDown,lmbClicked && !popupOpen);
+    g_winPosX = ModuriNav::WindowX(screenW,uiScale);
+    g_winPosY = ModuriNav::WindowY(screenH,uiScale)+13*uiScale;
 
     const float winX = g_winPosX;
     const float winY = g_winPosY;
@@ -976,16 +967,14 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const bool uiClicked = lmbClicked && !popupOpen && !g_dragging && (s_resizingEdge == 0);
     const bool uiDown = lmbDown && !popupOpen && !g_dragging && (s_resizingEdge == 0);
 
-    // Navigation rail pinned to far-right edge; Minimap settings panel sits immediately to its left
     const float panelW = rightAreaW + padX * 2.0f;
-    const float panelX = (std::max)(0.0f, screenW - railW - panelW);
-    MenuIcons::DrawFilledBox(pDevice, panelX, 0.0f, panelW, screenH, D3DCOLOR_ARGB(236, 14, 16, 22));
-    MenuIcons::DrawFilledBox(pDevice, panelX, 0.0f, 1.0f, screenH, COL_BORDER);
+    const float panelX = winX + winW - panelW;
+    ModuriNav::Background(pDevice,winW,uiScale);
 
     // Title bar (top of right-side panel)
-    RECT rcTitle = { static_cast<LONG>(panelX + padX), static_cast<LONG>(winY), static_cast<LONG>(panelX + panelW - closeAreaW), static_cast<LONG>(winY + titleH) };
+    RECT rcTitle = { static_cast<LONG>(winX + 78.f * uiScale), static_cast<LONG>(winY), static_cast<LONG>(panelX + panelW - closeAreaW), static_cast<LONG>(winY + titleH) };
     if (s_pTitleFont)
-        ModuriNav::Text(s_pTitleFont,nullptr, "Settings - 3D Minimap", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+        ModuriNav::Text(s_pTitleFont,nullptr, "3D Minimap", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
     // Close X button (occupies right header area of panel)
     const float closeAreaX = panelX + panelW - closeAreaW;
@@ -1008,7 +997,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // SINGLE-PAGE VIEW — Left Permanent Mods Rail + Right-Side Minimap Settings
     // =========================================================================
     {
-        const float secLabelY = winY + titleH + 8.0f * uiScale;
+        const float secLabelY = winY + titleH + 13.0f * uiScale;
         const float rowsTopY = secLabelY + 22.0f * uiScale;
         const float rx = winX + padX;
         const float rightX = panelX + padX;
@@ -1034,46 +1023,40 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             : nullptr;
         float hoveredRailTipCy = secLabelY + 9.0f * uiScale;
 
-        const float railLogicalX = (std::max)(0.0f, (screenW - railW) / uiScale);
-        // 1. Far-Right Docked Mods Rail (Minimap settings panel sits to its left)
         if (ModuriNav::DrawLeftRail(
                 pDevice, s_pFont, s_pSmallFont, ModuriNav::ModuriTab::Minimap,
                 rx, rowsTopY, railW, btnH, gap, maxRows, railCollapsed,
                 mouseX, mouseY, uiDown && !popupOpen, uiClicked && !popupOpen, uiScale,
                 DrawModIconByType, SettingsMenu::Close, g_winPosX, g_winPosY,
-                hoveredRailTip, hoveredRailTipCy, railLogicalX))
+                hoveredRailTip, hoveredRailTipCy))
         {
             cleanupAndExit();
             return;
         }
 
-        // 2. Column 1: Radar & Projection
+        // 2. Tab 1: Radar (grouped LOOK / NAVIGATION, right-aligned dropdowns & Quick Zoom keycap)
         const float pageWidth = colW * 2.f + colGap;
-        const float pageTop = rowsTopY + 22.f * uiScale;
-        if (!ModuriNav::SettingsRows::tabs(pDevice, s_pSmallFont, col1X, secLabelY, pageWidth,
-            "RADAR & PROJECTION", "SIZE, BORDER & POSITION", mouseX, mouseY, uiClicked && !popupOpen, uiScale)) {
+        const float pageTop = secLabelY + 74.f * uiScale;
+        if (!ModuriNav::SettingsRows::tabs(pDevice, s_pFont, s_pSmallFont, col1X, secLabelY, pageWidth,
+            "Radar", "Size & position", mouseX, mouseY, uiClicked && !popupOpen, uiScale)) {
+        const float toggleH = 76.0f * uiScale;
+        const float rowH = 68.0f * uiScale;
+        const float secH = 52.0f * uiScale;
         float c1y = pageTop;
 
         {
             bool modEnabled = RadarConfig::GetEnabled();
-            if (DrawSnowyToggle(pDevice, s_pFont, "Minimap (3D)", modEnabled, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+            if (DrawSnowyToggle(pDevice, s_pFont, "Minimap (3D)", modEnabled, col1X, c1y, pageWidth, toggleH, mouseX, mouseY, uiDown, uiClicked, uiScale))
             {
                 RadarConfig::SetEnabled(!modEnabled);
                 GpsRenderer::SetPathfindingPatchesEnabled(!modEnabled && RadarConfig::GetGps());
                 ShowToast("Saved");
             }
-            c1y += btnH + gap;
+            c1y += toggleH;
         }
 
-        {
-            bool radar3D = RadarConfig::GetRadar3D();
-            if (DrawSnowyToggle(pDevice, s_pFont, "3D Perspective", radar3D, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
-            {
-                RadarConfig::SetRadar3D(!radar3D);
-                ShowToast("Saved");
-            }
-            c1y += btnH + gap;
-        }
+        ModuriNav::SettingsRows::sectionHeading(pDevice, s_pSmallFont, "LOOK", col1X, c1y, pageWidth, secH);
+        c1y += secH + 4.0f * uiScale;
 
         {
             RadarConfig::RadarShape curShape = RadarConfig::GetRadarShape();
@@ -1084,17 +1067,17 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 shapeStr = "Rectangle";
             else if (curShape == RadarConfig::RadarShape::GTA6)
                 shapeStr = "GTA 6";
-            char shapeLabel[64];
-            sprintf_s(shapeLabel, "Type: %s", shapeStr);
             const bool isOpen = (g_activeDropdown.id == 1);
-            if (DrawSnowyDropdown(pDevice, s_pFont, shapeLabel, col1X, c1y, pageWidth, btnH, isOpen, mouseX, mouseY, uiDown, uiClicked, false, 0, -1, uiScale))
+            ModuriNav::SettingsRows::DropdownBox ddBox{};
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "Radar style", shapeStr, col1X, c1y, pageWidth, rowH, isOpen, mouseX, mouseY, uiClicked, &ddBox))
             {
                 g_colorPickerOpen = false;
                 g_draggingWheel = false;
+                g_listeningZoomKey = false;
                 g_activeDropdown.id = 1;
-                g_activeDropdown.x = col1X;
-                g_activeDropdown.y = c1y + btnH + 4.0f * uiScale;
-                g_activeDropdown.w = pageWidth;
+                g_activeDropdown.x = ddBox.x;
+                g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * uiScale;
+                g_activeDropdown.w = ddBox.w;
                 g_activeDropdown.selectedIdx = static_cast<int>(curShape);
                 g_activeDropdown.items = {
                     { "Circle",    static_cast<int>(RadarConfig::RadarShape::Circle) },
@@ -1103,7 +1086,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                     { "GTA 6",     static_cast<int>(RadarConfig::RadarShape::GTA6) }
                 };
             }
-            c1y += btnH + gap;
+            c1y += rowH;
         }
 
         {
@@ -1121,17 +1104,17 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                 mapStr = "Classic (SA)";
             else if (curMap == RadarConfig::MapStyle::Winter)
                 mapStr = "Winter";
-            char mapLabel[64];
-            sprintf_s(mapLabel, "Map: %s", mapStr);
             const bool isOpen = (g_activeDropdown.id == 2);
-            if (DrawSnowyDropdown(pDevice, s_pFont, mapLabel, col1X, c1y, pageWidth, btnH, isOpen, mouseX, mouseY, uiDown, uiClicked, false, 0, -1, uiScale))
+            ModuriNav::SettingsRows::DropdownBox ddBox{};
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "Map theme", mapStr, col1X, c1y, pageWidth, rowH, isOpen, mouseX, mouseY, uiClicked, &ddBox))
             {
                 g_colorPickerOpen = false;
                 g_draggingWheel = false;
+                g_listeningZoomKey = false;
                 g_activeDropdown.id = 2;
-                g_activeDropdown.x = col1X;
-                g_activeDropdown.y = c1y + btnH + 4.0f * uiScale;
-                g_activeDropdown.w = pageWidth;
+                g_activeDropdown.x = ddBox.x;
+                g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * uiScale;
+                g_activeDropdown.w = ddBox.w;
                 g_activeDropdown.items = {
                     { "Definitive",             static_cast<int>(RadarConfig::MapStyle::Definitive) },
                     { "GTA 6 (Day)",            static_cast<int>(RadarConfig::MapStyle::GTA6Day) },
@@ -1151,40 +1134,79 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
                     }
                 }
             }
-            c1y += btnH + gap;
+            c1y += rowH;
         }
 
         {
+            bool radar3D = RadarConfig::GetRadar3D();
+            if (DrawSnowyToggle(pDevice, s_pFont, "3D Perspective", radar3D, col1X, c1y, pageWidth, toggleH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+            {
+                RadarConfig::SetRadar3D(!radar3D);
+                ShowToast("Saved");
+            }
+            c1y += toggleH;
+        }
+
+        {
+            float curDist = static_cast<float>(RadarConfig::GetMapDistancePercent());
+            if (DrawSnowySlider(pDevice, s_pFont, "Map Distance", col1X, c1y, pageWidth, rowH, 70.0f, 160.0f, curDist, "%.0f%%", mouseX, mouseY, uiDown, uiClicked, 8, uiScale))
+                RadarConfig::SetMapDistancePercent(static_cast<int>(curDist + 0.5f));
+            c1y += rowH;
+        }
+
+        ModuriNav::SettingsRows::sectionHeading(pDevice, s_pSmallFont, "NAVIGATION", col1X, c1y, pageWidth, secH);
+        c1y += secH + 4.0f * uiScale;
+
+        {
             bool gps = RadarConfig::GetGps();
-            if (DrawSnowyToggle(pDevice, s_pFont, "GPS Route", gps, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+            if (DrawSnowyToggle(pDevice, s_pFont, "GPS Route", gps, col1X, c1y, pageWidth, toggleH, mouseX, mouseY, uiDown, uiClicked, uiScale))
             {
                 RadarConfig::SetGps(!gps);
                 GpsRenderer::SetPathfindingPatchesEnabled(!gps);
                 ShowToast("Saved");
             }
-            c1y += btnH + gap;
+            c1y += toggleH;
         }
 
         {
-            char zoomLabel[64];
-            sprintf_s(zoomLabel, "Quick Zoom : Key [%s]", RadarConfig::GetZoomKeyStr().c_str());
-            if (DrawSnowyButton(pDevice, s_pFont, zoomLabel, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+            if (ModuriNav::Find::focus) g_listeningZoomKey = false;
+            const char* keyLabel = g_listeningZoomKey ? "Press key..." : RadarConfig::GetZoomKeyStr().c_str();
+            if (ModuriNav::SettingsRows::keycap(pDevice, s_pFont, "Quick Zoom", keyLabel, g_listeningZoomKey, col1X, c1y, pageWidth, rowH, mouseX, mouseY, uiClicked))
             {
-                ShowToast("Press 'G' in-game to zoom");
+                g_listeningZoomKey = !g_listeningZoomKey;
+                g_activeDropdown.id = 0;
+                g_colorPickerOpen = false;
             }
-            c1y += btnH + gap;
-        }
-
-        {
-            float curDist = static_cast<float>(RadarConfig::GetMapDistancePercent());
-            if (DrawSnowySlider(pDevice, s_pFont, "Map Distance", col1X, c1y, pageWidth, btnH, 70.0f, 160.0f, curDist, "%.0f%%", mouseX, mouseY, uiDown, uiClicked, 8, uiScale))
-                RadarConfig::SetMapDistancePercent(static_cast<int>(curDist + 0.5f));
-            c1y += btnH + gap;
+            static bool s_keyHeld[256]{};
+            const bool fg = (GetForegroundWindow() == hGameWnd);
+            for (int vk = 8; vk < 255; ++vk)
+            {
+                if (vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_LWIN || vk == VK_RWIN ||
+                    vk == VK_SNAPSHOT || vk == VK_F8 || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU)
+                    continue;
+                const bool down = fg && ((GetAsyncKeyState(vk) & 0x8000) != 0);
+                if (g_listeningZoomKey && down && !s_keyHeld[vk] && !uiClicked)
+                {
+                    char nameBuf[64]{};
+                    const UINT sc = MapVirtualKeyA(static_cast<UINT>(vk), MAPVK_VK_TO_VSC);
+                    if (sc) GetKeyNameTextA(static_cast<LONG>(sc << 16), nameBuf, sizeof(nameBuf));
+                    std::string keyStr = nameBuf;
+                    if (keyStr.empty() && vk >= '0' && vk <= 'Z') keyStr.assign(1, static_cast<char>(vk));
+                    if (!keyStr.empty())
+                    {
+                        RadarConfig::SetZoomKey(vk, keyStr);
+                        g_listeningZoomKey = false;
+                        ShowToast("Saved");
+                    }
+                }
+                s_keyHeld[vk] = down;
+            }
+            c1y += rowH;
         }
 
         {
             const bool showTip = ModuriWelcome::IsTipEnabled(RadarConfig::GetIniPath().c_str());
-            if (DrawSnowyToggle(pDevice, s_pFont, "Startup Chat Tip", showTip, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+            if (DrawSnowyToggle(pDevice, s_pFont, "Startup Chat Tip", showTip, col1X, c1y, pageWidth, toggleH, mouseX, mouseY, uiDown, uiClicked, uiScale))
             {
                 ModuriWelcome::SetTipEnabled(!showTip, RadarConfig::GetIniPath().c_str());
                 ShowToast("Saved");
@@ -1193,6 +1215,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
         // 3. Column 2: Size, Border & Position (8 rows)
         } else {
+        g_listeningZoomKey = false;
         float c2y = pageTop;
 
         float curSize = static_cast<float>(RadarConfig::GetCircleSize());
@@ -1210,12 +1233,10 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             RadarConfig::GetBorderColor(curBorderR, curBorderG, curBorderB, curBorderA);
             char colName[32];
             FormatColorName(curBorderR, curBorderG, curBorderB, ModuriNav::Romanian(), colName, sizeof(colName));
-            char borderBtnText[64];
-            sprintf_s(borderBtnText, ModuriNav::Romanian() ? "Culoare Contur: %s" : "Border Color: %s", colName);
             DWORD curBorderColorDword = D3DCOLOR_ARGB(255, curBorderR, curBorderG, curBorderB);
 
             const bool isPickerOpen = g_colorPickerOpen;
-            if (DrawSnowyDropdown(pDevice, s_pFont, borderBtnText, col1X, c2y, pageWidth, btnH, isPickerOpen, mouseX, mouseY, uiDown, uiClicked, true, curBorderColorDword, -1, uiScale))
+            if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "Border Color", colName, col1X, c2y, pageWidth, btnH, isPickerOpen, mouseX, mouseY, uiClicked, nullptr, true, curBorderColorDword))
             {
                 g_colorPickerOpen = !g_colorPickerOpen;
                 g_colorPickerX = col1X;
@@ -1253,25 +1274,14 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         // 4. Bottom Action Row + Footer
         }
         const float actionY = pageTop + static_cast<float>(maxRows) * (btnH + gap);
-        if (DrawSnowyButton(pDevice, s_pFont, "Reset to Defaults", col1X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
+        if (ModuriNav::FooterReset())
         {
             RadarConfig::ResetToDefaults();
             g_activeDropdown.id = 0;
             g_colorPickerOpen = false;
+            g_listeningZoomKey = false;
             ShowToast("Reset to Defaults");
         }
-
-        if (DrawSnowyButton(pDevice, s_pFont, "Close", col2X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
-        {
-            Close();
-            cleanupAndExit();
-            return;
-        }
-
-        const float footY = winY + winH - 28.0f * uiScale;
-        RECT rcFooter = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * uiScale) };
-        if (s_pSmallFont)
-            ModuriNav::Text(s_pSmallFont,nullptr, "Auto-saved to .ini | Press 'G' to quick zoom | /modminimap  /mods", -1, &rcFooter, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
         ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * uiScale, hoveredRailTipCy, uiScale);
     }
@@ -1285,7 +1295,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         const float popupH = static_cast<float>(g_activeDropdown.items.size()) * itemH + 4.0f * uiScale;
         float popupY = g_activeDropdown.y;
         if (popupY + popupH > screenH - 10.0f)
-            popupY = g_activeDropdown.y - btnH - 4.0f * uiScale - popupH;
+            popupY = g_activeDropdown.y - 44.0f * uiScale - 8.0f * uiScale - popupH;
 
         DrawRoundedRect(pDevice, g_activeDropdown.x + 2.0f * uiScale, popupY + 3.0f * uiScale, g_activeDropdown.w, popupH, 3.0f * uiScale, COL_SHADOW);
         DrawRoundedRect(pDevice, g_activeDropdown.x, popupY, g_activeDropdown.w, popupH, 3.0f * uiScale, COL_BTN);

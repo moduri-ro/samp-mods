@@ -284,15 +284,19 @@ namespace ModuriNav
 
         static DWORD s_lastDynSwitchTick = 0;
         const DWORD now = GetTickCount();
-        if (closeCurrent && now - s_lastDynSwitchTick < 350)
+        if (closeCurrent && now - s_lastDynSwitchTick < 60)
             return false;
         s_lastDynSwitchTick = now;
 
+        HWND w = *reinterpret_cast<HWND*>(0x00C97C1C);
+        if (w) SetPropW(w, L"Moduri.Menu.Switching.1", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(1)));
         if (closeCurrent)
             closeCurrent();
 
-        __try { dyn->info->openFn(curX, curY); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-        return true;
+        bool ok = true;
+        __try { dyn->info->openFn(curX, curY); } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+        if (w) RemovePropW(w, L"Moduri.Menu.Switching.1");
+        return ok;
     }
 
     inline bool IsTabAvailable(ModuriTab tab, ModuriTab currentMod)
@@ -320,7 +324,7 @@ namespace ModuriNav
 
         static DWORD s_lastSwitchTick = 0;
         const DWORD now = GetTickCount();
-        if (closeCurrent && now - s_lastSwitchTick < 350)
+        if (closeCurrent && now - s_lastSwitchTick < 60)
             return false;
 
         HMODULE hTarget = GetModModule(target);
@@ -358,10 +362,13 @@ namespace ModuriNav
 
         s_lastSwitchTick = now;
 
+        HWND w = *reinterpret_cast<HWND*>(0x00C97C1C);
+        if (w) SetPropW(w, L"Moduri.Menu.Switching.1", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(1)));
         if (closeCurrent)
             closeCurrent();
 
         pOpen(curX, curY);
+        if (w) RemovePropW(w, L"Moduri.Menu.Switching.1");
         return true;
     }
 
@@ -536,7 +543,7 @@ namespace ModuriNav
 
     // -------------------------------------------------------------------------
     inline bool IsRailCollapsed(){return false;}
-    inline float GetColWidthFactor(){return .71f;}
+    inline float GetColWidthFactor(){return 296.f/314.f;}
     inline int GetCompactRailRows(ModuriTab,int rows=6){return (std::max)(rows,7);}
     inline void UpdateWindowResize(
         float mouseX, float mouseY, bool lmbClicked, bool lmbDown, bool lmbReleased, bool popupOpen,
@@ -617,6 +624,83 @@ namespace ModuriNav
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { s_owner = nullptr; }
     }
+    inline void SetNameTagsHidden(bool hidden)
+    {
+        HWND hwnd = *reinterpret_cast<HWND*>(0x00C97C1C);
+        constexpr wchar_t kSavedProp[] = L"Moduri.Menu.SavedTags.1";
+        constexpr wchar_t kSessProp[]  = L"Moduri.Menu.TagSess.1";
+        const bool wasHiddenByUs = hwnd && (GetPropW(hwnd, kSavedProp) != nullptr);
+        if (!hidden && !wasHiddenByUs) return;
+
+        HMODULE hSamp = GetModuleHandleA("samp.dll");
+        if (!hSamp)
+        {
+            if (hwnd) { RemovePropW(hwnd, kSavedProp); RemovePropW(hwnd, kSessProp); }
+            return;
+        }
+
+        uintptr_t netGameOff = 0, settingsOff = 0;
+        __try
+        {
+            const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(hSamp);
+            if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+            const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+                reinterpret_cast<uintptr_t>(hSamp) + dos->e_lfanew);
+            if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+            switch (nt->OptionalHeader.AddressOfEntryPoint)
+            {
+            case 0x31DF13: netGameOff = 0x21A0F8u; settingsOff = 0x3C5u; break; // 0.3.7-R1
+            case 0x3195DD: netGameOff = 0x21A100u; settingsOff = 0x3C5u; break; // 0.3.7-R2
+            case 0xCC490:
+            case 0xCC4D0:  netGameOff = 0x26E8DCu; settingsOff = 0x3D5u; break; // 0.3.7-R3
+            case 0xCBCB0:
+            case 0xCBCD0:  netGameOff = 0x26EA1Cu; settingsOff = 0x3D5u; break; // 0.3.7-R4
+            case 0xCBC90:  netGameOff = 0x26EB94u; settingsOff = 0x3D5u; break; // 0.3.7-R5
+            case 0xFDB60:  netGameOff = 0x2ACA24u; settingsOff = 0x3D5u; break; // 0.3.DL-R1
+            default: return;
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+
+        __try
+        {
+            auto* ng = *reinterpret_cast<uint8_t**>(reinterpret_cast<uintptr_t>(hSamp) + netGameOff);
+            if (!ng || reinterpret_cast<uintptr_t>(ng) < 0x10000u) return;
+            auto* settings = *reinterpret_cast<uint8_t**>(ng + settingsOff);
+            if (!settings || reinterpret_cast<uintptr_t>(settings) < 0x10000u) return;
+
+            auto& showTags = *reinterpret_cast<volatile uint8_t*>(settings + 0x38);
+            const uintptr_t curSess = reinterpret_cast<uintptr_t>(settings);
+            const uintptr_t savedSess = hwnd ? reinterpret_cast<uintptr_t>(GetPropW(hwnd, kSessProp)) : 0;
+
+            if (hidden)
+            {
+                if (showTags == 1)
+                {
+                    showTags = 0;
+                    if (hwnd)
+                    {
+                        SetPropW(hwnd, kSavedProp, reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(1)));
+                        SetPropW(hwnd, kSessProp, reinterpret_cast<HANDLE>(curSess));
+                    }
+                }
+            }
+            else
+            {
+                if (wasHiddenByUs && savedSess == curSess && showTags == 0)
+                    showTags = 1;
+                if (hwnd)
+                {
+                    RemovePropW(hwnd, kSavedProp);
+                    RemovePropW(hwnd, kSessProp);
+                }
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            if (!hidden && hwnd) { RemovePropW(hwnd, kSavedProp); RemovePropW(hwnd, kSessProp); }
+        }
+    }
     inline DWORD& EscSuppressUntilTick()
     {
         static DWORD s_until = 0;
@@ -671,8 +755,99 @@ namespace ModuriNav
         VirtualProtect(p, 5, oldProt, &oldProt);
         FlushInstructionCache(GetCurrentProcess(), p, 5);
     }
+    namespace Find {
+        inline bool focus=false, reset=false;
+        inline std::string query;
+        inline int tab=-1;
+        inline const char* highlight=nullptr;
+        inline DWORD until=0;
+        inline bool matches(const char* label){
+            return highlight && LONG(until-GetTickCount())>0 && label && !_stricmp(label,highlight);
+        }
+        inline HWND window(){ return *reinterpret_cast<HWND*>(0xC97C1C); }
+        inline unsigned read(const wchar_t* name){
+            return unsigned(reinterpret_cast<UINT_PTR>(GetPropW(window(),name)));
+        }
+        inline void save(const wchar_t* name,unsigned value){
+            if(value!=read(name))SetPropW(window(),name,reinterpret_cast<HANDLE>(UINT_PTR(value)));
+        }
+        inline WNDPROC& OrigWheelWndProc(){ static WNDPROC p=nullptr; return p; }
+        inline LRESULT CALLBACK WheelWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
+            if(msg==WM_MOUSEWHEEL){
+                const DWORD activeTick=read(L"Moduri.Menu.ActiveTick.1");
+                if(activeTick && (GetTickCount()-activeTick)<200u){
+                    const int delta=static_cast<int>(GET_WHEEL_DELTA_WPARAM(wp));
+                    const int cur=static_cast<int>(reinterpret_cast<intptr_t>(GetPropW(hwnd,L"Moduri.Menu.WheelDelta.1")));
+                    SetPropW(hwnd,L"Moduri.Menu.WheelDelta.1",reinterpret_cast<HANDLE>(static_cast<intptr_t>(cur+delta)));
+                    if(GetPropW(hwnd,L"Moduri.Menu.OverList.1")!=nullptr)
+                        return 0;
+                }
+            }
+            WNDPROC orig=OrigWheelWndProc();
+            return orig ? CallWindowProcA(orig,hwnd,msg,wp,lp) : DefWindowProcA(hwnd,msg,wp,lp);
+        }
+        inline void EnsureWheelHook(){
+            HWND w=window();
+            if(!w || OrigWheelWndProc() || GetPropW(w,L"Moduri.Menu.WheelHook.1"))return;
+            WNDPROC prev=reinterpret_cast<WNDPROC>(SetWindowLongPtrA(w,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(&WheelWndProc)));
+            if(prev && prev!=&WheelWndProc){
+                OrigWheelWndProc()=prev;
+                SetPropW(w,L"Moduri.Menu.WheelHook.1",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(1)));
+            }
+        }
+        inline int ConsumeWheelDelta(){
+            HWND w=window();
+            if(!w)return 0;
+            const int delta=static_cast<int>(reinterpret_cast<intptr_t>(GetPropW(w,L"Moduri.Menu.WheelDelta.1")));
+            if(delta!=0)SetPropW(w,L"Moduri.Menu.WheelDelta.1",nullptr);
+            return delta;
+        }
+        inline void RemoveWheelHook(){
+            if(OrigWheelWndProc()){
+                HWND w=window();
+                if(w && reinterpret_cast<WNDPROC>(GetWindowLongPtrA(w,GWLP_WNDPROC))==&WheelWndProc){
+                    SetWindowLongPtrA(w,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(OrigWheelWndProc()));
+                    RemovePropW(w,L"Moduri.Menu.WheelHook.1");
+                }
+                OrigWheelWndProc()=nullptr;
+            }
+        }
+        inline bool contains(const char* label,const char* q){
+            const auto n=strlen(q);
+            for(;*label;++label)if(!_strnicmp(label,q,n))return true;
+            return false;
+        }
+        inline bool input(bool inside,bool click){
+            static bool keys[128]{};
+            const bool active=GetForegroundWindow()==window();
+            auto edge=[&](int k){
+                bool down=active && (GetAsyncKeyState(k)&0x8000);
+                bool hit=down&&!keys[k];keys[k]=down;return hit;
+            };
+            if(click)focus=inside;
+            bool ctrl=active && (GetAsyncKeyState(VK_CONTROL)&0x8000);
+            bool f=edge('F');
+            if(f&&ctrl)focus=true;
+            bool enter=edge(VK_RETURN);
+            if(!focus)return false;
+            if(edge(VK_BACK)&&!query.empty())query.pop_back();
+            for(int k='0';k<='Z';++k){
+                if(k>'9'&&k<'A')continue;
+                if((k=='F'?f:edge(k))&&!ctrl&&query.size()<32)
+                    query+=char(k>='A'?k+32:k);
+            }
+            if(edge(VK_SPACE)&&query.size()<32)query+=' ';
+            return enter;
+        }
+    }
+    inline bool FooterReset(){return Find::reset;}
     inline void NotifyMenuClosed()
     {
+        Find::focus=false; Find::query.clear(); Find::highlight=nullptr; Find::tab=-1;
+        Find::save(L"Moduri.Menu.OverList.1", 0u);
+        HWND w = Find::window();
+        if (!w || !GetPropW(w, L"Moduri.Menu.Switching.1"))
+            SetNameTagsHidden(false);
         if (!GetModuleHandleA("SampFixes.asi") && !GetModuleHandleA("FakeESC.asi") && !GetModuleHandleA("ModManager.asi"))
         {
             if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
@@ -694,6 +869,8 @@ namespace ModuriNav
         inline void ClearFontAtlases();
         inline void Shutdown()
         {
+            Find::RemoveWheelHook();
+            SetNameTagsHidden(false);
             NotifyMenuClosed();
             ClearFontAtlases();
             if (BrandMarkTex()) { BrandMarkTex()->Release(); BrandMarkTex() = nullptr; }
@@ -797,8 +974,8 @@ namespace ModuriNav
 
     }
     // Shared metrics are in logical pixels at 1080p.
-    constexpr float RailWidth=232.f;
-    constexpr float MainFont=22.f, CaptionFont=18.f, HeadingFont=25.f;
+    constexpr float RailWidth=240.f;
+    constexpr float MainFont=22.f, CaptionFont=17.f, HeadingFont=27.f;
     constexpr DWORD Accent=0xFFFF505E;
     inline float Scale(float width,float height){
         return (std::min)(height/1110.f,width/1210.f);
@@ -1168,6 +1345,7 @@ namespace ModuriNav
     inline int Text(ID3DXFont* f,ID3DXSprite* sprite,const char* en,int len,RECT* r,DWORD flags,DWORD color){
         if(!f || !en) return 0;
         const char* str=len==-1?Label(en):en;
+        if(len==-1 && Find::matches(en))color=0xffffc247;
         if(!sprite && r){
             if(auto* a=detail::GetOrBuildAtlas(f)){
                 if(flags & DT_CALCRECT){
@@ -1190,51 +1368,170 @@ namespace ModuriNav
         }
         return f->DrawTextA(sprite,str,len,r,flags,color);
     }
-    inline void Background(IDirect3DDevice9* dev,float edge,float scale){
-        D3DVIEWPORT9 vp{};dev->GetViewport(&vp);
-        const float h=float(vp.Height),w=float(vp.Width);
-        auto fade=[&](float x,float end,DWORD a,DWORD b){
-            if(end<=x)return;
-            detail::NavVertex2D v[]={{x,0,0,1,a},{end,0,0,1,b},{x,h,0,1,a},{end,h,0,1,b}};
-            detail::BeginFlat(dev);
-            dev->SetRenderState(D3DRS_SHADEMODE,D3DSHADE_GOURAUD);
-            dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,v,sizeof(v[0]));
-        };
-        fade(RailWidth*scale,edge,0xF80B0C11,0xEE0B0C11);
-        fade(edge,w,0x700B0C11,0x060B0C11);
+    // The composer and game HUD keep their own scale. Menu coordinates are in logical pixels.
+    inline float WindowScale(float w,float h){
+        return (std::min)({1.35f,(std::max)(.64f,h/1600.f),h/1104.f,w/976.f});
     }
+    // A window property holds two normalized 16-bit coordinates. No pointers or
+    // file writes cross the ASI boundary. The position lives for this game window.
+    struct MenuPosition {
+        unsigned packed=0;
+        bool moving=false;
+        float grabX=0,grabY=0;
+        static float clampAxis(float pos,float range){
+            return (std::clamp)(pos,8.f,range-8.f);
+        }
+        float x(float w,float u)const{
+            float range=w-900*u;
+            return roundf(clampAxis(packed?(packed&65535)*range/65535.f:range-38*u,range));
+        }
+        float y(float h,float u)const{
+            float range=h-1040*u;
+            return roundf(clampAxis(packed?(packed>>16)*range/65535.f:range*.5f,range));
+        }
+        void update(float w,float h,float u,float mx,float my,bool pressed,bool click){
+            if(!pressed){moving=false;return;}
+            if(click){
+                grabX=mx-x(w,u);grabY=my-y(h,u);
+                moving=grabX>=0 && grabX<736*u && grabY>=0 && grabY<74*u;
+            }
+            if(!moving)return;
+            auto encode=[](float pos,float range){
+                return static_cast<unsigned>(roundf(clampAxis(pos,range)*65535.f/range));
+            };
+            packed=encode(mx-grabX,w-900*u)|(encode(my-grabY,h-1040*u)<<16);
+        }
+    };
+    inline MenuPosition& Position(){static MenuPosition pos;return pos;}
+    inline float WindowX(float width,float u){return Position().x(width,u);}
+    inline float WindowY(float height,float u){return Position().y(height,u);}
+    inline bool TrackWindow(float w,float h,float u,float mx,float my,bool pressed,bool click){
+        constexpr wchar_t key[]=L"Moduri.ro.Settings.Position.v1";
+        HWND hwnd=*reinterpret_cast<HWND*>(0x00C97C1C);
+        auto& pos=Position();
+        if(hwnd)pos.packed=static_cast<unsigned>(reinterpret_cast<UINT_PTR>(GetPropW(hwnd,key)));
+        const auto old=pos.packed;
+        pos.update(w,h,u,mx,my,pressed,click);
+        if(hwnd && old!=pos.packed)SetPropW(hwnd,key,reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(pos.packed)));
+        return pos.moving;
+    }
+    inline void PanelRect(IDirect3DDevice9* dev,float x,float y,float w,float h,float r,DWORD c){
+        detail::NavVertex2D v[34];
+        for(int i=0;i<17;++i){
+            float a=((i%4)*.39269908f+(i/4)*1.57079633f);
+            float px=x+(i<4||i>=12?w-r:r),py=y+(i<8?h-r:r);
+            if(i==16){v[i]=v[0];break;}
+            v[i]={px+r*cosf(a),py+r*sinf(a),0,1,c};
+        }
+        detail::BeginFlat(dev);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLEFAN,14,v,sizeof(v[0]));
+    }
+    inline void PanelRectCorners(IDirect3DDevice9* dev,float x,float y,float w,float h,float r,DWORD c,int corners=15){
+        detail::NavVertex2D v[32]{};
+        int n=0;
+        for(int corner=0;corner<4;++corner){
+            const float rad=(corners&(1<<corner))?r:0.f;
+            const float cx=(corner<2?x+w-rad:x+rad);
+            const float cy=(corner==0||corner==3?y+rad:y+h-rad);
+            for(int i=0;i<=6;++i){
+                const float a=(corner-1+i/6.f)*1.57079633f;
+                v[n++]={cx+rad*cosf(a)-0.5f,cy+rad*sinf(a)-0.5f,0.f,1.f,c};
+            }
+        }
+        detail::BeginFlat(dev);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLEFAN,n-2,v,sizeof(v[0]));
+    }
+    inline void Background(IDirect3DDevice9* dev,float,float u){
+        D3DVIEWPORT9 vp{};dev->GetViewport(&vp);
+        const float x=WindowX(float(vp.Width),u),y=WindowY(float(vp.Height),u);
+        constexpr float W=900.f,H=996.f;
+        PanelRectCorners(dev,x,y,W*u,H*u,12*u,0xf2111217,11);
+        detail::FillRect(dev,x,y+74*u,W*u,1,0x14ffffff);
+        detail::FillRect(dev,x+12*u,y,(W-24.f)*u,1,0x24ffffff);
+        detail::FillRect(dev,x,y+12*u,1,(H-12.f)*u,0x24ffffff);
+        detail::FillRect(dev,x+W*u-1,y+12*u,1,(H-24.f)*u,0x24ffffff);
+    }
+    // Draw the category icons in one batch, with an alpha fringe on both edges.
+    inline void CategoryIcon(std::vector<detail::NavVertex2D>& v,int id,float cx,float cy,float u,DWORD c){
+        auto stroke=[&](float x,float y,float X,float Y){
+            float dx=X-x,dy=Y-y,len=sqrtf(dx*dx+dy*dy);
+            if(len<.001f)return;
+            dx/=len;dy/=len;
+            const float r=(std::max)(.6f,u*.92f);
+            auto pt=[&](float a,float b,float d,DWORD color){
+                return detail::NavVertex2D{cx+(a-12)*u-d*dy,cy+(b-12)*u+d*dx,0,1,color};
+            };
+            const float edges[]={-r-.65f,-r+.45f,r-.45f,r+.65f};
+            for(int i=0;i<3;i++){
+                DWORD lo=i?c:c&0xffffff,hi=i<2?c:c&0xffffff;
+                auto a=pt(x,y,edges[i],lo),b=pt(X,Y,edges[i],lo),d=pt(x,y,edges[i+1],hi),e=pt(X,Y,edges[i+1],hi);
+                v.insert(v.end(),{a,b,d,d,b,e});
+            }
+        };
+        auto arc=[&](float x,float y,float w,float h,float start=0,float end=6.2831853f){
+            for(int i=0;i<28;i++){
+                float a=start+(end-start)*i/28,b=start+(end-start)*(i+1)/28;
+                stroke(x+w*cosf(a),y+h*sinf(a),x+w*cosf(b),y+h*sinf(b));
+            }
+        };
+        switch(id){
+        case 7:stroke(6,15,12,9);stroke(12,9,18,15);break;
+        case 8:stroke(6,9,12,15);stroke(12,15,18,9);break;
+        case 0:stroke(4,7,20,7);stroke(4,17,20,17);stroke(14,4,14,10);stroke(7,14,7,20);break;
+        case 1:stroke(4,5,20,5);stroke(4,5,4,19);stroke(20,5,20,19);stroke(4,19,20,19);stroke(4,10,20,10);break;
+        case 2:stroke(3,16,21,16);stroke(3,16,3,13);stroke(21,16,21,13);stroke(3,13,5,7);stroke(5,7,19,7);stroke(19,7,21,13);
+            stroke(6,16,6,19);stroke(18,16,18,19);stroke(6,13,8,13);stroke(16,13,18,13);break;
+        case 3:arc(12,9,7,7,3.141593f,6.283185f);stroke(5,9,6,13);stroke(19,9,18,13);stroke(6,13,12,21);stroke(18,13,12,21);arc(12,9,2,2);break;
+        case 4:arc(12,12,9,9);arc(12,12,4,9);stroke(3,12,21,12);break;
+        case 6:
+            for(int i=0;i<6;++i){
+                const float a=i*1.04719755f,dx=sinf(a),dy=cosf(a);
+                stroke(12,12,12+10*dx,12+10*dy);
+                for(float side:{-3.f,3.f})
+                    stroke(12+5*dx,12+5*dy,12+8*dx+side*dy,12+8*dy-side*dx);
+            }
+            break;
+        case 5:arc(12,8,4,4);arc(12,21,8,6,3.141593f,6.283185f);break;
+        }
+    }
+    inline float& ContentInset(){static float inset=RailWidth;return inset;}
     inline bool Sidebar(IDirect3DDevice9* dev,ID3DXFont* font,ID3DXFont* smallFont,
-        ModuriTab current,float mx,float my,bool click,float u,void (*close)(),bool snow=false,float offsetX=0.f,bool drawDist=false){
+        ModuriTab current,float mx,float my,bool click,float u,void (*close)(),bool snow=false,float offsetX=0.f,bool drawDist=false,bool embedded=false,float offsetY=0.f){
         using Tab=ModuriTab;
         EnsureEscPauseHook();
+        Find::EnsureWheelHook();
+        Find::save(L"Moduri.Menu.ActiveTick.1", GetTickCount() ? GetTickCount() : 1u);
+        SetNameTagsHidden(true);
         if (!GetModuleHandleA("SampFixes.asi") && !GetModuleHandleA("FakeESC.asi") && !GetModuleHandleA("ModManager.asi"))
             SetEscSuppressTick(GetTickCount() + 80);
         if (auto manager=GetModModule(Tab::ModManager); manager && manager!=GetSelfModule()) {
-            auto hide=reinterpret_cast<void(__cdecl*)()>(GetProcAddress(manager,"Moduri_MenuVisible"));
-            if(hide) hide();
-        } else if (GetSelfModule() != GetModModule(Tab::ModManager)) {
-            SetStockChatHidden(true);
+            auto visibleFrame=reinterpret_cast<void(__cdecl*)()>(GetProcAddress(manager,"Moduri_MenuVisible"));
+            if(visibleFrame) visibleFrame();
         }
         // Batch all sidebar text into 1 D3DPOOL_MANAGED glyph-atlas DrawPrimitiveUP per font
         const bool ownDefer=!DeferTextEnabled();
         if(ownDefer) BeginDeferredText(nullptr);
         D3DVIEWPORT9 vp{}; dev->GetViewport(&vp);
-        const float H=vp.Height/u,R=RailWidth;
-        constexpr DWORD ink=0xFFF9F8FA,dim=0xFFC7CAD4;
+        if(!embedded){
+            offsetX=WindowX(float(vp.Width),u)/u;
+            offsetY=WindowY(float(vp.Height),u)/u;
+        }
+        my-=offsetY*u;
+        constexpr float R=RailWidth;
+        constexpr DWORD ink=0xFFF9F8FA,dim=0xFFB9BBC6;
         auto hit=[&](float x,float y,float w,float h){return mx>=(offsetX+x)*u&&mx<(offsetX+x+w)*u&&my>=y*u&&my<(y+h)*u;};
-        auto box=[&](float x,float y,float w,float h,DWORD c){detail::FillRect(dev,(offsetX+x)*u,y*u,w*u,h*u,c);};
-        auto text=[&](ID3DXFont* f,const char* str,float x,float y,float w,float h,DWORD c){
-            RECT r={LONG((offsetX+x)*u),LONG(y*u),LONG((offsetX+x+w)*u),LONG((y+h)*u)};
-            Text(f,nullptr,str,-1,&r,DT_SINGLELINE|DT_VCENTER|DT_LEFT,c);
+        auto box=[&](float x,float y,float w,float h,DWORD c){detail::FillRect(dev,(offsetX+x)*u,(offsetY+y)*u,w*u,h*u,c);};
+        auto text=[&](ID3DXFont* f,const char* str,float x,float y,float w,float h,DWORD c,bool center=false){
+            RECT r={LONG((offsetX+x)*u),LONG((offsetY+y)*u),LONG((offsetX+x+w)*u),LONG((offsetY+y+h)*u)};
+            Text(f,nullptr,str,-1,&r,DT_SINGLELINE|DT_VCENTER|(center?DT_CENTER:DT_LEFT),c);
         };
-        box(0,0,R,H,0xFF0D0E13);
-        box(R-1,0,1,H,0x1FFFFFFF);
+        if(!embedded){
         // Classic moduri.ro sharp geometric M (supersampled texture, no MODURI.RO text) + [RO|EN] pill.
-        const float bx=16.f, by=16.f, bs=28.f;
+        const float bx=24.f, by=18.f, bs=38.f;
         if (auto* btex = detail::EnsureBrandMarkTex(dev))
         {
             struct TexVtx { float x, y, z, rhw; DWORD col; float u, v; };
-            const float x0 = (offsetX + bx) * u - 0.5f, y0 = by * u - 0.5f;
+            const float x0 = (offsetX + bx) * u - 0.5f, y0 = (offsetY+by) * u - 0.5f;
             const float x1 = x0 + bs * u, y1 = y0 + bs * u;
             TexVtx tv[4] = {
                 { x0, y0, 0.f, 1.f, 0xFFFFFFFF, 0.f, 0.f },
@@ -1255,25 +1552,16 @@ namespace ModuriNav
             dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, tv, sizeof(tv[0]));
             detail::BeginFlat(dev);
         }
-        const float pillX=R-72.f, pillY=21.f, pillW=58.f, pillH=22.f;
-        box(pillX-1,pillY-1,pillW+2,pillH+2,0x1FFFFFFF);
-        box(pillX,pillY,pillW,pillH,0xFF171923);
         for(int i=0;i<2;++i){
-            float sx=pillX+2.f+i*27.f;
-            bool over=hit(sx,pillY+2.f,27.f,pillH-4.f);
-            bool active=Romanian()==(i==0);
-            if(active) box(sx,pillY+2.f,27.f,pillH-4.f,Accent);
-            else if(over) box(sx,pillY+2.f,27.f,pillH-4.f,0x18FFFFFF);
-            RECT lr={LONG((offsetX+sx)*u),LONG((pillY+2.f)*u),LONG((offsetX+sx+27.f)*u),LONG((pillY+pillH-2.f)*u)};
-            Text(smallFont,nullptr,i?"EN":"RO",2,&lr,DT_SINGLELINE|DT_VCENTER|DT_CENTER,active?0xFFFFFFFF:(over?ink:dim));
-            if(over&&click) SetRomanian(!i);
+            const float sx=753.f+i*47.f;
+            bool over=hit(sx,21,46,32),on=Romanian()==(i==0);
+            if(on||over)PanelRect(dev,(offsetX+sx)*u,(offsetY+21)*u,46*u,32*u,6*u,on?Accent:0x20ffffff);
+            text(smallFont,i?"EN":"RO",sx,21,46,32,on?ink:dim,true);
+            if(over&&click)SetRomanian(i==0);
         }
-        box(14,56,R-28,1,0x1AFFFFFF);
+        }
         DynamicModEntry dyn[16]{};
         int n=GetDynamicMods(dyn,16);
-        const DynamicModEntry* hd=nullptr;
-        for(int i=0;i<n;++i) if(dyn[i].info && dyn[i].info->id && !_stricmp(dyn[i].info->id,"hdacc"))hd=&dyn[i];
-        const bool onHD=hd && hd->hMod==GetSelfModule();
         // Keep private tools discoverable for close/isOpen, but out of player navigation.
         auto privateTool=[](const DynamicModEntry& e){
             return e.info && e.info->id && !_stricmp(e.info->id,"camhack");
@@ -1291,115 +1579,119 @@ namespace ModuriNav
                         remember(pluginPage(),dyn[i].info->id,false);
             }
         }
-        enum Kind{Builtin,Winter,DrawDist,Dynamic,Group};
-        struct Entry {Tab tab;const char* title;Kind kind;const DynamicModEntry* plugin;bool child;};
-        Entry entries[36] = {};
+        enum Category { General,Interface,Vehicle,Map,Visuals,Player,Season,Categories };
+        const char* names[]={"General","Interface","Vehicle","Map","Graphics","Player","Winter"};
+        enum Kind{Builtin,Winter,DrawDist,Dynamic};
+        struct Entry {Category group;Tab tab;const char* title;Kind kind;const DynamicModEntry* plugin;};
+        Entry entries[40]={};
         int count=0;
-        auto add=[&](Tab t,const char* title){if(IsTabAvailable(t,current))entries[count++]={t,title,Builtin,nullptr,false};};
-        add(Tab::ModManager,"Mod commands");
-        if(GetModModule(Tab::ModManager))entries[count++]={Tab::Count,"Winter & snow",Winter};
-        add(Tab::Graphics,"Graphics");
-        add(Tab::Hud,"Card HUD");add(Tab::Minimap,"Minimap (3D)");add(Tab::Map,"Map (M)");
-        add(Tab::Speedo,"Speedometer");add(Tab::Dialogs,"Dialogs");add(Tab::DamageInformer,"Damage informer");
-        add(Tab::Grass,"3D Grass");
-        if(GetModModule(Tab::ModManager) && (GetModuleHandleA("SampFixes.asi") || GetModuleHandleA("SampFixes")))
-            entries[count++]={Tab::Count,"Draw distance",DrawDist};
-        add(Tab::Borderless,"Borderless");add(Tab::Overwatch,"Overwatch");
-        for(int i=0;i<n;++i)if(&dyn[i]!=hd && !privateTool(dyn[i]) && dyn[i].info && dyn[i].info->openFn)
-            entries[count++]={Tab::Count,dyn[i].info->label,Dynamic,&dyn[i]};
-        const bool inGroup=current==Tab::FixesAntiAfk || onHD || current==Tab::Fixes || current==Tab::Neon;
-        const bool children=hd || GetModModule(Tab::Fixes) || GetModModule(Tab::Neon);
-        if(IsTabAvailable(Tab::FixesAntiAfk,current)){
-            entries[count++]={Tab::FixesAntiAfk,"Fixes & Anti-AFK",Group};
-            if(children && inGroup){
-                entries[count++]={Tab::FixesAntiAfk,"General",Builtin,nullptr,true};
-                if(hd) entries[count++]={Tab::Count,"HD Accessories",Dynamic,hd,true};
-                if(IsTabAvailable(Tab::Fixes,current)) entries[count++]={Tab::Fixes,"Police lights",Builtin,nullptr,true};
-                if(IsTabAvailable(Tab::Neon,current)) entries[count++]={Tab::Neon,"Neon lights",Builtin,nullptr,true};
+        auto add=[&](Category g,Tab t,const char* title){
+            if(IsTabAvailable(t,current))entries[count++]={g,t,title,Builtin,nullptr};
+        };
+        auto plugin=[&](Category g,const char* id){
+            for(int i=0;i<n;++i){
+                auto info=dyn[i].info;
+                if(!info||!info->id||!info->openFn||privateTool(dyn[i]))continue;
+                if(id && _stricmp(id,info->id))continue;
+                bool used=false;
+                for(int j=0;j<count;++j)if(entries[j].plugin==&dyn[i])used=true;
+                if(!used)entries[count++]={g,Tab::Count,info->label,Dynamic,&dyn[i]};
             }
-        }else{
-            add(Tab::Fixes,"Police lights");
-            add(Tab::Neon,"Neon lights");
-            if(hd)entries[count++]={Tab::Count,"HD Accessories",Dynamic,hd};
-        }
-        add(Tab::LowFps,"Low FPS?");
-        const float listTop=64.f, listBot=H-62.f, availH=(std::max)(40.f,listBot-listTop);
-        const float rowH=42.f;
-        const bool needsScroll=(count*rowH)>availH;
-        const float step=needsScroll?rowH:(std::min)(46.f,availH/(std::max)(1,count));
-        const float totalH=count*step;
-        const float maxScroll=needsScroll?(totalH-availH):0.f;
-        static float s_railScroll=0.f;
-        static bool s_railScrollDrag=false;
-        s_railScroll=(std::clamp)(s_railScroll,0.f,maxScroll);
-        const float sbX=R-10.f, sbW=4.f;
-        const bool lmbDownNow=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;
-        if(needsScroll){
-            const float thumbH=(std::max)(28.f,availH*(availH/totalH));
-            const float trackRange=(std::max)(1.f,availH-thumbH);
-            if(click && mx>=(offsetX+sbX-6.f)*u && mx<=(offsetX+R)*u && my>=listTop*u && my<=listBot*u) s_railScrollDrag=true;
-            if(!lmbDownNow) s_railScrollDrag=false;
-            if(s_railScrollDrag && lmbDownNow){
-                float norm=(std::clamp)((my/u-listTop-thumbH*0.5f)/trackRange,0.f,1.f);
-                s_railScroll=norm*maxScroll;
-            }
-        }else{
-            s_railScrollDrag=false;
-        }
-        DWORD prevScissor=0; RECT prevScissorRc{};
-        if(needsScroll){
-            dev->GetRenderState(D3DRS_SCISSORTESTENABLE,&prevScissor);
-            dev->GetScissorRect(&prevScissorRc);
-            RECT listScissor{LONG(offsetX*u),LONG(listTop*u),LONG((offsetX+R-1.f)*u),LONG(listBot*u)};
-            if(DeferTextEnabled()) FlushDeferredText();
-            dev->SetScissorRect(&listScissor);
-            dev->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE);
-        }
-        const float rightPad=needsScroll?14.f:0.f;
+        };
+        add(General,Tab::ModManager,"Mod commands");plugin(General,"autologin");
+        add(General,Tab::FixesAntiAfk,"Fixes & Anti-AFK");add(General,Tab::Borderless,"Borderless");add(General,Tab::Overwatch,"Overwatch");add(General,Tab::LowFps,"Low FPS?");
+        plugin(Interface,"chat");add(Interface,Tab::Hud,"Card HUD");plugin(Interface,"scoreboard");
+        add(Interface,Tab::Dialogs,"Dialogs");add(Interface,Tab::DamageInformer,"Damage informer");
+        add(Vehicle,Tab::Speedo,"Speedometer");plugin(Vehicle,"cruise");add(Vehicle,Tab::Fixes,"Police lights");add(Vehicle,Tab::Neon,"Neon lights");
+        add(Map,Tab::Minimap,"Minimap (3D)");add(Map,Tab::Map,"Map (M)");
+        add(Visuals,Tab::Graphics,"Quality");add(Visuals,Tab::Grass,"3D Grass");
+        auto manager=GetModModule(Tab::ModManager);
+        if(manager && GetProcAddress(manager,"Moduri_OpenDrawDistanceSettings") && GetModuleHandleA("SampFixes.asi"))
+            entries[count++]={Visuals,Tab::Count,"Draw distance",DrawDist,nullptr};
+        if(manager && GetProcAddress(manager,"Moduri_OpenSnowSettings"))
+            entries[count++]={Season,Tab::Count,"Winter & snow",Winter,nullptr};
+        plugin(Visuals,"hdacc");plugin(Player,nullptr);
+        auto active=[&](const Entry& e){
+            return e.kind==Winter?snow:e.kind==DrawDist?drawDist:e.plugin?e.plugin->hMod==GetSelfModule():
+                !snow && !drawDist && e.tab==current;
+        };
+        int visible[Categories]={};
+        int page=-1;
         for(int i=0;i<count;++i){
-            auto& e=entries[i];
-            float y=listTop+i*step-s_railScroll;
-            if(y+step<listTop || y>listBot) continue;
-            bool inListView=my>=listTop*u && my<listBot*u && (!needsScroll || mx<(offsetX+sbX-4.f)*u);
-            bool over=inListView && hit(0,y,R-rightPad,step);
-            bool active=e.kind==Winter?snow:e.kind==DrawDist?drawDist:e.plugin?e.plugin->hMod==GetSelfModule():
-                !snow && !drawDist && e.tab==current && !(children && e.kind==Group);
-            if(active||over) box(0,y,R-1-rightPad,step-1,active?0x2AFF505E:0x14FFFFFF);
-            if(active)box(0,y,4,step-1,Accent);
-            float x=e.child?35.f:20.f;
-            text(e.child?smallFont:font,e.title,x,y,R-x-12-rightPad,step,active?Accent:over?ink:dim);
-            if(e.kind==Group && children)text(font,inGroup?">":"+",R-36-rightPad,y,30,step,dim);
-            if(!over||!click||active)continue;
-            if(e.kind==Winter){
-                auto open=reinterpret_cast<void(*)(float,float)>(GetProcAddress(GetModModule(Tab::ModManager),"Moduri_OpenSnowSettings"));
-                if(open){if(ownDefer){DeferTextEnabled()=false;TextQueue().clear();}close();open(-1,-1);return true;}
-            }else if(e.kind==DrawDist){
-                auto open=reinterpret_cast<void(*)(float,float)>(GetProcAddress(GetModModule(Tab::ModManager),"Moduri_OpenDrawDistanceSettings"));
-                if(open){if(ownDefer){DeferTextEnabled()=false;TextQueue().clear();}close();open(-1,-1);return true;}
-            }else if(e.plugin){if(ownDefer){DeferTextEnabled()=false;TextQueue().clear();}return SwitchToDynamic(e.plugin,close,-1,-1);}
-            else{if(ownDefer){DeferTextEnabled()=false;TextQueue().clear();}return SwitchTo(e.tab,(snow||drawDist)?Tab::Count:current,close,-1,-1);}
+            ++visible[entries[i].group];
+            if(active(entries[i]))page=i;
         }
-        if(needsScroll){
-            if(DeferTextEnabled()) FlushDeferredText();
-            dev->SetScissorRect(&prevScissorRc);
-            dev->SetRenderState(D3DRS_SCISSORTESTENABLE,prevScissor);
+        #include "MenuBrowser.inc"
+        if(!icons.empty()){
+            detail::BeginFlat(dev);
+            dev->SetRenderState(D3DRS_SHADEMODE,D3DSHADE_GOURAUD);
+            dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(icons.size()/3),icons.data(),sizeof(icons[0]));
         }
-        if(needsScroll){
-            const float thumbH=(std::max)(28.f,availH*(availH/totalH));
-            const float thumbY=listTop+(s_railScroll/maxScroll)*(availH-thumbH);
-            box(sbX,listTop,sbW,availH,0x1CFFFFFF);
-            box(sbX,thumbY,sbW,thumbH,s_railScrollDrag?Accent:0x66FFFFFF);
+        bool back=false;
+        Find::reset=false;
+        if(!embedded){
+            const bool canReset=page>=0 && current!=Tab::ModManager && current!=Tab::LowFps && current!=Tab::FixesAntiAfk;
+            const char* backLabel=Label("ESC  Back to game");
+            const char* saveLabel=Label("Saved automatically");
+            std::string resetLabel;
+            if(canReset){
+                const char* modLabel=Label(entries[page].title);
+                resetLabel=Romanian()
+                    ?(std::string("Resetare setari ")+modLabel)
+                    :(std::string("Reset ")+modLabel+" to defaults");
+            }
+            auto measure=[&](const char* s){
+                RECT b{};
+                Text(smallFont,nullptr,s,int(strlen(s)),&b,DT_CALCRECT|DT_SINGLELINE,0);
+                return ceilf(float(b.right)/u);
+            };
+            constexpr float padX=24.f, gap=26.f;
+            const float backW=measure(backLabel);
+            const float resetW=canReset?measure(resetLabel.c_str()):0.f;
+            const float saveW=measure(saveLabel);
+            float footW=padX+backW+gap+(canReset?resetW+gap:0.f)+saveW+padX;
+            footW=(std::min)(footW,888.f);
+
+            // Docked bottom tab matching ChatWindow.h (rounded bottom corners only)
+            PanelRectCorners(dev,offsetX*u,(offsetY+996.f)*u,footW*u,44.f*u,10.f*u,0xf2111217,6);
+            detail::FillRect(dev,(offsetX+footW)*u,(offsetY+996.f)*u-1.f,(900.f-footW-12.f)*u,1.f,0x24ffffff);
+            detail::FillRect(dev,offsetX*u,(offsetY+996.f)*u,1.f,34.f*u,0x24ffffff);
+            detail::FillRect(dev,(offsetX+footW)*u-1.f,(offsetY+996.f)*u,1.f,34.f*u,0x24ffffff);
+            detail::FillRect(dev,(offsetX+10.f)*u,(offsetY+1040.f)*u-1.f,(footW-20.f)*u,1.f,0x24ffffff);
+
+            auto rawText=[&](const char* str,float x,float y,float w,float h,DWORD c){
+                RECT r{LONG((offsetX+x)*u),LONG((offsetY+y)*u),LONG((offsetX+x+w)*u),LONG((offsetY+y+h)*u)};
+                Text(smallFont,nullptr,str,int(strlen(str)),&r,DT_SINGLELINE|DT_VCENTER|DT_LEFT,c);
+            };
+            float fx=padX;
+            back=hit(fx-10.f,996.f,backW+20.f,44.f);
+            rawText(backLabel,fx,996.f,backW+4.f,44.f,back?Accent:0xffd0d5df);
+            fx+=backW+gap;
+            if(canReset){
+                const bool hover=hit(fx-10.f,996.f,resetW+20.f,44.f);
+                rawText(resetLabel.c_str(),fx,996.f,resetW+4.f,44.f,hover?Accent:0xffd0d5df);
+                Find::reset=hover&&click;
+                fx+=resetW+gap;
+            }
+            rawText(saveLabel,fx,996.f,saveW+4.f,44.f,dim);
         }
-        box(14,H-56,R-28,1,0x1AFFFFFF);
-        bool back=hit(0,H-52,R,48);
-        text(font,"Back to game",16,H-52,R-72,46,back?Accent:ink);
-        text(smallFont,"ESC",R-54,H-52,42,46,dim);
-        if(ownDefer){
-            FlushDeferredText();
-            DeferTextEnabled()=false;
-        }
+        if(ownDefer){FlushDeferredText();DeferTextEnabled()=false;}
         if(back&&click){close();return true;}
-        return false;
+        if(target<0 || target==page)return false;
+        const auto& e=entries[target];
+        if(e.kind==Winter||e.kind==DrawDist){
+            auto open=reinterpret_cast<void(*)(float,float)>(GetProcAddress(manager,e.kind==Winter?"Moduri_OpenSnowSettings":"Moduri_OpenDrawDistanceSettings"));
+            if(open){
+                HWND w=Find::window();
+                if(w)SetPropW(w,L"Moduri.Menu.Switching.1",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(1)));
+                close();open(-1,-1);
+                if(w)RemovePropW(w,L"Moduri.Menu.Switching.1");
+                return true;
+            }
+            return false;
+        }
+        if(e.plugin)return SwitchToDynamic(e.plugin,close,-1,-1);
+        return SwitchTo(e.tab,(snow||drawDist)?Tab::Count:current,close,-1,-1);
     }
     template <typename DrawIconFn>
     inline bool DrawLeftRail(

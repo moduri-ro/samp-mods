@@ -113,6 +113,7 @@ namespace RadarConfig
     void SetMapOpacityPercent(int percent);
     void SetMapDistancePercent(int percent);
     void SetBorderColor(int r, int g, int b, int a = 255);
+    void SetZoomKey(int vk, const std::string& keyName);
     void SetLanguage(int lang);
 }
 

@@ -30,6 +30,9 @@ public:
     // True while our custom dialog is actively visible and intercepting input
     static bool IsCustomDialogVisible();
 
+    // True when DialogRenderer currently holds parsed dialog data
+    static bool HasActiveDialog();
+
     // Diagnostic pointer helper for logging
     static void LogDiagnostics(const char* fmt, ...);
 

@@ -212,23 +212,9 @@ namespace
                         float x, float y, float w, float h, float mouseX, float mouseY,
                         bool lmbDown, bool uiClicked, float uiScale)
     {
-        const bool hovered = (mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h);
-        const DWORD bgCol = active ? COL_ROW_SEL : ((hovered && lmbDown) ? COL_BTN_ACT : (hovered ? COL_BTN_H : COL_BTN));
-        const DWORD borCol = active ? COL_PURPLE : (hovered ? D3DCOLOR_ARGB(255, 52, 54, 74) : COL_BORDER);
-        const float rad = 3.0f * uiScale;
-
-        ModuriNav::SettingsRows::line(pDevice,x,y,w,h,hovered);
-
-        if (active)
-        {
-            DrawUtils::DrawRoundedRect(pDevice, x + 3.0f * uiScale, y + 5.0f * uiScale, 3.0f * uiScale, h - 10.0f * uiScale, 1.5f * uiScale, COL_PURPLE);
-        }
-
-        RECT rc = { static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + w), static_cast<LONG>(y + h) };
-        if (pFont && text)
-            ModuriNav::Text(pFont,nullptr, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, active ? COL_TEXT : COL_MUTED);
-
-        return hovered && uiClicked;
+        const float height=(std::min)(40.f*uiScale,h);
+        return ModuriNav::SettingsRows::choice(pDevice,pFont,text,active,x,y+(h-height)*.5f,w,height,
+                                                mouseX,mouseY,uiClicked,uiScale);
     }
 
     void CmdFixes(const char*)
@@ -403,9 +389,9 @@ void SettingsMenu::EnsureFonts(IDirect3DDevice9* pDevice, float uiScale)
     const char* face = g_fontRegistered ? "Inter" : "Segoe UI";
     auto mkFont = [&](int h, UINT w, ID3DXFont** out) {
         if (*out) return;
-        D3DXCreateFontA(pDevice, h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
+        D3DXCreateFontA(pDevice, -h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
         if (!*out)
-            D3DXCreateFontA(pDevice, h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", out);
+            D3DXCreateFontA(pDevice, -h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", out);
     };
 
     mkFont(targetMainH, FW_NORMAL, &s_pFont);
@@ -480,7 +466,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     pDevice->GetViewport(&vp);
     const float screenW = static_cast<float>(vp.Width);
     const float screenH = static_cast<float>(vp.Height);
-    const float uiScale = ModuriNav::Scale(screenW,screenH);
+    const float uiScale = ModuriNav::WindowScale(screenW,screenH);
 
     EnsureFonts(pDevice, uiScale);
 
@@ -574,13 +560,13 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     float rightAreaOffX = padX + railW + splitGap * 2.0f;
     float rightAreaW = colW * 2.0f + colGap;
     float winW = rightAreaOffX + rightAreaW + padX;
-    const float btnH = 50.0f * uiScale;
-    const float gap = 12.0f * uiScale;
+    const float btnH = 78.0f * uiScale;
+    const float gap = 0.0f * uiScale;
     const float titleH = 48.0f * uiScale;
 
     const int colRows = 8;
     const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Fixes, colRows);
-    const float winH =  22.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
+    const float winH =  57.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
 
     if (g_winPosX < 0.0f || g_winPosY < 0.0f || g_winPosX > screenW - 80.0f || g_winPosY > screenH - 80.0f)
     {
@@ -606,23 +592,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     }
 
     const float closeAreaW = 42.0f * uiScale;
-    const bool inTitleBar = (mouseX >= g_winPosX && mouseX <= g_winPosX + winW - closeAreaW &&
-                             mouseY >= g_winPosY && mouseY <= g_winPosY + titleH);
-
-    if (lmbClicked && inTitleBar && s_resizingEdge == 0)
-    {
-        g_dragging = false;
-        g_dragOffX = mouseX - g_winPosX;
-        g_dragOffY = mouseY - g_winPosY;
-    }
-    if (lmbReleased) g_dragging = false;
-    if (g_dragging && lmbDown)
-    {
-        g_winPosX = mouseX - g_dragOffX;
-        g_winPosY = mouseY - g_dragOffY;
-    }
-    g_winPosX = 0.f;
-    g_winPosY = (std::max)(0.f,(std::min)(38.f*uiScale,screenH-winH));
+    g_dragging = ModuriNav::TrackWindow(screenW,screenH,uiScale,mouseX,mouseY,lmbDown,lmbClicked);
+    g_winPosX = ModuriNav::WindowX(screenW,uiScale);
+    g_winPosY = ModuriNav::WindowY(screenH,uiScale)+13*uiScale;
 
     const float winX = g_winPosX;
     const float winY = g_winPosY;
@@ -636,10 +608,10 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
 
     // Header Title (unified across all /mods plugins)
-    RECT rcTitle = { static_cast<LONG>(winX + 326.0f * uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
+    RECT rcTitle = { static_cast<LONG>(winX + 78.0f * uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
     if (s_pTitleFont)
     {
-        ModuriNav::Text(s_pTitleFont,nullptr, "Settings - Police Lights", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+        ModuriNav::Text(s_pTitleFont,nullptr, "Police Lights", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
     }
 
     // Close button (X)
@@ -660,7 +632,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float sepX = winX + padX + railW + splitGap;
     DrawUtils::DrawFilledBox(pDevice, sepX, winY + titleH + 1.0f, 1.0f, winH - titleH - 2.0f, COL_BORDER);
 
-    const float secLabelY = winY + titleH + 8.0f * uiScale;
+    const float secLabelY = winY + titleH + 13.0f * uiScale;
     const float rowsTopY  = secLabelY + 22.0f * uiScale;
     const float rx        = winX + padX;
     const float rightX    = winX + rightAreaOffX;
@@ -699,9 +671,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // 2. Column 1: Emergency Lights (5 Toggles + Zero Lag Card)
     // =========================================================================
     const float pageWidth = colW * 2.f + colGap;
-        const float pageTop = rowsTopY + 22.f * uiScale;
-        if (!ModuriNav::SettingsRows::tabs(pDevice, s_pSmallFont, col1X, secLabelY, pageWidth,
-            "EMERGENCY LIGHTS", "STROBE & CORONA TUNING", mouseX, mouseY, uiClicked, uiScale)) {
+        const float pageTop = secLabelY + 74.f * uiScale;
+        if (!ModuriNav::SettingsRows::tabs(pDevice, s_pFont, s_pSmallFont, col1X, secLabelY, pageWidth,
+            "Emergency lights", "Strobe & corona", mouseX, mouseY, uiClicked, uiScale)) {
         float c1y = pageTop;
 
     // Row 1: Master Emergency Lights Toggle
@@ -878,25 +850,11 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // =========================================================================
     }
         const float actionY = pageTop + static_cast<float>(maxRows) * (btnH + gap);
-    if (DrawSnowyButton(pDevice, s_pFont, "Reset to Defaults", col1X, actionY, colW, btnH,
-                         mouseX, mouseY, uiDown, uiClicked, uiScale))
+    if (ModuriNav::FooterReset())
     {
         Config::ResetToDefaults();
         ShowToast("Reset!");
     }
-
-    if (DrawSnowyButton(pDevice, s_pFont, "Close", col2X, actionY, colW, btnH,
-                         mouseX, mouseY, uiDown, uiClicked, uiScale))
-    {
-        Close();
-        cleanupAndExit();
-        return;
-    }
-
-    const float footY = winY + winH - 28.0f * uiScale;
-    RECT rcFoot = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * uiScale) };
-    if (s_pSmallFont)
-        ModuriNav::Text(s_pSmallFont,nullptr, "Auto-saved to .ini | /policelights  /mods", -1, &rcFoot, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
     ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * uiScale, hoveredRailTipCy, uiScale);
 

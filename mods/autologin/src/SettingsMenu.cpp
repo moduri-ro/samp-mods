@@ -15,15 +15,20 @@
 namespace
 {
     constexpr DWORD COL_TEXT     = D3DCOLOR_ARGB(255, 249, 248, 250);
-    constexpr DWORD COL_TEXT2    = D3DCOLOR_ARGB(255, 197, 203, 218);
-    constexpr DWORD COL_MUTED    = D3DCOLOR_ARGB(255, 154, 154, 176);
+    constexpr DWORD COL_TEXT2    = D3DCOLOR_ARGB(255, 185, 187, 198);
+    constexpr DWORD COL_MUTED    = D3DCOLOR_ARGB(255, 154, 157, 170);
+    constexpr DWORD COL_SUBTLE   = D3DCOLOR_ARGB(255, 139, 142, 155);
     constexpr DWORD COL_ACCENT   = D3DCOLOR_ARGB(255, 255, 80, 94);   // #FF505E
-    constexpr DWORD COL_ACCENT_H = D3DCOLOR_ARGB(255, 255, 120, 130);
-    constexpr DWORD COL_BORDER   = D3DCOLOR_ARGB(255, 35, 35, 47);
-    constexpr DWORD COL_INPUT_BG = D3DCOLOR_ARGB(235, 18, 20, 28);
+    constexpr DWORD COL_ACCENT_H = D3DCOLOR_ARGB(255, 255, 110, 122);
+    constexpr DWORD COL_CARD_BG  = D3DCOLOR_ARGB(255, 27, 28, 36);    // #1B1C24
+    constexpr DWORD COL_CARD_HOV = D3DCOLOR_ARGB(255, 34, 35, 45);
+    constexpr DWORD COL_BTN_BG   = D3DCOLOR_ARGB(255, 38, 39, 50);    // #262732
+    constexpr DWORD COL_BTN_HOV  = D3DCOLOR_ARGB(255, 50, 52, 66);
+    constexpr DWORD COL_INPUT_BG = D3DCOLOR_ARGB(255, 10, 11, 14);    // #0A0B0E
     constexpr DWORD COL_PILL_BG  = D3DCOLOR_ARGB(242, 16, 17, 25);
-    constexpr DWORD COL_GREEN    = D3DCOLOR_ARGB(255, 34, 197, 94);
+    constexpr DWORD COL_GREEN    = D3DCOLOR_ARGB(255, 74, 222, 128);  // #4ADE80
     constexpr DWORD COL_AMBER    = D3DCOLOR_ARGB(255, 245, 158, 11);
+    constexpr DWORD COL_DANGER_Q = D3DCOLOR_ARGB(255, 255, 138, 147); // #FF8A93
     constexpr DWORD COL_RED      = D3DCOLOR_ARGB(255, 239, 68, 68);
 
     bool  g_isOpen         = false;
@@ -38,10 +43,11 @@ namespace
     std::string g_passInput;
     bool        g_passFocused     = false;
     bool        g_showPassPlain   = false;
+    bool        g_editPw          = false;
+    DWORD       g_caretTick       = 0;
     float       g_accountsScrollY = 0.0f;
     std::string g_confirmDelSrv;
     std::string g_confirmDelNick;
-    DWORD       g_confirmDelUntil = 0;
 
     // Toast state
     std::string g_toastText;
@@ -87,14 +93,14 @@ namespace
         const char* face = g_fontRegistered ? "Inter" : "Segoe UI";
         auto makeFont = [&](float px, UINT weight) -> ID3DXFont* {
             ID3DXFont* f = nullptr;
-            D3DXCreateFontA(pDevice, (std::max)(11, static_cast<int>(px * uiScale + 0.5f)),
+            D3DXCreateFontA(pDevice, -(std::max)(11, static_cast<int>(px * uiScale + 0.5f)),
                 0, weight, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
-                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, &f);
+                ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, &f);
             if (!f)
             {
-                D3DXCreateFontA(pDevice, (std::max)(11, static_cast<int>(px * uiScale + 0.5f)),
+                D3DXCreateFontA(pDevice, -(std::max)(11, static_cast<int>(px * uiScale + 0.5f)),
                     0, weight, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
-                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &f);
+                    ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", &f);
             }
             return f;
         };
@@ -151,32 +157,105 @@ namespace
         return cur + "...";
     }
 
-    bool DrawActionBtn(IDirect3DDevice9* pDevice, float x, float y, float w, float h,
-                       const char* label, DWORD hovBorderCol, float mx, float my, bool lmbClicked)
+    float MeasureTextLabel(ID3DXFont* f, const char* txt)
     {
-        const bool hov = Hit(mx, my, x, y, w, h);
-        const bool danger = (hovBorderCol == COL_RED);
-        ModuriNav::SettingsRows::line(pDevice, x, y, w, h, hov);
-        DrawTextStr(g_pFont, label, x, y, w, h, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
-            hov ? (danger ? 0xFFFCA5A5 : COL_TEXT) : COL_TEXT2);
-        return hov && lmbClicked;
+        if (!f || !txt || !txt[0]) return 0.0f;
+        RECT rc = { 0, 0, 0, 0 };
+        ModuriNav::Text(f, nullptr, txt, -1, &rc, DT_CALCRECT | DT_SINGLELINE, 0);
+        return static_cast<float>(rc.right - rc.left);
     }
 
-    bool DrawPillBtn(IDirect3DDevice9* pDevice, float x, float y, float w, float h, float uiScale,
-                     const char* label, DWORD fillCol, DWORD hovFillCol, DWORD textCol,
-                     float mx, float my, bool lmbClicked, bool translate = true,
-                     DWORD borderCol = 0, DWORD hovBorderCol = 0, DWORD hovTextCol = 0)
+    void DrawEyeIcon(IDirect3DDevice9* pDevice, float cx, float cy, float s, bool revealed, DWORD col)
     {
-        const bool hov = Hit(mx, my, x, y, w, h);
-        DrawUtils::DrawRoundedRect(pDevice, x, y, w, h, 4.5f * uiScale, hov ? hovFillCol : fillCol);
-        const DWORD bCol = hov ? (hovBorderCol ? hovBorderCol : borderCol) : borderCol;
-        if (bCol != 0)
-            DrawUtils::DrawRoundedBorder(pDevice, x, y, w, h, 4.5f * uiScale, 1.0f * uiScale, bCol);
-        const DWORD tCol = (hov && hovTextCol != 0) ? hovTextCol : textCol;
-        if (translate)
-            DrawTextStr(g_pSmallFont, label, x, y, w, h, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, tCol);
-        else
-            DrawTextRaw(g_pSmallFont, label, x, y, w, h, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, tCol);
+        const float th = (std::max)(1.3f, 1.7f * s);
+        const float rx = 9.2f * s;
+        const float ry = 5.4f * s;
+        constexpr int segs = 10;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            for (int i = 0; i < segs; ++i)
+            {
+                const float t0 = static_cast<float>(i) / segs;
+                const float t1 = static_cast<float>(i + 1) / segs;
+                const float x0 = cx - rx + t0 * (2.0f * rx);
+                const float x1 = cx - rx + t1 * (2.0f * rx);
+                const float y0 = cy + side * sinf(t0 * 3.14159265f) * ry;
+                const float y1 = cy + side * sinf(t1 * 3.14159265f) * ry;
+                DrawUtils::DrawThickLine(pDevice, x0, y0, x1, y1, th, col);
+            }
+        }
+        // Pupil circle outline
+        const float pr = 2.8f * s;
+        constexpr int pSegs = 12;
+        for (int i = 0; i < pSegs; ++i)
+        {
+            const float a0 = (static_cast<float>(i) / pSegs) * 6.2831853f;
+            const float a1 = (static_cast<float>(i + 1) / pSegs) * 6.2831853f;
+            DrawUtils::DrawThickLine(pDevice,
+                cx + cosf(a0) * pr, cy + sinf(a0) * pr,
+                cx + cosf(a1) * pr, cy + sinf(a1) * pr, th, col);
+        }
+        if (revealed)
+        {
+            DrawUtils::DrawThickLine(pDevice, cx - 7.5f * s, cy + 6.5f * s, cx + 7.5f * s, cy - 6.5f * s, th, col);
+        }
+    }
+
+    void DrawTrashIcon(IDirect3DDevice9* pDevice, float cx, float cy, float s, DWORD col)
+    {
+        const float th = (std::max)(1.3f, 1.65f * s);
+        auto pt = [&](float gx, float gy) -> std::pair<float, float> {
+            return { cx + (gx - 12.0f) * s, cy + (gy - 12.0f) * s };
+        };
+        auto ln = [&](float x1, float y1, float x2, float y2) {
+            auto a = pt(x1, y1), b = pt(x2, y2);
+            DrawUtils::DrawThickLine(pDevice, a.first, a.second, b.first, b.second, th, col);
+        };
+        // M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13
+        ln(4, 7, 20, 7);
+        ln(9, 7, 9, 4);
+        ln(9, 4, 15, 4);
+        ln(15, 4, 15, 7);
+        ln(6, 7, 7.2f, 20);
+        ln(7.2f, 20, 16.8f, 20);
+        ln(16.8f, 20, 18, 7);
+    }
+
+    void DrawLockIcon(IDirect3DDevice9* pDevice, float cx, float cy, float s, DWORD col)
+    {
+        const float th = (std::max)(1.2f, 1.5f * s);
+        auto pt = [&](float gx, float gy) -> std::pair<float, float> {
+            return { cx + (gx - 12.0f) * s, cy + (gy - 12.0f) * s };
+        };
+        auto ln = [&](float x1, float y1, float x2, float y2) {
+            auto a = pt(x1, y1), b = pt(x2, y2);
+            DrawUtils::DrawThickLine(pDevice, a.first, a.second, b.first, b.second, th, col);
+        };
+        // Body: 6..18 x 11..20
+        ln(6, 11, 18, 11);
+        ln(18, 11, 18, 20);
+        ln(18, 20, 6, 20);
+        ln(6, 20, 6, 11);
+        // Shackle: M9 11V8 a3 3 0 0 1 6 0 v3
+        ln(9, 11, 9, 8);
+        ln(15, 8, 15, 11);
+        constexpr int segs = 10;
+        for (int i = 0; i < segs; ++i)
+        {
+            const float a0 = 3.14159265f + (static_cast<float>(i) / segs) * 3.14159265f;
+            const float a1 = 3.14159265f + (static_cast<float>(i + 1) / segs) * 3.14159265f;
+            ln(12.0f + cosf(a0) * 3.0f, 8.0f + sinf(a0) * 3.0f,
+               12.0f + cosf(a1) * 3.0f, 8.0f + sinf(a1) * 3.0f);
+        }
+    }
+
+    bool DrawBtn2(IDirect3DDevice9* pDevice, ID3DXFont* f, float x, float y, float w, float h, float uiScale,
+                  const char* label, DWORD fillCol, DWORD hovFillCol, DWORD textCol,
+                  float mx, float my, bool lmbClicked, bool disabled = false)
+    {
+        const bool hov = !disabled && Hit(mx, my, x, y, w, h);
+        DrawUtils::DrawRoundedRect(pDevice, x, y, w, h, 8.0f * uiScale, hov ? hovFillCol : fillCol);
+        DrawTextStr(f, label, x, y, w, h, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, textCol);
         return hov && lmbClicked;
     }
 
@@ -208,6 +287,7 @@ namespace
         g_passInput.clear();
         g_passFocused = false;
         g_showPassPlain = false;
+        g_editPw = false;
     }
 
     void SavePasswordFromEditor()
@@ -312,7 +392,7 @@ namespace
     {
         const float screenW = static_cast<float>(vp.Width);
         const float screenH = static_cast<float>(vp.Height);
-        const float uiScale = ModuriNav::Scale(screenW, screenH);
+        const float uiScale = ModuriNav::WindowScale(screenW, screenH);
         EnsureFonts(pDevice, uiScale);
         if (!g_pFont || !g_pSmallFont || !g_pTitleFont)
             return;
@@ -325,11 +405,13 @@ namespace
         GetCursorPos(&pt);
         HWND hGameWnd = *reinterpret_cast<HWND*>(0x00C97C1C);
         if (hGameWnd) ScreenToClient(hGameWnd, &pt);
-        const float mx = static_cast<float>(pt.x);
-        const float my = static_cast<float>(pt.y);
+        RECT client{};
+        if(hGameWnd)GetClientRect(hGameWnd,&client);
+        const float mx=pt.x*(client.right>0?screenW/client.right:1.f);
+        const float my=pt.y*(client.bottom>0?screenH/client.bottom:1.f);
 
         const bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        const bool lmbClicked = lmbDown && !g_wasLmbDown;
+        bool lmbClicked = lmbDown && !g_wasLmbDown;
         g_wasLmbDown = lmbDown;
         if (!lmbDown) g_activeSlider = -1;
 
@@ -339,7 +421,18 @@ namespace
         if (escPressed)
         {
             if (g_passFocused)
+            {
                 g_passFocused = false;
+            }
+            else if (g_editPw)
+            {
+                ClearPassInput();
+            }
+            else if (!g_confirmDelSrv.empty())
+            {
+                g_confirmDelSrv.clear();
+                g_confirmDelNick.clear();
+            }
             else
             {
                 SettingsMenu::Close();
@@ -347,65 +440,64 @@ namespace
             }
         }
 
-        const float padX     = 14.0f * uiScale;
-        const float splitGap = 14.0f * uiScale;
-        const float colGap   = 12.0f * uiScale;
-        const float railW    = ModuriNav::RailWidth * uiScale;
-        const float colW     = 314.0f * ModuriNav::GetColWidthFactor() * uiScale;
-        const float rightOff = padX + railW + splitGap * 2.0f;
-        const float pageW    = colW * 2.0f + colGap;
-        const float winW     = rightOff + pageW + padX;
-        const float btnH     = 50.0f * uiScale;
-        const float gap      = 12.0f * uiScale;
-        const float titleH   = 48.0f * uiScale;
-        const int   maxRows  = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Count, 7);
-        const float winH     = 22.0f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
-        const float winX     = 0.0f;
-        const float winY     = (std::max)(0.0f, (std::min)(38.0f * uiScale, screenH - winH));
+        const float winW = 900.0f * uiScale;
+        const float hdrH = 74.0f * uiScale;
+        ModuriNav::TrackWindow(screenW, screenH, uiScale, mx, my, lmbDown, lmbClicked);
+        const float winX = ModuriNav::WindowX(screenW, uiScale);
+        const float winY = ModuriNav::WindowY(screenH, uiScale);
 
-        // 1. Fading full-screen backdrop
+        // 1. Main panel (900 x 996) matching ChatWindow.h
         ModuriNav::Background(pDevice, winW, uiScale);
 
-        // 2. Title & close X
-        const float closeAreaW = 42.0f * uiScale;
-        DrawTextStr(g_pTitleFont, "Settings - AutoLogin", winX + rightOff, winY, pageW - closeAreaW, titleH,
+        // 2. Title & close X (exact ChatWindow.h metrics)
+        DrawTextStr(g_pTitleFont, "AutoLogin", winX + 78.0f * uiScale, winY, 360.0f * uiScale, hdrH,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
-        const float closeAreaX = winX + winW - closeAreaW;
-        const bool closeHov = Hit(mx, my, closeAreaX, winY, closeAreaW, titleH);
-        DrawUtils::DrawIconCross(pDevice, closeAreaX + closeAreaW * 0.5f, winY + titleH * 0.5f,
-            6.0f * uiScale, 1.8f * uiScale, closeHov ? 0xFFFFFFFF : COL_MUTED);
+        const float closeAreaX = winX + winW - 48.0f * uiScale;
+        const float closeAreaY = winY + 15.0f * uiScale;
+        const float closeAreaS = 44.0f * uiScale;
+        const bool closeHov = Hit(mx, my, closeAreaX, closeAreaY, closeAreaS, closeAreaS);
+        DrawUtils::DrawIconCross(pDevice, closeAreaX + closeAreaS * 0.5f, closeAreaY + closeAreaS * 0.5f,
+            6.5f * uiScale, 1.8f * uiScale, closeHov ? 0xFFFFFFFF : COL_MUTED);
         if (closeHov && lmbClicked)
         {
             SettingsMenu::Close();
             return;
         }
 
-        // 3. Shared left sidebar
+        // 3. Shared left sidebar & docked bottom footer tab
         if (ModuriNav::Sidebar(pDevice, g_pFont, g_pSmallFont, ModuriNav::ModuriTab::Count,
             mx, my, lmbClicked, uiScale, []() { SettingsMenu::Close(); }, false, 0.0f))
         {
             return;
         }
 
-        const float col1X = winX + rightOff;
-        const float col2X = col1X + colW + colGap;
+        const float col1X = winX + (ModuriNav::RailWidth + 28.0f) * uiScale;
+        const float pageW = (900.0f - ModuriNav::RailWidth - 56.0f) * uiScale;
 
         // 4. Tabs: Settings | Accounts
-        const float tabsY = winY + titleH + 4.0f * uiScale;
+        const float tabsY = winY + hdrH;
         ModuriNav::SettingsRows::pageCaption = g_pSmallFont;
         ModuriNav::SettingsRows::scale = uiScale;
+        const bool wasAccounts = ModuriNav::SettingsRows::second;
         const bool onAccountsTab = ModuriNav::SettingsRows::tabs(
-            pDevice, g_pFont, col1X, tabsY, pageW, "Settings", "Accounts", mx, my, lmbClicked, uiScale);
+            pDevice, g_pFont, g_pSmallFont, col1X, tabsY, pageW, "Settings", "Accounts", mx, my, lmbClicked, uiScale);
+        if (onAccountsTab != wasAccounts)
+        {
+            g_confirmDelSrv.clear();
+            g_confirmDelNick.clear();
+            if (!onAccountsTab) ClearPassInput();
+        }
 
-        const float rowsTopY = tabsY + 48.0f * uiScale;
-        const float baseActionY = rowsTopY + static_cast<float>(maxRows) * (btnH + gap);
-        float actionY = baseActionY;
+        const float contentTopY = tabsY + 76.0f * uiScale;
+        const float panelBottomY = winY + 996.0f * uiScale;
         const ServerSessionInfo session = AutoLoginEngine::GetSession();
-        const bool ro = ModuriNav::Romanian();
+
+        if (ModuriNav::Find::focus) g_passFocused = false;
 
         if (!onAccountsTab)
         {
+            // TAB 0: SETTINGS (matches essential-settings.html loginPage)
             g_passFocused = false;
             auto& cfg = Vault::Settings();
             bool dirty = false;
@@ -414,106 +506,110 @@ namespace
                 ? Vault::FindAccount(session.serverKey, session.ipPort, session.nickname)
                 : nullptr;
 
-            // Current Session Card (visually distinct from the settings toggles below; click to open Accounts)
-            const float cardH = 58.0f * uiScale;
-            const bool overSessionCard = Hit(mx, my, col1X, rowsTopY, pageW, cardH);
-            DrawUtils::DrawRoundedRect(pDevice, col1X, rowsTopY, pageW, cardH, 6.0f * uiScale,
-                overSessionCard ? 0xE6181B29 : 0xD8131520);
-            DrawUtils::DrawRoundedBorder(pDevice, col1X, rowsTopY, pageW, cardH, 6.0f * uiScale, 1.0f * uiScale,
-                overSessionCard ? 0x44FF505E : 0x24FFFFFF);
-            DrawUtils::DrawFilledBox(pDevice, col1X, rowsTopY + 10.0f * uiScale, 3.0f * uiScale, cardH - 20.0f * uiScale, COL_ACCENT);
-            if (overSessionCard && lmbClicked)
+            float curY = contentTopY;
+
+            // Compact .acct status strip: "Player - server   Not saved" (click opens Accounts)
+            const float acctH = 54.0f * uiScale;
+            const bool overAcct = Hit(mx, my, col1X, curY, pageW, acctH);
+            DrawUtils::DrawRoundedRect(pDevice, col1X, curY, pageW, acctH, 8.0f * uiScale,
+                overAcct ? COL_CARD_HOV : COL_CARD_BG);
+            if (overAcct && lmbClicked)
                 ModuriNav::SettingsRows::second = true;
 
-            const char* badgeTxt = "Not saved";
-            DWORD badgeFill = 0xFF252836;
-            DWORD badgeTextCol = COL_MUTED;
-            DWORD dotCol = COL_MUTED;
+            const char* statusTxt = "Not saved";
+            DWORD statusCol = COL_MUTED;
             if (AutoLoginEngine::IsWrongPasswordPaused())
             {
-                badgeTxt = "Paused";
-                badgeFill = 0x33F59E0B;
-                badgeTextCol = COL_AMBER;
-                dotCol = COL_AMBER;
+                statusTxt = "Paused";
+                statusCol = COL_AMBER;
             }
             else if (curAcc && !curAcc->dpapiHex.empty())
             {
-                badgeTxt = curAcc->enabled ? "Saved (ON)" : "Saved (OFF)";
-                badgeFill = curAcc->enabled ? 0x2A22C55E : 0x33F59E0B;
-                badgeTextCol = curAcc->enabled ? COL_GREEN : COL_AMBER;
-                dotCol = curAcc->enabled ? COL_GREEN : COL_AMBER;
+                statusTxt = curAcc->enabled ? "Saved (ON)" : "Saved (OFF)";
+                statusCol = curAcc->enabled ? COL_GREEN : COL_AMBER;
             }
 
-            // Status pill on the right of the session card
-            const float pillW = 112.0f * uiScale;
-            const float pillH = 26.0f * uiScale;
-            const float pillX = col1X + pageW - pillW - 14.0f * uiScale;
-            const float pillY = rowsTopY + (cardH - pillH) * 0.5f;
-            DrawUtils::DrawRoundedRect(pDevice, pillX, pillY, pillW, pillH, 13.0f * uiScale, badgeFill);
-            DrawTextStr(g_pSmallFont, badgeTxt, pillX, pillY, pillW, pillH,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, badgeTextCol);
+            const float padInner = 18.0f * uiScale;
+            const float statusW = MeasureTextLabel(g_pSmallFont, statusTxt);
+            const float statusX = col1X + pageW - padInner - statusW;
+            DrawTextStr(g_pSmallFont, statusTxt, statusX - 8.0f * uiScale, curY, statusW + 8.0f * uiScale, acctH,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, statusCol);
 
-            // Session account + server text
-            const float textX = col1X + 18.0f * uiScale;
-            const float textMaxW = pillX - textX - 12.0f * uiScale;
-            DrawUtils::DrawRoundedRect(pDevice, textX, rowsTopY + 18.0f * uiScale, 8.0f * uiScale, 8.0f * uiScale, 4.0f * uiScale, dotCol);
-            const std::string topLine = session.valid()
-                ? session.nickname
-                : (ro ? "Neconectat la server" : "Not connected");
-            const std::string subLine = session.valid()
-                ? ((session.serverKey.rfind(session.displayName, 0) == 0) ? session.displayName : (session.displayName + "  |  " + session.serverKey))
-                : (ro ? "Intra pe un server SA-MP pentru detectare automata" : "Join a SA-MP server for automatic detection");
-            DrawTextRaw(g_pFont, TrimToWidth(g_pFont, topLine, textMaxW - 16.0f * uiScale).c_str(),
-                textX + 14.0f * uiScale, rowsTopY + 8.0f * uiScale, textMaxW - 16.0f * uiScale, 26.0f * uiScale,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
-            DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, subLine, textMaxW).c_str(),
-                textX, rowsTopY + 35.0f * uiScale, textMaxW, 22.0f * uiScale,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+            const float leftMaxW = (statusX - col1X - padInner - 16.0f * uiScale);
+            if (session.valid())
+            {
+                const std::string leftStr = session.nickname + "  -  " + session.displayName;
+                const std::string fitted = TrimToWidth(g_pFont, leftStr, leftMaxW);
+                const size_t sepPos = fitted.find("  -  ");
+                if (sepPos != std::string::npos)
+                {
+                    const std::string nickPart = fitted.substr(0, sepPos);
+                    const std::string srvPart = fitted.substr(sepPos + 5);
+                    const float nickW = MeasureTextRaw(g_pFont, nickPart.c_str());
+                    DrawTextRaw(g_pFont, nickPart.c_str(), col1X + padInner, curY, nickW + 4.0f * uiScale, acctH,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+                    const float dotSize = 4.0f * uiScale;
+                    const float dotX = col1X + padInner + nickW + 10.0f * uiScale;
+                    DrawUtils::DrawRoundedRect(pDevice, dotX, curY + (acctH - dotSize) * 0.5f,
+                        dotSize, dotSize, dotSize * 0.5f, COL_MUTED);
+                    const float srvX = dotX + dotSize + 10.0f * uiScale;
+                    DrawTextRaw(g_pFont, srvPart.c_str(), srvX, curY, (statusX - srvX - 12.0f * uiScale), acctH,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+                }
+                else
+                {
+                    DrawTextRaw(g_pFont, fitted.c_str(), col1X + padInner, curY, leftMaxW, acctH,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+                }
+            }
+            else
+            {
+                DrawTextStr(g_pFont, "Not connected", col1X + padInner, curY, leftMaxW, acctH,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+            }
+            curY += acctH;
 
-            float curY = rowsTopY + cardH + 14.0f * uiScale;
-
-            // Contextual quick action card (only when a captured password or alt-copy is available)
+            // Contextual quick action bar when a newly typed login password is ready to save
             if (AutoLoginEngine::HasPendingPrompt())
             {
-                const float bannerH = 46.0f * uiScale;
-                const float saveBtnW = 104.0f * uiScale;
-                const float disBtnW  = 92.0f * uiScale;
-                DrawUtils::DrawRoundedRect(pDevice, col1X, curY, pageW, bannerH, 6.0f * uiScale, 0x2222C55E);
-                DrawUtils::DrawRoundedBorder(pDevice, col1X, curY, pageW, bannerH, 6.0f * uiScale, 1.0f * uiScale, 0x5522C55E);
-                DrawTextStr(g_pFont, "Captured login password ready", col1X + 14.0f * uiScale, curY,
-                    pageW - saveBtnW - disBtnW - 36.0f * uiScale, bannerH,
+                curY += 12.0f * uiScale;
+                const float bannerH = 52.0f * uiScale;
+                const float saveBtnW = (std::max)(74.0f * uiScale, MeasureTextLabel(g_pSmallFont, "Save") + 28.0f * uiScale);
+                const float disBtnW  = (std::max)(78.0f * uiScale, MeasureTextLabel(g_pSmallFont, "Never") + 28.0f * uiScale);
+                DrawUtils::DrawRoundedRect(pDevice, col1X, curY, pageW, bannerH, 8.0f * uiScale, COL_CARD_BG);
+                DrawUtils::DrawRoundedRect(pDevice, col1X, curY + 6.0f * uiScale, 3.0f * uiScale, bannerH - 12.0f * uiScale, 1.5f * uiScale, COL_GREEN);
+                DrawTextStr(g_pSmallFont, "Captured login password ready", col1X + 16.0f * uiScale, curY,
+                    pageW - saveBtnW - disBtnW - 42.0f * uiScale, bannerH,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_GREEN);
 
-                const float bH = 28.0f * uiScale;
+                const float bH = 34.0f * uiScale;
                 const float bY = curY + (bannerH - bH) * 0.5f;
-                if (DrawPillBtn(pDevice, col1X + pageW - saveBtnW - disBtnW - 18.0f * uiScale, bY, saveBtnW, bH, uiScale,
+                if (DrawBtn2(pDevice, g_pSmallFont, col1X + pageW - saveBtnW - disBtnW - 22.0f * uiScale, bY, saveBtnW, bH, uiScale,
                     "Save", COL_ACCENT, COL_ACCENT_H, 0xFFFFFFFF, mx, my, lmbClicked))
                 {
                     AutoLoginEngine::AcceptPendingCapture();
                 }
-                if (DrawPillBtn(pDevice, col1X + pageW - disBtnW - 10.0f * uiScale, bY, disBtnW, bH, uiScale,
-                    "Never", 0xFF232531, 0xFF323546, COL_TEXT2, mx, my, lmbClicked))
+                if (DrawBtn2(pDevice, g_pSmallFont, col1X + pageW - disBtnW - 12.0f * uiScale, bY, disBtnW, bH, uiScale,
+                    "Never", COL_BTN_BG, COL_BTN_HOV, COL_TEXT, mx, my, lmbClicked))
                 {
                     AutoLoginEngine::RejectPendingCapture(true);
                 }
-                curY += bannerH + 10.0f * uiScale;
+                curY += bannerH;
             }
 
-            // Section header separating current session from options
-            DrawUtils::DrawFilledBox(pDevice, col1X, curY + 6.0f * uiScale, 3.0f * uiScale, 14.0f * uiScale, COL_ACCENT);
-            DrawTextStr(g_pSmallFont, "OPTIONS", col1X + 12.0f * uiScale, curY, pageW - 12.0f * uiScale, 26.0f * uiScale,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+            // Section heading: OPTIONS
+            curY += 26.0f * uiScale;
+            ModuriNav::SettingsRows::sectionHeading(pDevice, g_pSmallFont, "OPTIONS", col1X, curY, pageW, 24.0f * uiScale);
             curY += 28.0f * uiScale;
 
-            const float optH = 48.0f * uiScale;
-            const float optGap = 4.0f * uiScale;
+            const float optH = 78.0f * uiScale;
             auto drawOpt = [&](const char* name, bool& val) {
                 if (ModuriNav::SettingsRows::option(pDevice, g_pFont, name, val, col1X, curY, pageW, optH, mx, my, lmbClicked))
                 {
                     val = !val;
                     dirty = true;
                 }
-                curY += optH + optGap;
+                curY += optH;
             };
 
             drawOpt("AutoLogin", cfg.enabled);
@@ -535,12 +631,21 @@ namespace
                     dirty = true;
                 }
             }
-            curY += optH + optGap;
+            curY += optH;
 
             drawOpt("Capture Password on Login", cfg.captureOnLogin);
-            const float actionYLimit = rowsTopY + static_cast<float>(maxRows) * (btnH + gap) - 62.0f * uiScale;
-            if (curY + optH <= actionYLimit)
-                drawOpt("Chat Notifications", cfg.chatNotifications);
+            drawOpt("Chat Notifications", cfg.chatNotifications);
+
+            // .safe banner: #1B1C24, 8px radius, 3px green left bar
+            curY += 22.0f * uiScale;
+            const float safeH = 54.0f * uiScale;
+            DrawUtils::DrawRoundedRect(pDevice, col1X, curY, pageW, safeH, 8.0f * uiScale, COL_CARD_BG);
+            DrawUtils::DrawRoundedRect(pDevice, col1X, curY + 6.0f * uiScale, 3.0f * uiScale, safeH - 12.0f * uiScale, 1.5f * uiScale, COL_GREEN);
+            const char* safeMsg = ModuriNav::Label("Passwords are saved on this PC, encrypted with Windows DPAPI.");
+            const float safeTextW = pageW - 34.0f * uiScale;
+            DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, safeMsg, safeTextW).c_str(),
+                col1X + 18.0f * uiScale, curY, safeTextW, safeH,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT2);
 
             if (dirty)
             {
@@ -550,82 +655,206 @@ namespace
         }
         else
         {
-            // TAB 1: ACCOUNTS — Structured Password Editor Card + Framed Scrollable Accounts List
-            const float edCardY = rowsTopY;
-            const float edCardH = 84.0f * uiScale;
-            const float innerPad = 12.0f * uiScale;
+            // TAB 1: ACCOUNTS (matches essential-settings.html accPage)
+            float curY = contentTopY;
 
-            DrawUtils::DrawRoundedRect(pDevice, col1X, edCardY, pageW, edCardH, 6.0f * uiScale, 0xD8131520);
-            DrawUtils::DrawRoundedBorder(pDevice, col1X, edCardY, pageW, edCardH, 6.0f * uiScale, 1.0f * uiScale,
-                g_passFocused ? 0x88FF505E : 0x24FFFFFF);
-            DrawUtils::DrawFilledBox(pDevice, col1X, edCardY + 10.0f * uiScale, 3.0f * uiScale, edCardH - 20.0f * uiScale, COL_ACCENT);
+            SavedAccount* curAcc = session.valid()
+                ? Vault::FindAccount(session.serverKey, session.ipPort, session.nickname)
+                : nullptr;
+            const bool hasSaved = (curAcc && !curAcc->dpapiHex.empty());
+            const bool showForm = session.valid() && (!hasSaved || g_editPw);
 
-            // Card header: current account
-            const float hdrRowY = edCardY + 8.0f * uiScale;
-            const float hdrRowH = 24.0f * uiScale;
-            std::string curHeader = session.valid()
-                ? ((ro ? "Cont curent: " : "Current: ") + session.nickname + "  @  " + session.displayName)
-                : (ro ? "Conecteaza-te la un server pentru a salva parola" : "Connect to a server to add an account");
-            DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, curHeader, pageW - innerPad * 2.0f).c_str(),
-                col1X + innerPad, hdrRowY, pageW - innerPad * 2.0f, hdrRowH,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT2);
+            // Section heading: THIS SERVER
+            ModuriNav::SettingsRows::sectionHeading(pDevice, g_pSmallFont, "THIS SERVER", col1X, curY, pageW, 24.0f * uiScale);
+            curY += 30.0f * uiScale;
 
-            // Input field + Show + Save inside card
-            const float edH   = 36.0f * uiScale;
-            const float boxY  = edCardY + 36.0f * uiScale;
-            const float boxX  = col1X + innerPad;
-            const float showW = 62.0f * uiScale;
-            const float saveW = 74.0f * uiScale;
-            const float boxW  = pageW - innerPad * 2.0f - showW - saveW - 14.0f * uiScale;
-            const bool overBox = Hit(mx, my, boxX, boxY, boxW, edH);
-            if (lmbClicked)
-                g_passFocused = overBox;
+            // .card: #1B1C24, 10px radius, 14px 16px padding
+            const float cardPadX = 16.0f * uiScale;
+            const float cardPadY = 14.0f * uiScale;
+            const float chH = 48.0f * uiScale;
+            const float pwrGap = 12.0f * uiScale;
+            const float pwrH = 48.0f * uiScale;
+            const float cardH = cardPadY * 2.0f + chH + (showForm ? (pwrGap + pwrH) : 0.0f);
 
-            DrawUtils::DrawRoundedRect(pDevice, boxX, boxY, boxW, edH, 5.0f * uiScale, 0xEE0B0D14);
-            DrawUtils::DrawRoundedBorder(pDevice, boxX, boxY, boxW, edH, 5.0f * uiScale, 1.1f * uiScale,
-                g_passFocused ? COL_ACCENT : 0x26FFFFFF);
+            DrawUtils::DrawRoundedRect(pDevice, col1X, curY, pageW, cardH, 10.0f * uiScale, COL_CARD_BG);
 
-            std::string shownText;
-            DWORD shownCol = COL_TEXT;
-            if (g_passInput.empty())
+            // Card header (.ch): green live dot + server name + nickname below; right: status + Change button
+            const float chY = curY + cardPadY;
+            float rightEdge = col1X + pageW - cardPadX;
+
+            if (session.valid() && !showForm)
             {
-                shownText = g_passFocused
-                    ? (ro ? "Scrie parola + Enter..." : "Type password + Enter...")
-                    : (ro ? "Introdu sau schimba parola..." : "Enter or update password...");
-                shownCol = COL_MUTED;
+                const float chgW = (std::max)(88.0f * uiScale, MeasureTextLabel(g_pFont, "Change") + 32.0f * uiScale);
+                const float chgH = 44.0f * uiScale;
+                const float chgX = rightEdge - chgW;
+                const float chgY = chY + (chH - chgH) * 0.5f;
+                if (DrawBtn2(pDevice, g_pFont, chgX, chgY, chgW, chgH, uiScale,
+                    "Change", COL_BTN_BG, COL_BTN_HOV, COL_TEXT, mx, my, lmbClicked))
+                {
+                    g_editPw = true;
+                    g_passFocused = true;
+                    g_caretTick = GetTickCount();
+                    lmbClicked = false;
+                }
+                rightEdge = chgX - 14.0f * uiScale;
+
+                const char* okTxt = AutoLoginEngine::IsWrongPasswordPaused() ? "Paused" : "Password saved";
+                const DWORD okCol = AutoLoginEngine::IsWrongPasswordPaused() ? COL_AMBER : COL_GREEN;
+                const float okW = MeasureTextLabel(g_pSmallFont, okTxt);
+                DrawTextStr(g_pSmallFont, okTxt, rightEdge - okW - 6.0f * uiScale, chY, okW + 6.0f * uiScale, chH,
+                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, okCol);
+                rightEdge -= (okW + 14.0f * uiScale);
             }
-            else if (g_showPassPlain)
+
+            const float dotSize = 9.0f * uiScale;
+            const float dotX = col1X + cardPadX;
+            const float dotY = chY + 9.0f * uiScale;
+            DrawUtils::DrawRoundedRect(pDevice, dotX, dotY, dotSize, dotSize, dotSize * 0.5f,
+                session.valid() ? COL_GREEN : 0xFF6E7180);
+
+            const float srvX = dotX + dotSize + 10.0f * uiScale;
+            const float srvMaxW = (std::max)(60.0f * uiScale, rightEdge - srvX);
+            if (session.valid())
             {
-                shownText = g_passInput;
+                DrawTextRaw(g_pFont, TrimToWidth(g_pFont, session.displayName, srvMaxW).c_str(),
+                    srvX, chY, srvMaxW, 26.0f * uiScale,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+                DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, session.nickname, rightEdge - dotX).c_str(),
+                    dotX, chY + 26.0f * uiScale, rightEdge - dotX, 22.0f * uiScale,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
             }
             else
             {
-                shownText.assign(g_passInput.size(), '*');
+                DrawTextStr(g_pFont, "Not connected", srvX, chY, srvMaxW, 26.0f * uiScale,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+                DrawTextStr(g_pSmallFont, "Join a SA-MP server to add an account",
+                    dotX, chY + 26.0f * uiScale, rightEdge - dotX, 22.0f * uiScale,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
             }
 
-            if (g_passFocused && ((GetTickCount() / 500) % 2 == 0))
+            // Password input row (.pwr): [ Password          (eye) ] [ Save ] [ Cancel ]
+            if (showForm)
             {
-                if (g_passInput.empty()) shownText = "|";
-                else shownText.push_back('|');
-                shownCol = COL_TEXT;
-            }
-            DrawTextRaw(g_pFont, TrimToWidth(g_pFont, shownText, boxW - 16.0f * uiScale).c_str(),
-                boxX + 8.0f * uiScale, boxY, boxW - 16.0f * uiScale, edH,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, shownCol);
+                const float pwrY = chY + chH + pwrGap;
+                const float btnGap = 10.0f * uiScale;
+                const float cancelW = hasSaved ? (std::max)(86.0f * uiScale, MeasureTextLabel(g_pFont, "Cancel") + 32.0f * uiScale) : 0.0f;
+                const float saveW   = (std::max)(78.0f * uiScale, MeasureTextLabel(g_pFont, "Save") + 32.0f * uiScale);
+                float buttonsRight = col1X + pageW - cardPadX;
 
-            if (DrawPillBtn(pDevice, boxX + boxW + 7.0f * uiScale, boxY, showW, edH, uiScale,
-                g_showPassPlain ? "Hide" : "Show", 0xFF1A1D29, 0xFF262A3B, COL_TEXT2, mx, my, lmbClicked,
-                true, 0x28FFFFFF, 0x44FFFFFF, COL_TEXT))
-            {
-                g_showPassPlain = !g_showPassPlain;
+                float cancelX = 0.0f;
+                if (hasSaved)
+                {
+                    cancelX = buttonsRight - cancelW;
+                    if (DrawBtn2(pDevice, g_pFont, cancelX, pwrY, cancelW, pwrH, uiScale,
+                        "Cancel", COL_BTN_BG, COL_BTN_HOV, COL_TEXT, mx, my, lmbClicked))
+                    {
+                        ClearPassInput();
+                        lmbClicked = false;
+                    }
+                    buttonsRight = cancelX - btnGap;
+                }
+
+                const float saveX = buttonsRight - saveW;
+                const bool saveDisabled = g_passInput.empty();
+                if (DrawBtn2(pDevice, g_pFont, saveX, pwrY, saveW, pwrH, uiScale,
+                    "Save",
+                    saveDisabled ? 0x66FF505E : COL_ACCENT,
+                    COL_ACCENT_H,
+                    saveDisabled ? 0x88FFFFFF : 0xFFFFFFFF,
+                    mx, my, lmbClicked, saveDisabled))
+                {
+                    SavePasswordFromEditor();
+                    lmbClicked = false;
+                }
+
+                const float pwfX = col1X + cardPadX;
+                const float pwfW = saveX - btnGap - pwfX;
+                const float eyeW = 42.0f * uiScale;
+                const float eyeX = pwfX + pwfW - eyeW;
+                const bool overEye = Hit(mx, my, eyeX, pwrY, eyeW, pwrH);
+                const bool overField = Hit(mx, my, pwfX, pwrY, pwfW, pwrH);
+
+                if (lmbClicked)
+                {
+                    if (overEye)
+                    {
+                        g_showPassPlain = !g_showPassPlain;
+                    }
+                    else
+                    {
+                        if (overField && !g_passFocused)
+                            g_caretTick = GetTickCount();
+                        g_passFocused = overField;
+                    }
+                }
+
+                DrawUtils::DrawRoundedRect(pDevice, pwfX, pwrY, pwfW, pwrH, 8.0f * uiScale, COL_INPUT_BG);
+                DrawUtils::DrawRoundedBorder(pDevice, pwfX, pwrY, pwfW, pwrH, 8.0f * uiScale, 1.0f * uiScale,
+                    g_passFocused ? COL_ACCENT : 0x1FFFFFFF);
+
+                const float txtX = pwfX + 14.0f * uiScale;
+                const float txtMaxW = pwfW - eyeW - 18.0f * uiScale;
+                std::string shownText;
+                if (g_passInput.empty())
+                {
+                    const char* ph = ModuriNav::Label("Password");
+                    DrawTextRaw(g_pFont, ph, txtX + (g_passFocused ? 4.0f * uiScale : 0.0f), pwrY, txtMaxW, pwrH,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                        g_passFocused ? 0x809A9DAA : COL_MUTED);
+                }
+                else
+                {
+                    shownText = g_showPassPlain ? g_passInput : std::string(g_passInput.size(), '*');
+                    // Show tail if password is longer than field width
+                    while (shownText.size() > 1 && MeasureTextRaw(g_pFont, shownText.c_str()) > txtMaxW)
+                        shownText.erase(shownText.begin());
+                    DrawTextRaw(g_pFont, shownText.c_str(), txtX, pwrY, txtMaxW, pwrH,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+                }
+
+                if (g_passFocused && (((GetTickCount() - g_caretTick) / 530u) & 1u) == 0)
+                {
+                    const float caretX = g_passInput.empty()
+                        ? txtX
+                        : (std::min)(txtX + txtMaxW, txtX + MeasureTextRaw(g_pFont, shownText.c_str()) + 2.0f * uiScale);
+                    const float caretH = 22.0f * uiScale;
+                    DrawUtils::DrawFilledBox(pDevice, caretX, pwrY + (pwrH - caretH) * 0.5f, 2.0f * uiScale, caretH, COL_TEXT);
+                }
+
+                DrawEyeIcon(pDevice, eyeX + eyeW * 0.5f, pwrY + pwrH * 0.5f, uiScale,
+                    g_showPassPlain, overEye ? COL_TEXT : COL_MUTED);
             }
-            if (DrawPillBtn(pDevice, boxX + boxW + showW + 14.0f * uiScale, boxY, saveW, edH, uiScale,
-                "Save", COL_ACCENT, COL_ACCENT_H, 0xFFFFFFFF, mx, my, lmbClicked))
+            curY += cardH;
+
+            // Optional pending capture bar if a newly typed login password is ready
+            if (AutoLoginEngine::HasPendingPrompt())
             {
-                SavePasswordFromEditor();
+                curY += 12.0f * uiScale;
+                const float bannerH = 48.0f * uiScale;
+                const float saveBtnW = (std::max)(74.0f * uiScale, MeasureTextLabel(g_pSmallFont, "Save") + 28.0f * uiScale);
+                const float disBtnW  = (std::max)(78.0f * uiScale, MeasureTextLabel(g_pSmallFont, "Never") + 28.0f * uiScale);
+                DrawUtils::DrawRoundedRect(pDevice, col1X, curY, pageW, bannerH, 8.0f * uiScale, COL_CARD_BG);
+                DrawUtils::DrawRoundedRect(pDevice, col1X, curY + 6.0f * uiScale, 3.0f * uiScale, bannerH - 12.0f * uiScale, 1.5f * uiScale, COL_GREEN);
+                DrawTextStr(g_pSmallFont, "Captured login password ready", col1X + 16.0f * uiScale, curY,
+                    pageW - saveBtnW - disBtnW - 42.0f * uiScale, bannerH,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_GREEN);
+
+                const float bH = 32.0f * uiScale;
+                const float bY = curY + (bannerH - bH) * 0.5f;
+                if (DrawBtn2(pDevice, g_pSmallFont, col1X + pageW - saveBtnW - disBtnW - 22.0f * uiScale, bY, saveBtnW, bH, uiScale,
+                    "Save", COL_ACCENT, COL_ACCENT_H, 0xFFFFFFFF, mx, my, lmbClicked))
+                {
+                    AutoLoginEngine::AcceptPendingCapture();
+                }
+                if (DrawBtn2(pDevice, g_pSmallFont, col1X + pageW - disBtnW - 12.0f * uiScale, bY, disBtnW, bH, uiScale,
+                    "Never", COL_BTN_BG, COL_BTN_HOV, COL_TEXT, mx, my, lmbClicked))
+                {
+                    AutoLoginEngine::RejectPendingCapture(true);
+                }
+                curY += bannerH;
             }
 
-            // Build flat, self-contained account rows (active account first; server shown directly under nickname)
+            // Build flat saved accounts list (active account pinned first)
             struct ListItem
             {
                 std::string serverKey;
@@ -651,69 +880,45 @@ namespace
                     items.push_back(std::move(li));
                 }
             }
-            // Keep the currently active account pinned at the top of the list
             std::stable_sort(items.begin(), items.end(), [](const ListItem& a, const ListItem& b) {
                 return a.isCurrent && !b.isCurrent;
             });
-            const int totalAccounts = static_cast<int>(items.size());
 
-            // Dynamically grow the Saved Accounts list downward when there are more accounts
-            const float cardTop = edCardY + edCardH + 14.0f * uiScale;
-            const float listHdrH = 36.0f * uiScale;
-            const float accH = 56.0f * uiScale;
-            const float desiredRowsH = items.empty()
-                ? (104.0f * uiScale)
-                : (static_cast<float>(items.size()) * accH + 6.0f * uiScale);
-            const float desiredCardH = listHdrH + 2.0f * uiScale + desiredRowsH;
-            const float maxActionY = (std::max)(baseActionY, screenH - btnH - 44.0f * uiScale);
-            actionY = std::clamp(cardTop + desiredCardH + 64.0f * uiScale, baseActionY, maxActionY);
-
-            const float cardBot = actionY - 64.0f * uiScale;
-            const float cardListH = (std::max)(120.0f * uiScale, cardBot - cardTop);
-
-            DrawUtils::DrawRoundedRect(pDevice, col1X, cardTop, pageW, cardListH, 6.0f * uiScale, 0xD20E1018);
-
-            // Table Header Bar (top corners match outer card radius; border drawn on top at the end)
-            DrawUtils::DrawTopRoundedRect(pDevice, col1X, cardTop, pageW, listHdrH, 6.0f * uiScale, 0xFF161824);
-            DrawUtils::DrawFilledBox(pDevice, col1X + 1.0f, cardTop + listHdrH, pageW - 2.0f, 1.0f, 0x22FFFFFF);
-
-            const char* listTitle = ro ? "CONTURI SALVATE" : "SAVED ACCOUNTS";
-            const float titleW = MeasureTextRaw(g_pSmallFont, listTitle);
-            DrawTextRaw(g_pSmallFont, listTitle, col1X + innerPad, cardTop, titleW + 8.0f * uiScale, listHdrH,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT2);
-
-            // Account count pill badge
+            // Section heading: SAVED ACCOUNTS · N
+            curY += 26.0f * uiScale;
+            const char* secBase = ModuriNav::Label("SAVED ACCOUNTS");
+            const float secBaseW = MeasureTextRaw(g_pSmallFont, secBase);
+            DrawTextRaw(g_pSmallFont, secBase, col1X, curY, secBaseW + 6.0f * uiScale, 24.0f * uiScale,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+            const float hdrDot = 3.5f * uiScale;
+            const float hdrDotX = col1X + secBaseW + 9.0f * uiScale;
+            DrawUtils::DrawRoundedRect(pDevice, hdrDotX, curY + (24.0f * uiScale - hdrDot) * 0.5f,
+                hdrDot, hdrDot, hdrDot * 0.5f, COL_MUTED);
             char cntTxt[16];
-            std::snprintf(cntTxt, sizeof(cntTxt), "%d", totalAccounts);
-            const float cntW = (std::max)(24.0f * uiScale, MeasureTextRaw(g_pSmallFont, cntTxt) + 14.0f * uiScale);
-            const float cntH = 20.0f * uiScale;
-            const float cntX = col1X + innerPad + titleW + 10.0f * uiScale;
-            const float cntY = cardTop + (listHdrH - cntH) * 0.5f;
-            DrawUtils::DrawRoundedRect(pDevice, cntX, cntY, cntW, cntH, 10.0f * uiScale, totalAccounts > 0 ? 0x33FF505E : 0x22FFFFFF);
-            DrawTextRaw(g_pSmallFont, cntTxt, cntX, cntY, cntW, cntH,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, totalAccounts > 0 ? COL_ACCENT_H : COL_MUTED);
+            std::snprintf(cntTxt, sizeof(cntTxt), "%d", static_cast<int>(items.size()));
+            DrawTextRaw(g_pSmallFont, cntTxt, hdrDotX + hdrDot + 9.0f * uiScale, curY, 60.0f * uiScale, 24.0f * uiScale,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+            curY += 28.0f * uiScale;
 
-            // Column headers aligned over Status toggle and Action button
-            DrawTextStr(g_pSmallFont, "STATUS", col1X + pageW - 154.0f * uiScale, cardTop, 64.0f * uiScale, listHdrH,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
-            DrawTextStr(g_pSmallFont, "ACTION", col1X + pageW - 84.0f * uiScale, cardTop, 72.0f * uiScale, listHdrH,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
-
-            const float listTop = cardTop + listHdrH + 1.0f;
-            const float listBot = cardBot - 4.0f * uiScale;
-            const float listH   = (std::max)(60.0f * uiScale, listBot - listTop);
+            const float lockH = 30.0f * uiScale;
+            const float lockGap = 22.0f * uiScale;
+            const float maxListBot = panelBottomY - lockH - lockGap - 18.0f * uiScale;
+            const float accH = 76.0f * uiScale;
+            float lockY = curY;
 
             if (items.empty())
             {
-                const float midY = listTop + listH * 0.5f - 28.0f * uiScale;
-                DrawTextStr(g_pFont, "No saved accounts yet.", col1X, midY, pageW, 28.0f * uiScale,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT2);
-                DrawTextStr(g_pSmallFont, "Log into a server or enter your password above.", col1X, midY + 30.0f * uiScale, pageW, 24.0f * uiScale,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
+                DrawTextStr(g_pSmallFont, "No saved passwords yet.", col1X, curY + 8.0f * uiScale, pageW, 28.0f * uiScale,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_SUBTLE);
+                lockY = curY + 46.0f * uiScale + lockGap;
             }
             else
             {
                 const float totalH = static_cast<float>(items.size()) * accH;
+                const float availH = (std::max)(accH, maxListBot - curY);
+                const float listH = (std::min)(totalH, availH);
+                const float listTop = curY;
+                const float listBot = listTop + listH;
                 const float maxScroll = (std::max)(0.0f, totalH - listH);
                 g_accountsScrollY = std::clamp(g_accountsScrollY, 0.0f, maxScroll);
 
@@ -721,139 +926,105 @@ namespace
                 RECT prevScissorRc{};
                 pDevice->GetRenderState(D3DRS_SCISSORTESTENABLE, &prevScissor);
                 pDevice->GetScissorRect(&prevScissorRc);
-                RECT clipRc{ LONG(col1X + 1.0f), LONG(listTop), LONG(col1X + pageW - 1.0f), LONG(listBot) };
+                RECT clipRc{ LONG(col1X - 4.0f * uiScale), LONG(listTop), LONG(col1X + pageW + 4.0f * uiScale), LONG(listBot) };
                 pDevice->SetScissorRect(&clipRc);
                 pDevice->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
 
-                const float rightPad = (maxScroll > 1.0f) ? 12.0f * uiScale : 0.0f;
-                float curY = listTop - g_accountsScrollY;
+                const float rightPad = (maxScroll > 1.0f) ? 14.0f * uiScale : 0.0f;
+                float rowY = listTop - g_accountsScrollY;
 
                 std::string toggleSrv, toggleNick;
                 bool toggleTarget = false;
                 std::string deleteSrv, deleteNick;
-                const DWORD now = GetTickCount();
 
                 for (size_t idx = 0; idx < items.size(); ++idx)
                 {
                     const auto& it = items[idx];
-                    const float h = accH;
-                    if (curY + h >= listTop && curY <= listBot)
+                    if (rowY + accH >= listTop && rowY <= listBot)
                     {
                         const bool inClip = (my >= listTop && my <= listBot);
-                        const bool overRow = inClip && Hit(mx, my, col1X + 1.0f, curY, pageW - 2.0f - rightPad, h);
-                        if (it.isCurrent)
+                        const bool overRow = inClip && Hit(mx, my, col1X, rowY, pageW - rightPad, accH);
+                        if (overRow)
+                            DrawUtils::DrawFilledBox(pDevice, col1X, rowY, pageW - rightPad, accH, 0x0AFFFFFF);
+                        DrawUtils::DrawFilledBox(pDevice, col1X, rowY + accH - uiScale, pageW - rightPad, uiScale, 0x12FFFFFF);
+
+                        const bool confirming = (g_confirmDelSrv == it.serverKey && g_confirmDelNick == it.nickname);
+                        float rightLimit = col1X + pageW - rightPad;
+
+                        if (confirming)
                         {
-                            DrawUtils::DrawFilledBox(pDevice, col1X + 1.0f, curY, pageW - 2.0f - rightPad, h, overRow ? 0x2022C55E : 0x1322C55E);
-                            DrawUtils::DrawFilledBox(pDevice, col1X + 1.0f, curY + 8.0f * uiScale, 3.0f * uiScale, h - 16.0f * uiScale, COL_GREEN);
-                        }
-                        else if (overRow)
-                        {
-                            DrawUtils::DrawFilledBox(pDevice, col1X + 1.0f, curY, pageW - 2.0f - rightPad, h, 0x10FFFFFF);
-                        }
-                        else if ((idx % 2) == 1)
-                        {
-                            DrawUtils::DrawFilledBox(pDevice, col1X + 1.0f, curY, pageW - 2.0f - rightPad, h, 0x05FFFFFF);
-                        }
-                        if (idx + 1 < items.size())
-                            DrawUtils::DrawFilledBox(pDevice, col1X + 12.0f * uiScale, curY + h - 1.0f, pageW - 24.0f * uiScale - rightPad, 1.0f, 0x1AFFFFFF);
+                            const float btnH = 42.0f * uiScale;
+                            const float btnY = rowY + (accH - btnH) * 0.5f;
+                            const float keepW = (std::max)(74.0f * uiScale, MeasureTextLabel(g_pFont, "Keep") + 28.0f * uiScale);
+                            const float delW  = (std::max)(82.0f * uiScale, MeasureTextLabel(g_pFont, "Delete") + 28.0f * uiScale);
+                            const float keepX = rightLimit - keepW;
+                            const float delX  = keepX - 10.0f * uiScale - delW;
 
-                        // Avatar initial badge
-                        const float avSize = 30.0f * uiScale;
-                        const float avX = col1X + 12.0f * uiScale;
-                        const float avY = curY + (h - avSize) * 0.5f;
-                        DrawUtils::DrawRoundedRect(pDevice, avX, avY, avSize, avSize, 6.0f * uiScale,
-                            it.isCurrent ? 0x3322C55E : (it.enabled ? 0x26FF505E : 0x1EFFFFFF));
-                        char initial[2] = { it.nickname.empty() ? '?' : static_cast<char>(toupper(static_cast<unsigned char>(it.nickname[0]))), '\0' };
-                        DrawTextRaw(g_pFont, initial, avX, avY, avSize, avSize,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
-                            it.isCurrent ? COL_GREEN : (it.enabled ? COL_ACCENT_H : COL_MUTED));
-
-                        // Right-side controls: Capsule Switch + Delete button
-                        const float delW = 72.0f * uiScale;
-                        const float delH = 28.0f * uiScale;
-                        const float delX = col1X + pageW - rightPad - delW - 12.0f * uiScale;
-                        const float delY = curY + (h - delH) * 0.5f;
-
-                        const float capW = 44.0f * uiScale;
-                        const float capH = 24.0f * uiScale;
-                        const float capX = delX - capW - 16.0f * uiScale;
-                        const float capY = curY + (h - capH) * 0.5f;
-
-                        // Line 1: Nickname (+ compact green ACTIVE pill if current session)
-                        // Line 2: Server display name (clean & unmistakable, no redundant "AutoLogin enabled")
-                        const float nameX = avX + avSize + 10.0f * uiScale;
-                        const float textAreaW = capX - nameX - 10.0f * uiScale;
-
-                        float badgeSpace = 0.0f;
-                        const char* activeTag = ro ? "ACTIV" : "ACTIVE";
-                        const float badgeW = MeasureTextRaw(g_pSmallFont, activeTag) + 12.0f * uiScale;
-                        if (it.isCurrent)
-                            badgeSpace = badgeW + 8.0f * uiScale;
-
-                        const std::string trimmedNick = TrimToWidth(g_pFont, it.nickname, textAreaW - badgeSpace);
-                        DrawTextRaw(g_pFont, trimmedNick.c_str(),
-                            nameX, curY + 7.0f * uiScale, textAreaW - badgeSpace, 22.0f * uiScale,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
-                            it.enabled ? COL_TEXT : COL_MUTED);
-
-                        if (it.isCurrent)
-                        {
-                            const float nickW = MeasureTextRaw(g_pFont, trimmedNick.c_str());
-                            const float bx = nameX + nickW + 7.0f * uiScale;
-                            const float bh = 17.0f * uiScale;
-                            const float by = curY + 9.5f * uiScale;
-                            DrawUtils::DrawRoundedRect(pDevice, bx, by, badgeW, bh, 4.0f * uiScale, 0x2E22C55E);
-                            DrawTextRaw(g_pSmallFont, activeTag, bx, by, badgeW, bh,
-                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_GREEN);
-                        }
-
-                        DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, it.displayName, textAreaW).c_str(),
-                            nameX, curY + 30.0f * uiScale, textAreaW, 19.0f * uiScale,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
-                            it.enabled ? COL_MUTED : 0xFF6B6F7D);
-
-                        // Capsule toggle switch (matches MODURI.RO SettingsRows)
-                        const bool overCap = inClip && Hit(mx, my, capX - 4.0f * uiScale, capY - 4.0f * uiScale, capW + 8.0f * uiScale, capH + 8.0f * uiScale);
-                        ModuriNav::SettingsRows::capsule(pDevice, capX, capY, capW, capH, capH * 0.5f,
-                            it.enabled ? (overCap ? COL_ACCENT_H : COL_ACCENT) : (overCap ? 0xFF666A78 : 0xFF4F5360));
-                        const float knobSize = 18.0f * uiScale;
-                        const float knobX = it.enabled ? (capX + capW - knobSize - 3.0f * uiScale) : (capX + 3.0f * uiScale);
-                        ModuriNav::SettingsRows::capsule(pDevice, knobX, capY + 3.0f * uiScale, knobSize, knobSize, knobSize * 0.5f, 0xFFF9F8FA);
-                        if (overCap && lmbClicked)
-                        {
-                            toggleSrv = it.serverKey;
-                            toggleNick = it.nickname;
-                            toggleTarget = !it.enabled;
-                        }
-
-                        const bool confirming = (now < g_confirmDelUntil) &&
-                                                g_confirmDelSrv == it.serverKey &&
-                                                g_confirmDelNick == it.nickname;
-                        if (DrawPillBtn(pDevice, delX, delY, delW, delH, uiScale,
-                            confirming ? "Confirm?" : "Delete",
-                            confirming ? COL_RED : 0x18EF4444,
-                            confirming ? 0xFFFF6B6B : 0x38EF4444,
-                            confirming ? 0xFFFFFFFF : 0xFFFCA5A5, mx, my, inClip && lmbClicked,
-                            true,
-                            confirming ? 0xFFFF7A7A : 0x60EF4444,
-                            confirming ? 0xFFFF9A9A : 0xCCEF4444,
-                            0xFFFFFFFF))
-                        {
-                            if (confirming)
+                            if (DrawBtn2(pDevice, g_pFont, keepX, btnY, keepW, btnH, uiScale,
+                                "Keep", COL_BTN_BG, COL_BTN_HOV, COL_TEXT, mx, my, inClip && lmbClicked))
+                            {
+                                g_confirmDelSrv.clear();
+                                g_confirmDelNick.clear();
+                            }
+                            if (DrawBtn2(pDevice, g_pFont, delX, btnY, delW, btnH, uiScale,
+                                "Delete", COL_ACCENT, COL_ACCENT_H, 0xFFFFFFFF, mx, my, inClip && lmbClicked))
                             {
                                 deleteSrv = it.serverKey;
                                 deleteNick = it.nickname;
-                                g_confirmDelUntil = 0;
+                                g_confirmDelSrv.clear();
+                                g_confirmDelNick.clear();
+                            }
+
+                            const float qW = MeasureTextLabel(g_pSmallFont, "Delete this password?");
+                            const float qX = delX - 12.0f * uiScale - qW;
+                            if (qX > col1X + 120.0f * uiScale)
+                            {
+                                DrawTextStr(g_pSmallFont, "Delete this password?", qX, rowY, qW + 4.0f * uiScale, accH,
+                                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_DANGER_Q);
+                                rightLimit = qX - 12.0f * uiScale;
                             }
                             else
                             {
-                                g_confirmDelSrv = it.serverKey;
-                                g_confirmDelNick = it.nickname;
-                                g_confirmDelUntil = now + 3500;
+                                rightLimit = delX - 12.0f * uiScale;
                             }
                         }
+                        else
+                        {
+                            const float trashW = 38.0f * uiScale;
+                            const float trashX = rightLimit - trashW;
+                            const bool overTrash = inClip && Hit(mx, my, trashX, rowY + 12.0f * uiScale, trashW, accH - 24.0f * uiScale);
+                            DrawTrashIcon(pDevice, trashX + trashW * 0.5f, rowY + accH * 0.5f, uiScale,
+                                overTrash ? COL_ACCENT : 0xFF6E7180);
+                            if (overTrash && lmbClicked)
+                            {
+                                g_confirmDelSrv = it.serverKey;
+                                g_confirmDelNick = it.nickname;
+                            }
+
+                            const float onOffRight = trashX - 12.0f * uiScale;
+                            if (ModuriNav::SettingsRows::onOff(pDevice, g_pSmallFont, onOffRight, rowY + accH * 0.5f,
+                                it.enabled, mx, my, inClip && lmbClicked, uiScale))
+                            {
+                                toggleSrv = it.serverKey;
+                                toggleNick = it.nickname;
+                                toggleTarget = !it.enabled;
+                            }
+                            rightLimit = onOffRight - 134.0f * uiScale;
+                        }
+
+                        // Left: Server name (22px) + Nickname (17px muted) below
+                        const float textW = (std::max)(40.0f * uiScale, rightLimit - col1X);
+                        const float mid = rowY + accH * 0.5f;
+                        DrawTextRaw(g_pFont, TrimToWidth(g_pFont, it.displayName, textW).c_str(),
+                            col1X, mid - 25.0f * uiScale, textW, 27.0f * uiScale,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                            it.enabled ? COL_TEXT : COL_MUTED);
+                        DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, it.nickname, textW).c_str(),
+                            col1X, mid + 2.0f * uiScale, textW, 23.0f * uiScale,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                            it.enabled ? COL_MUTED : 0xFF6B6F7D);
                     }
-                    curY += h;
+                    rowY += accH;
                 }
 
                 pDevice->SetScissorRect(&prevScissorRc);
@@ -862,10 +1033,10 @@ namespace
                 if (maxScroll > 1.0f)
                 {
                     const float sbW = 4.0f * uiScale;
-                    const float sbX = col1X + pageW - sbW - 4.0f * uiScale;
+                    const float sbX = col1X + pageW - sbW;
                     const float thumbH = (std::max)(26.0f * uiScale, listH * (listH / totalH));
                     const float thumbY = listTop + (g_accountsScrollY / maxScroll) * (listH - thumbH);
-                    DrawUtils::DrawFilledBox(pDevice, sbX, listTop, sbW, listH, 0x1CFFFFFF);
+                    DrawUtils::DrawFilledBox(pDevice, sbX, listTop, sbW, listH, 0x16FFFFFF);
                     DrawUtils::DrawFilledBox(pDevice, sbX, thumbY, sbW, thumbH, 0x66FFFFFF);
                 }
 
@@ -879,59 +1050,24 @@ namespace
                     Vault::DeleteAccount(deleteSrv, deleteNick);
                     SettingsMenu::ShowToast("Account deleted", 1200);
                 }
+
+                lockY = listBot + lockGap;
             }
 
-            // Crisp outer rounded border drawn over header & rows so corners are never clipped
-            DrawUtils::DrawRoundedBorder(pDevice, col1X, cardTop, pageW, cardListH, 6.0f * uiScale, 1.0f * uiScale, 0x22FFFFFF);
+            // .lock: subtle inline padlock + privacy line (no card/border)
+            DrawLockIcon(pDevice, col1X + 10.0f * uiScale, lockY + lockH * 0.5f, uiScale * 0.88f, COL_SUBTLE);
+            const char* lockMsg = ModuriNav::Label("Saved only on this PC, encrypted for your Windows user.");
+            DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, lockMsg, pageW - 28.0f * uiScale).c_str(),
+                col1X + 28.0f * uiScale, lockY, pageW - 28.0f * uiScale, lockH,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_SUBTLE);
         }
 
-        // 5. Local Encryption / Privacy Notice + Standard Bottom Action Row & Footer
-        {
-            const float infoH = 48.0f * uiScale;
-            const float infoY = actionY - infoH - 8.0f * uiScale;
-            DrawUtils::DrawRoundedRect(pDevice, col1X, infoY, pageW, infoH, 6.0f * uiScale, 0xB811161C);
-            DrawUtils::DrawRoundedBorder(pDevice, col1X, infoY, pageW, infoH, 6.0f * uiScale, 1.0f * uiScale, 0x2622C55E);
-            DrawUtils::DrawFilledBox(pDevice, col1X, infoY + 8.0f * uiScale, 3.0f * uiScale, infoH - 16.0f * uiScale, COL_GREEN);
-
-            // Crisp vector padlock icon
-            const float lkX = col1X + 16.0f * uiScale;
-            const float lkCy = infoY + infoH * 0.5f;
-            const float bw = 12.0f * uiScale, bh = 9.0f * uiScale;
-            DrawUtils::DrawRoundedBorder(pDevice, lkX + 2.5f * uiScale, lkCy - 8.5f * uiScale, 7.0f * uiScale, 9.0f * uiScale, 3.5f * uiScale, 1.5f * uiScale, COL_GREEN);
-            DrawUtils::DrawRoundedRect(pDevice, lkX, lkCy - 1.5f * uiScale, bw, bh, 2.0f * uiScale, COL_GREEN);
-            DrawUtils::DrawFilledBox(pDevice, lkX + bw * 0.5f - 1.0f * uiScale, lkCy + 1.5f * uiScale, 2.0f * uiScale, 3.5f * uiScale, 0xFF11161C);
-
-            const float tx = col1X + 38.0f * uiScale;
-            const float tw = pageW - 48.0f * uiScale;
-            const char* line1 = ro
-                ? "Parole salvate local si criptate (Windows DPAPI)"
-                : "Passwords saved locally & encrypted (Windows DPAPI)";
-            const char* line2 = ro
-                ? "Blocate pe acest PC, nu pot fi citite pe altul."
-                : "Locked to this Windows user, even if folder is shared.";
-            DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, line1, tw).c_str(),
-                tx, infoY + 5.0f * uiScale, tw, 19.0f * uiScale,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT2);
-            DrawTextRaw(g_pSmallFont, TrimToWidth(g_pSmallFont, line2, tw).c_str(),
-                tx, infoY + 24.0f * uiScale, tw, 19.0f * uiScale,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
-        }
-
-        if (DrawActionBtn(pDevice, col1X, actionY, colW, btnH, "Reset to Defaults", COL_RED, mx, my, lmbClicked))
+        if (ModuriNav::FooterReset())
         {
             Vault::ResetSettingsDefaults();
             AutoLoginEngine::ClearWrongPasswordPause();
             SettingsMenu::ShowToast("Reset!", 1000);
         }
-        if (DrawActionBtn(pDevice, col2X, actionY, colW, btnH, "Close", COL_ACCENT, mx, my, lmbClicked))
-        {
-            SettingsMenu::Close();
-            return;
-        }
-
-        const float footY = actionY + btnH + 14.0f * uiScale;
-        DrawTextStr(g_pSmallFont, "Auto-saved to .ini | /autologin  /mods", col1X, footY, pageW, 20.0f * uiScale,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
         DrawUtils::DrawVectorCursor(pDevice, mx, my, uiScale);
     }
@@ -944,6 +1080,9 @@ namespace SettingsMenu
         ModuriNav::CloseAnyOpenMenu(ModuriNav::ModuriTab::Count);
         g_isOpen = true;
         g_passFocused = false;
+        g_editPw = false;
+        g_confirmDelSrv.clear();
+        g_confirmDelNick.clear();
         g_wasLmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         g_wasEscDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
         SampUtils::ToggleCursor(true);
@@ -999,6 +1138,13 @@ namespace SettingsMenu
 
         if (msg == WM_MOUSEWHEEL)
         {
+            POINT pt{};
+            HWND window=ModuriNav::Find::window();
+            RECT client{};
+            if(GetCursorPos(&pt) && ScreenToClient(window,&pt) && GetClientRect(window,&client)){
+                const float scale=ModuriNav::WindowScale(float(client.right),float(client.bottom));
+                if(pt.x<ModuriNav::WindowX(float(client.right),scale)+ModuriNav::RailWidth*scale)return false;
+            }
             const short delta = GET_WHEEL_DELTA_WPARAM(wParam);
             g_accountsScrollY -= static_cast<float>(delta) * 0.35f;
             if (g_accountsScrollY < 0.0f) g_accountsScrollY = 0.0f;
@@ -1015,6 +1161,7 @@ namespace SettingsMenu
                 if (wParam == VK_BACK)
                 {
                     if (!g_passInput.empty()) g_passInput.pop_back();
+                    g_caretTick = GetTickCount();
                     return true;
                 }
                 if (wParam == VK_RETURN)
@@ -1030,6 +1177,7 @@ namespace SettingsMenu
                         if (g_passInput.size() < 128) g_passInput.push_back(c);
                     }
                     if (!clip.empty()) SecureZeroMemory(clip.data(), clip.size());
+                    g_caretTick = GetTickCount();
                     return true;
                 }
                 if (wParam == VK_ESCAPE)
@@ -1054,7 +1202,10 @@ namespace SettingsMenu
             {
                 unsigned char ch = static_cast<unsigned char>(wParam & 0xFF);
                 if (ch >= 0x20 && ch <= 0x7E && g_passInput.size() < 128)
+                {
                     g_passInput.push_back(static_cast<char>(ch));
+                    g_caretTick = GetTickCount();
+                }
             }
             return true;
         }

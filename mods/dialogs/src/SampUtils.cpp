@@ -773,3 +773,210 @@ bool SampUtils::SetListboxSelectedIndex(void* pDialog, int index)
         return false;
     }
 }
+
+namespace
+{
+    bool IsLikelyUserPtr(uintptr_t ptr)
+    {
+        return ptr >= 0x10000u && ptr < 0x7FFF0000u;
+    }
+
+    uint64_t FnvMixByte(uint64_t h, uint8_t b)
+    {
+        return (h ^ b) * 1099511628211ULL;
+    }
+
+    bool ReadDialogButtonsSEH(uintptr_t dlgAddr, char* btn1Buf, size_t btn1Sz, char* btn2Buf, size_t btn2Sz)
+    {
+        btn1Buf[0] = '\0';
+        btn2Buf[0] = '\0';
+        __try
+        {
+            const uintptr_t pDxut = *reinterpret_cast<const uintptr_t*>(dlgAddr + 0x1C);
+            if (!IsLikelyUserPtr(pDxut))
+                return false;
+
+            const uintptr_t ctrlArray = *reinterpret_cast<const uintptr_t*>(pDxut + 0x15E);
+            const int ctrlCount = *reinterpret_cast<const int*>(pDxut + 0x162);
+            if (!IsLikelyUserPtr(ctrlArray) || ctrlCount <= 0 || ctrlCount > 64)
+                return false;
+
+            auto copyStr = [](const char* src, char* dst, size_t dstSz, size_t maxSrc) {
+                size_t n = 0;
+                for (; n + 1 < dstSz && n < maxSrc; ++n)
+                {
+                    char c = src[n];
+                    if (c == '\0') break;
+                    dst[n] = c;
+                }
+                dst[n] = '\0';
+            };
+
+            const uintptr_t* ctrls = reinterpret_cast<const uintptr_t*>(ctrlArray);
+            for (int i = 0; i < ctrlCount; ++i)
+            {
+                const uintptr_t pCtrl = ctrls[i];
+                if (!IsLikelyUserPtr(pCtrl))
+                    continue;
+                const int ctrlId = *reinterpret_cast<const int*>(pCtrl + 0x2C);
+                const int ctrlType = *reinterpret_cast<const int*>(pCtrl + 0x30);
+                if (ctrlType != 0) // DXUT_CONTROL_BUTTON == 0
+                    continue;
+
+                if (ctrlId == 0x14) // Button 1
+                {
+                    copyStr(reinterpret_cast<const char*>(pCtrl + 0x4D), btn1Buf, btn1Sz, 0x103);
+                }
+                else if (ctrlId == 0x15) // Button 2
+                {
+                    const uint8_t visible = *reinterpret_cast<const uint8_t*>(pCtrl + 0x04);
+                    if (visible)
+                        copyStr(reinterpret_cast<const char*>(pCtrl + 0x4D), btn2Buf, btn2Sz, 0x103);
+                }
+            }
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    bool ReadActiveDialogSignatureSEH(void* pDlg, ActiveDialogSignature& outSig)
+    {
+        __try
+        {
+            const uintptr_t addr = reinterpret_cast<uintptr_t>(pDlg);
+            if (*reinterpret_cast<const int*>(addr + 0x28) == 0)
+                return false;
+
+            outSig.style = *reinterpret_cast<const int*>(addr + 0x2C);
+            outSig.id    = *reinterpret_cast<const int*>(addr + 0x30);
+            outSig.textPtr = *reinterpret_cast<const uintptr_t*>(addr + 0x34);
+            outSig.textLen = 0;
+
+            uint64_t h = 14695981039346656037ULL;
+            const char* cap = reinterpret_cast<const char*>(addr + 0x40);
+            for (size_t i = 0; i < 64 && cap[i] != '\0'; ++i)
+                h = FnvMixByte(h, static_cast<uint8_t>(cap[i]));
+            h = FnvMixByte(h, 0xFF);
+
+            if (IsLikelyUserPtr(outSig.textPtr))
+            {
+                const char* txt = reinterpret_cast<const char*>(outSig.textPtr);
+                size_t len = 0;
+                while (len < 16384 && txt[len] != '\0')
+                {
+                    if (len < 256)
+                        h = FnvMixByte(h, static_cast<uint8_t>(txt[len]));
+                    ++len;
+                }
+                if (len > 256)
+                {
+                    const size_t tailStart = (len > 384) ? (len - 128) : 256;
+                    for (size_t i = tailStart; i < len; ++i)
+                        h = FnvMixByte(h, static_cast<uint8_t>(txt[i]));
+                }
+                outSig.textLen = len;
+            }
+            outSig.contentHash = h;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    bool ReadActiveDialogInfoSEH(void* pDlg, int& outId, int& outStyle,
+                                 char* capBuf, size_t capSz,
+                                 char* txtBuf, size_t txtSz,
+                                 char* btn1Buf, size_t btn1Sz,
+                                 char* btn2Buf, size_t btn2Sz)
+    {
+        capBuf[0] = '\0';
+        txtBuf[0] = '\0';
+        btn1Buf[0] = '\0';
+        btn2Buf[0] = '\0';
+        __try
+        {
+            const uintptr_t addr = reinterpret_cast<uintptr_t>(pDlg);
+            if (*reinterpret_cast<const int*>(addr + 0x28) == 0)
+                return false;
+
+            outStyle = *reinterpret_cast<const int*>(addr + 0x2C);
+            outId    = *reinterpret_cast<const int*>(addr + 0x30);
+
+            const char* capSrc = reinterpret_cast<const char*>(addr + 0x40);
+            size_t ci = 0;
+            for (; ci + 1 < capSz && ci < 64; ++ci)
+            {
+                char c = capSrc[ci];
+                if (c == '\0') break;
+                capBuf[ci] = c;
+            }
+            capBuf[ci] = '\0';
+
+            const uintptr_t txtPtr = *reinterpret_cast<const uintptr_t*>(addr + 0x34);
+            if (IsLikelyUserPtr(txtPtr))
+            {
+                const char* txtSrc = reinterpret_cast<const char*>(txtPtr);
+                size_t ti = 0;
+                for (; ti + 1 < txtSz; ++ti)
+                {
+                    char c = txtSrc[ti];
+                    if (c == '\0') break;
+                    txtBuf[ti] = c;
+                }
+                txtBuf[ti] = '\0';
+            }
+
+            ReadDialogButtonsSEH(addr, btn1Buf, btn1Sz, btn2Buf, btn2Sz);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+}
+
+bool SampUtils::ReadActiveDialogSignature(void* pDialog, ActiveDialogSignature& outSig)
+{
+    if (!pDialog)
+        return false;
+    return ReadActiveDialogSignatureSEH(pDialog, outSig);
+}
+
+bool SampUtils::ReadActiveDialogInfo(void* pDialog, int& outId, int& outStyle,
+                                     std::string& outCaption, std::string& outText,
+                                     std::string& outButton1, std::string& outButton2)
+{
+    outId = -1;
+    outStyle = 0;
+    outCaption.clear();
+    outText.clear();
+    outButton1.clear();
+    outButton2.clear();
+
+    if (!pDialog)
+        return false;
+
+    char capBuf[128] = {};
+    std::vector<char> txtBuf(16385, '\0');
+    char btn1Buf[260] = {};
+    char btn2Buf[260] = {};
+
+    if (!ReadActiveDialogInfoSEH(pDialog, outId, outStyle,
+                                 capBuf, sizeof(capBuf),
+                                 txtBuf.data(), txtBuf.size(),
+                                 btn1Buf, sizeof(btn1Buf),
+                                 btn2Buf, sizeof(btn2Buf)))
+        return false;
+
+    outCaption = capBuf;
+    outText = txtBuf.data();
+    outButton1 = (btn1Buf[0] != '\0') ? btn1Buf : "OK";
+    outButton2 = btn2Buf;
+    return true;
+}

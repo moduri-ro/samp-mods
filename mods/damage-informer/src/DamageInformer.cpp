@@ -987,9 +987,9 @@ namespace
         g_curMenuFontH = mainH;
         const char* face = g_interReg ? "Inter" : "Segoe UI";
         auto mk = [&](int h, UINT w, ID3DXFont** out) {
-            D3DXCreateFontA(pDev, h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
+            D3DXCreateFontA(pDev, -h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face, out);
             if (!*out)
-                D3DXCreateFontA(pDev, h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", out);
+                D3DXCreateFontA(pDev, -h, 0, w, 1, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI", out);
         };
         mk(mainH,  FW_NORMAL,   &g_pMenuFont);
         mk(titleH, FW_SEMIBOLD, &g_pMenuTitleFont);
@@ -1079,7 +1079,7 @@ namespace
     {
         const float screenW = static_cast<float>(vp.Width);
         const float screenH = static_cast<float>(vp.Height);
-        const float uiScale = ModuriNav::Scale(screenW,screenH);
+        const float uiScale = ModuriNav::WindowScale(screenW,screenH);
 
         // Render bottom toast even if menu just closed
         if (!g_toastText.empty() && (now - g_toastTick) < 1000u)
@@ -1138,12 +1138,12 @@ namespace
         float rightAreaOffX = padX + railW + splitGap * 2.0f;
         float rightAreaW    = colW * 2.0f + colGap;
         float winW          = rightAreaOffX + rightAreaW + padX;
-        const float btnH    = 50.0f * uiScale;
-        const float gap     = 12.0f * uiScale;
+        const float btnH    = 78.0f * uiScale;
+        const float gap     = 0.0f * uiScale;
         const float titleH  = 48.0f * uiScale;
 
         const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::DamageInformer, 6);
-        const float winH  =  22.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
+        const float winH  =  57.f * uiScale + titleH + 30.0f * uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * uiScale;
 
         if (g_menuWinX < 0.0f || g_menuWinY < 0.0f || g_menuWinX > screenW - 80.0f || g_menuWinY > screenH - 80.0f)
         {
@@ -1169,22 +1169,9 @@ namespace
         }
 
         const float closeAreaW = 42.0f * uiScale;
-        const bool inTitleBar = (mouseX >= g_menuWinX && mouseX <= g_menuWinX + winW - closeAreaW &&
-                                 mouseY >= g_menuWinY && mouseY <= g_menuWinY + titleH);
-        if (lmbClicked && inTitleBar && s_resizingEdge == 0)
-        {
-            g_menuDragging = false;
-            g_menuDragOffX = mouseX - g_menuWinX;
-            g_menuDragOffY = mouseY - g_menuWinY;
-        }
-        if (lmbReleased) g_menuDragging = false;
-        if (g_menuDragging && lmbDown)
-        {
-            g_menuWinX = mouseX - g_menuDragOffX;
-            g_menuWinY = mouseY - g_menuDragOffY;
-        }
-        g_menuWinX = 0.f;
-        g_menuWinY = (std::max)(0.f,(std::min)(38.f*uiScale,screenH-winH));
+        g_menuDragging = ModuriNav::TrackWindow(screenW,screenH,uiScale,mouseX,mouseY,lmbDown,lmbClicked);
+        g_menuWinX = ModuriNav::WindowX(screenW,uiScale);
+        g_menuWinY = ModuriNav::WindowY(screenH,uiScale)+13*uiScale;
 
         const float winX = g_menuWinX;
         const float winY = g_menuWinY;
@@ -1199,8 +1186,8 @@ namespace
 
         if (g_pMenuTitleFont)
         {
-            RECT rcT = { static_cast<LONG>(winX + 326.0f * uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
-            ModuriNav::Text(g_pMenuTitleFont,nullptr, "Settings - Damage Informer", -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFFE8E8F0);
+            RECT rcT = { static_cast<LONG>(winX + 78.0f * uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
+            ModuriNav::Text(g_pMenuTitleFont,nullptr, "Damage Informer", -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFFE8E8F0);
         }
 
         const float closeAreaX = winX + winW - closeAreaW;
@@ -1216,7 +1203,7 @@ namespace
         const float sepX = winX + padX + railW + splitGap;
         DrawUtils::DrawFilledBox(pDev, sepX, winY + titleH + 1.0f, 1.0f, winH - titleH - 2.0f, 0xFF23232F);
 
-        const float secLabelY = winY + titleH + 8.0f * uiScale;
+        const float secLabelY = winY + titleH + 13.0f * uiScale;
         const float rowsTopY  = secLabelY + 22.0f * uiScale;
         const float rx        = winX + padX;
         const float col1X     = winX + rightAreaOffX;
@@ -1246,9 +1233,9 @@ namespace
 
         // Column 1: Toggles + Test Preview
         const float pageWidth = colW * 2.f + colGap;
-        const float pageTop = rowsTopY + 22.f * uiScale;
-        if (!ModuriNav::SettingsRows::tabs(pDev, g_pMenuSmallFont, col1X, secLabelY, pageWidth,
-            "DISPLAY", "APPEARANCE & SOUND", mouseX, mouseY, uiClicked, uiScale)) {
+        const float pageTop = secLabelY + 74.f * uiScale;
+        if (!ModuriNav::SettingsRows::tabs(pDev, g_pMenuFont, g_pMenuSmallFont, col1X, secLabelY, pageWidth,
+            "Display", "Appearance & sound", mouseX, mouseY, uiClicked, uiScale)) {
         float c1y = pageTop;
         if (DrawMenuToggle(pDev, g_pMenuFont, "Damage Informer", g_bEnabled, col1X, c1y, pageWidth, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
         {
@@ -1336,25 +1323,13 @@ namespace
         // Bottom Action Row: Reset to Defaults | Close
         }
         const float actionY = pageTop + static_cast<float>(maxRows) * (btnH + gap);
-        if (DrawMenuButton(pDev, g_pMenuFont, "Reset to Defaults", col1X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale, true))
+        if (ModuriNav::FooterReset())
         {
             g_bEnabled = true; g_bShowGive = true; g_bShowTake = true;
             g_bHitSound = false; g_bHitmarker = true; g_bTotalArrows = true; g_nFontStyle = 0;
             g_nDurationMs = 3200; g_fOffsetX = 28.0f; g_fOffsetY = 40.0f; g_fScale = 1.0f;
             SaveConfig();
             ShowToast("Reset!");
-        }
-        if (DrawMenuButton(pDev, g_pMenuFont, "Close", col2X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked, uiScale))
-        {
-            CloseSettingsMenu();
-            return;
-        }
-
-        // Centered muted footer
-        if (g_pMenuSmallFont)
-        {
-            RECT rcF = { static_cast<LONG>(col1X), static_cast<LONG>(winY + winH - 28.0f * uiScale), static_cast<LONG>(col2X + colW), static_cast<LONG>(winY + winH - 4.0f * uiScale) };
-            ModuriNav::Text(g_pMenuSmallFont,nullptr, "Auto-saved to .ini | /dmginf  /mods", -1, &rcF, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, 0xFF9A9AB0);
         }
 
         ModuriNav::DrawResizeGripAndTooltip(pDev, g_pMenuSmallFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 10.0f * uiScale, hoveredRailTipCy, uiScale);

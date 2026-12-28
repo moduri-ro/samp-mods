@@ -456,34 +456,34 @@ void SettingsMenu::EnsureFonts(IDirect3DDevice9* pDevice, float uiScale)
 
     if (!s_pFont)
     {
-        D3DXCreateFontA(pDevice, targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pFont);
         if (!s_pFont)
-            D3DXCreateFontA(pDevice, targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetMainH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pFont);
     }
 
     if (!s_pTitleFont)
     {
-        D3DXCreateFontA(pDevice, targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pTitleFont);
         if (!s_pTitleFont)
-            D3DXCreateFontA(pDevice, targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetTitleH, 0, FW_SEMIBOLD, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pTitleFont);
     }
 
     if (!s_pSmallFont)
     {
-        D3DXCreateFontA(pDevice, targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-            OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+        D3DXCreateFontA(pDevice, -targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
             fontFace, &s_pSmallFont);
         if (!s_pSmallFont)
-            D3DXCreateFontA(pDevice, targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
-                OUT_TT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            D3DXCreateFontA(pDevice, -targetSmallH, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET,
+                OUT_TT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                 "Segoe UI", &s_pSmallFont);
     }
 }
@@ -593,7 +593,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     pDevice->GetViewport(&vp);
     const float screenW = (RsGlobal.maximumWidth > 0) ? static_cast<float>(RsGlobal.maximumWidth) : static_cast<float>(vp.Width);
     const float screenH = (RsGlobal.maximumHeight > 0) ? static_cast<float>(RsGlobal.maximumHeight) : static_cast<float>(vp.Height);
-    g_uiScale = ModuriNav::Scale(screenW,screenH);
+    g_uiScale = ModuriNav::WindowScale(screenW,screenH);
 
     EnsureFonts(pDevice, g_uiScale);
 
@@ -711,14 +711,14 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     float rightAreaOffX = padX + railW + splitGap * 2.0f;
     float rightAreaW = colW * 2.0f + colGap;
     float winW = rightAreaOffX + rightAreaW + padX;
-    const float btnH = 50.0f * g_uiScale;
-    const float gap = 12.0f * g_uiScale;
+    const float btnH = 78.0f * g_uiScale;
+    const float gap = 0.0f * g_uiScale;
     const float titleH = 48.0f * g_uiScale;
 
     const int col1Rows = 4;
     const int col2Rows = 3;
     const int maxRows = ModuriNav::GetCompactRailRows(ModuriNav::ModuriTab::Grass, (std::max)(col1Rows, col2Rows));
-    const float winH =  22.f * g_uiScale + titleH + 30.0f * g_uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * g_uiScale;
+    const float winH =  57.f * g_uiScale + titleH + 30.0f * g_uiScale + static_cast<float>(maxRows + 1) * (btnH + gap) + 28.0f * g_uiScale;
 
     if (g_winPosX < 0.0f || g_winPosY < 0.0f || g_winPosX > screenW - 80.0f || g_winPosY > screenH - 80.0f)
     {
@@ -746,25 +746,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     }
 
     const float closeAreaW = 42.0f * g_uiScale;
-    const bool inTitleBar = (mouseX >= g_winPosX && mouseX <= g_winPosX + winW - closeAreaW &&
-                             mouseY >= g_winPosY && mouseY <= g_winPosY + titleH);
-    if (lmbClicked && inTitleBar && !popupOpen && g_activeSlider == 0 && s_resizingEdge == 0)
-    {
-        g_dragging = false;
-        g_dragOffX = mouseX - g_winPosX;
-        g_dragOffY = mouseY - g_winPosY;
-    }
-    if (lmbReleased)
-    {
-        g_dragging = false;
-    }
-    if (g_dragging && lmbDown)
-    {
-        g_winPosX = mouseX - g_dragOffX;
-        g_winPosY = mouseY - g_dragOffY;
-    }
-    g_winPosX = 0.f;
-    g_winPosY = (std::max)(0.f,(std::min)(38.f*g_uiScale,screenH-winH));
+    g_dragging = ModuriNav::TrackWindow(screenW,screenH,g_uiScale,mouseX,mouseY,lmbDown,lmbClicked && !popupOpen);
+    g_winPosX = ModuriNav::WindowX(screenW,g_uiScale);
+    g_winPosY = ModuriNav::WindowY(screenH,g_uiScale)+13*g_uiScale;
 
     const float winX = g_winPosX;
     const float winY = g_winPosY;
@@ -778,9 +762,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
 
     // Title bar
-    RECT rcTitle = { static_cast<LONG>(winX + 326.0f * g_uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
+    RECT rcTitle = { static_cast<LONG>(winX + 78.0f * g_uiScale), static_cast<LONG>(winY), static_cast<LONG>(winX + winW - closeAreaW), static_cast<LONG>(winY + titleH) };
     if (s_pTitleFont)
-        ModuriNav::Text(s_pTitleFont,nullptr, "Settings - 3D Grass", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
+        ModuriNav::Text(s_pTitleFont,nullptr, "3D Grass", -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_TEXT);
 
     // Close button (vector X)
     const float closeAreaX = winX + winW - closeAreaW;
@@ -802,7 +786,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     const float sepX = winX + padX + railW + splitGap;
     MenuIcons::DrawFilledBox(pDevice, sepX, winY + titleH + 1.0f, 1.0f, winH - titleH - 2.0f, COL_BORDER);
 
-    const float secLabelY = winY + titleH + 8.0f * g_uiScale;
+    const float secLabelY = winY + titleH + 13.0f * g_uiScale;
     const float rowsTopY = secLabelY + 22.0f * g_uiScale;
     const float rx = winX + padX;
     const float rightX = winX + rightAreaOffX;
@@ -837,11 +821,11 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
 
     // 2. Tab 1: Grass & Density (4 rows)
     const float pageWidth = colW * 2.f + colGap;
-        const float pageTop = rowsTopY + 22.f * g_uiScale;
+        const float pageTop = secLabelY + 74.f * g_uiScale;
         const bool prevTabSecond = ModuriNav::SettingsRows::second;
         const bool activeTabSecond = ModuriNav::SettingsRows::tabs(
-            pDevice, s_pSmallFont, col1X, secLabelY, pageWidth,
-            "GRASS & DENSITY", "WIND & INTERACTION", mouseX, mouseY, uiClicked, g_uiScale);
+            pDevice, s_pFont, s_pSmallFont, col1X, secLabelY, pageWidth,
+            "Grass & density", "Wind & interaction", mouseX, mouseY, uiClicked, g_uiScale);
         if (activeTabSecond != prevTabSecond)
             g_activeDropdown.id = 0;
 
@@ -870,14 +854,15 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     }
 
     {
-        static const char* const kColorNames[2] = { "Color: Fresh Green", "Color: Warm Olive" };
+        static const char* const kColorNames[2] = { "Fresh Green", "Warm Olive" };
         static const DWORD kColorSwatches[2] = {
             D3DCOLOR_ARGB(255, 86, 134, 42),
             D3DCOLOR_ARGB(255, 134, 124, 62)
         };
         const int curTone = (Config::GetColorTone() != 0) ? 1 : 0;
-        if (DrawSnowyDropdown(pDevice, s_pFont, kColorNames[curTone], col1X, c1y, pageWidth, btnH,
-                              g_activeDropdown.id == 1, mouseX, mouseY, uiDown, uiClicked,
+        ModuriNav::SettingsRows::DropdownBox ddBox{};
+        if (ModuriNav::SettingsRows::dropdown(pDevice, s_pFont, "Grass Color", kColorNames[curTone], col1X, c1y, pageWidth, btnH,
+                              g_activeDropdown.id == 1, mouseX, mouseY, uiClicked, &ddBox,
                               true, kColorSwatches[curTone]))
         {
             if (g_activeDropdown.id == 1)
@@ -887,9 +872,9 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
             else
             {
                 g_activeDropdown.id = 1;
-                g_activeDropdown.x = col1X;
-                g_activeDropdown.y = c1y + btnH + 2.0f * g_uiScale;
-                g_activeDropdown.w = pageWidth;
+                g_activeDropdown.x = ddBox.x;
+                g_activeDropdown.y = ddBox.y + ddBox.h + 4.0f * g_uiScale;
+                g_activeDropdown.w = ddBox.w;
                 g_activeDropdown.selectedIdx = curTone;
                 g_activeDropdown.items = {
                     { kColorNames[0], true, kColorSwatches[0] },
@@ -926,25 +911,13 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
     // 4. Bottom Action Row (Reset & Close side by side) + Footer
     }
         const float actionY = pageTop + static_cast<float>(maxRows) * (btnH + gap);
-    if (DrawSnowyButton(pDevice, s_pFont, "Reset to Defaults", col1X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked))
+    if (ModuriNav::FooterReset())
     {
         Config::ResetToDefaults();
         g_activeSlider = 0;
         g_activeDropdown.id = 0;
         ShowToast("Reset!");
     }
-
-    if (DrawSnowyButton(pDevice, s_pFont, "Close", col2X, actionY, colW, btnH, mouseX, mouseY, uiDown, uiClicked))
-    {
-        Close();
-        finishAndExit();
-        return;
-    }
-
-    const float footY = winY + winH - 28.0f * g_uiScale;
-    RECT rcMuted = { static_cast<LONG>(rightX), static_cast<LONG>(footY), static_cast<LONG>(rightX + rightAreaW), static_cast<LONG>(footY + 20.0f * g_uiScale) };
-    if (s_pSmallFont)
-        ModuriNav::Text(s_pSmallFont,nullptr, "Auto-saved to .ini | /modgrass  /mods", -1, &rcMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP, COL_MUTED);
 
     ModuriNav::DrawResizeGripAndTooltip(pDevice, s_pFont, winX, winY, winW, winH, resizeHover, s_resizingEdge, hoveredRailTip, rx + railW + 8.0f * g_uiScale, hoveredRailTipCy, g_uiScale);
 
@@ -955,7 +928,7 @@ void SettingsMenu::Render(IDirect3DDevice9* pDevice)
         const float popupH = static_cast<float>(g_activeDropdown.items.size()) * itemH + 4.0f * g_uiScale;
         float popupY = g_activeDropdown.y;
         if (popupY + popupH > screenH - 10.0f)
-            popupY = g_activeDropdown.y - btnH - 4.0f * g_uiScale - popupH;
+            popupY = g_activeDropdown.y - 44.0f * g_uiScale - 8.0f * g_uiScale - popupH;
 
         DrawRoundedRect(pDevice, g_activeDropdown.x + 2.0f * g_uiScale, popupY + 3.0f * g_uiScale, g_activeDropdown.w, popupH, 3.0f * g_uiScale, COL_SHADOW);
         DrawRoundedRect(pDevice, g_activeDropdown.x, popupY, g_activeDropdown.w, popupH, 3.0f * g_uiScale, COL_BTN);

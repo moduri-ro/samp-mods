@@ -301,6 +301,13 @@ namespace
         g_pendingCapture.dpapiHex = std::move(encHex);
     }
 
+    // Resolve only on dialog events. No references to the optional DLL survive shutdown.
+    template<typename Fn> Fn DialogListener(const char* name)
+    {
+        HMODULE mod = GetModuleHandleA("Dialogs.asi");
+        return mod ? reinterpret_cast<Fn>(GetProcAddress(mod, name)) : nullptr;
+    }
+
     void __fastcall Hooked_CDialog_Show(void* pThis, void* /*edx*/, int id, int style,
                                         const char* szCaption, const char* szText,
                                         const char* szButton1, const char* szButton2, BOOL bServerside)
@@ -312,6 +319,9 @@ namespace
         if (!s_inShow)
         {
             s_inShow = true;
+            using Show = void(__cdecl*)(void*, int, int, const char*, const char*, const char*, const char*);
+            if (auto show = DialogListener<Show>("Moduri_Dialogs_ShowV1"))
+                show(pThis, id, style, szCaption, szText, szButton1, szButton2);
             OnDialogShowInternal(pThis, id, style, szCaption, szText, szButton1);
             s_inShow = false;
         }
@@ -323,6 +333,8 @@ namespace
         if (!s_inClose)
         {
             s_inClose = true;
+            if (auto close = DialogListener<void(__cdecl*)(void*, char)>("Moduri_Dialogs_CloseV1"))
+                close(pThis, button);
             OnDialogCloseInternal(pThis, button);
             s_inClose = false;
         }
@@ -332,6 +344,8 @@ namespace
 
     void __fastcall Hooked_CDialog_Hide(void* pThis, void* /*edx*/)
     {
+        if (auto hide = DialogListener<void(__cdecl*)()>("Moduri_Dialogs_HideV1"))
+            hide();
         g_activeLogin = ActiveLoginDialog{};
         if (g_hookHide)
             g_hookHide.thiscall<void>(pThis);
@@ -378,10 +392,10 @@ namespace
         {
             // SA-MP Addon (samp.asi) overwrote the prologue with its own raw JMP -> re-chain cleanly on top!
             static std::vector<safetyhook::InlineHook> s_retiredHooks;
-            s_retiredHooks.push_back(std::move(hook));
             auto newHook = safetyhook::create_inline(reinterpret_cast<void*>(addr), detour);
             if (newHook)
             {
+                s_retiredHooks.push_back(std::move(hook));
                 hook = std::move(newHook);
                 SafeRead5Bytes(addr, expected);
             }
@@ -417,9 +431,11 @@ namespace
         if (!addrShow || !addrClose)
             return;
 
-        g_hookShow  = safetyhook::create_inline(reinterpret_cast<void*>(addrShow), Hooked_CDialog_Show);
-        g_hookClose = safetyhook::create_inline(reinterpret_cast<void*>(addrClose), Hooked_CDialog_Close);
-        if (addrHide)
+        if (!g_hookShow)
+            g_hookShow = safetyhook::create_inline(reinterpret_cast<void*>(addrShow), Hooked_CDialog_Show);
+        if (!g_hookClose)
+            g_hookClose = safetyhook::create_inline(reinterpret_cast<void*>(addrClose), Hooked_CDialog_Close);
+        if (addrHide && !g_hookHide)
             g_hookHide = safetyhook::create_inline(reinterpret_cast<void*>(addrHide), Hooked_CDialog_Hide);
 
         g_hookedAddrShow  = addrShow;
@@ -430,7 +446,7 @@ namespace
         if (addrHide) SafeRead5Bytes(addrHide, g_expectedHideBytes);
         g_lastHookIntegrityTick = GetTickCount();
 
-        g_hooksInstalled = true;
+        g_hooksInstalled = g_hookShow && g_hookClose && (!addrHide || g_hookHide);
     }
 
     void ApplyFill(void* pDialog, const std::string& plain)
@@ -438,6 +454,12 @@ namespace
         SampUtils::SetEditboxText(pDialog, plain.c_str());
         SampUtils::TrySetDialogsAsiInput(plain.c_str());
     }
+}
+
+extern "C" __declspec(dllexport) bool __cdecl Moduri_AutoLogin_EnsureDialogEventsV1()
+{
+    EnsureDialogHooks();
+    return g_hooksInstalled;
 }
 
 void AutoLoginEngine::Initialize()
